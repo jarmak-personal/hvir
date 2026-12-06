@@ -96,7 +96,7 @@
     "@codemirror/view": "^6.43.15",
     "bplist-parser": "^0.6.0",
     "chokidar": "^6.0.0",
-    "dompurify": "^3.4.18",
+    "dompurify": "^3.5.1",
     "ghostty-web": "https://github.com/jarmak-personal/ghostty-web/releases/download/hvir-v0.4.0-20/ghostty-web-0.4.0-hvir-g18fc0d2bddb0.tgz",
     "markdown-it": "^15.0.3",
     "markdown-it-task-lists": "^2.1.1",
