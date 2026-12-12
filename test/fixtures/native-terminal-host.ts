@@ -44,6 +44,15 @@ export function nativeTerminalStatus(serial = 1): NativeTerminalStatus {
     },
   }
 }
+export const ignoreFeed = () => Promise.resolve()
+
+export const completeNativeTerminalFeed: NativeTerminalHost['feed'] = (
+  _handle,
+  _instance,
+  bytes,
+  afterPrefix,
+) => afterPrefix(bytes.byteLength)
+
 export function nativeTerminalHostFixture(exitEvidence?: (epoch: string) => boolean) {
   const sessions = new Map<string, NativeTerminalSession>()
   const live = {
@@ -66,6 +75,8 @@ export function nativeTerminalHostFixture(exitEvidence?: (epoch: string) => bool
           })
         case 'inspect':
           return Promise.resolve(live.status)
+        case 'feed':
+          return Promise.resolve(command.bytes.byteLength)
         case 'read':
           return Promise.resolve(new Uint8Array([1]))
         case 'frame':

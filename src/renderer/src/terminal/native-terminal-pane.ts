@@ -1,3 +1,4 @@
+import type { Disposer } from '../../../shared'
 import {
   nativeTerminalTypographyChanged,
   nativeTerminalAppearanceEquals,
@@ -22,7 +23,7 @@ import type {
   NativeTerminalSelectionResponse,
 } from '../../../shared/native-terminal-selection'
 import { NativeTerminalPaneEffects } from './native-terminal-pane-effects'
-import type { NativeTerminalProductEffect } from '../../../shared/native-terminal-effects'
+import type { NativeTerminalProductEvent } from '../../../shared/native-terminal-effects'
 import type { TerminalEvent, TerminalLinkActivation } from './terminal-pane'
 import type {
   NativeTerminalInputOperation,
@@ -70,7 +71,7 @@ interface NativePanePort extends NativeTerminalSurfacePort {
   query?: NativeTerminalRetainedPort['invoke']
   cancelQuery?: NativeTerminalRetainedPort['cancel']
   queryUpdates?: NativeTerminalRetainedPort['updates']
-  effects?(listener: (effect: NativeTerminalProductEffect) => void): () => void
+  effects?(listener: (effect: NativeTerminalProductEvent) => void): () => void
 }
 
 /** Retains one DOM/presentation surface without a renderer parser or output mirror. */
@@ -122,10 +123,24 @@ export class NativeTerminalPane implements NativeTerminalPanePort {
         updates: port.queryUpdates,
       })
     }
-    this.stopEffects = this.port.effects?.((effect) => this.effectEvents.accept(effect))
+    this.stopEffects = this.port.effects?.((effect) => {
+      if ('effects' in effect) this.effectEvents.acceptBatch(effect)
+      else this.effectEvents.accept(effect)
+    })
     this.element.className = 'terminal-engine-host native-terminal-pane'
     this.element.style.cssText =
       'position:relative;width:100%;height:100%;overflow:hidden'
+    if (typeof __HVIR_SMOKE_BUILD__ !== 'undefined' && __HVIR_SMOKE_BUILD__)
+      Object.defineProperty(this.element, '__hvirNativeTerminalAppearance', {
+        get: () =>
+          this.appearance && {
+            fontSize: this.appearance.fontSize,
+            fontFamily: this.appearance.fontFamily,
+            ligatures: this.appearance.ligatures,
+            applied:
+              !this.appearanceBlocksInput && !this.appearanceWork && this.inputReady,
+          },
+      })
     this.element.setAttribute('role', 'textbox')
     this.element.setAttribute('aria-label', 'Native terminal development preview')
     this.element.setAttribute('aria-multiline', 'true')
@@ -433,6 +448,31 @@ export class NativeTerminalPane implements NativeTerminalPanePort {
   }
 }
 
+type NativeEffectListener = (effect: NativeTerminalProductEvent) => void
+const nativeEffectListeners = new Set<NativeEffectListener>()
+let stopNativeEffects: Disposer | undefined
+
+function subscribeToNativeEffects(listener: NativeEffectListener): () => void {
+  // Transfer each envelope across the isolated bridge once per document.
+  stopNativeEffects ??= window.hvir.on('native-terminal:effect', (effect) => {
+    for (const receive of [...nativeEffectListeners]) {
+      if (!nativeEffectListeners.has(receive)) continue
+      try {
+        receive(effect)
+      } catch (error) {
+        globalThis.reportError(error)
+      }
+    }
+  })
+  nativeEffectListeners.add(listener)
+  return () => {
+    if (nativeEffectListeners.delete(listener) && !nativeEffectListeners.size) {
+      void stopNativeEffects?.()
+      stopNativeEffects = undefined
+    }
+  }
+}
+
 export function createNativeTerminalPane(): NativeTerminalPane {
   return new NativeTerminalPane(window.hvir.nativeTerminalPresentation, {
     appearance: (viewId, appearance) =>
@@ -442,7 +482,7 @@ export function createNativeTerminalPane(): NativeTerminalPane {
     cancelQuery: (viewId, requestId) =>
       window.hvir.send('native-terminal:query-cancel', { viewId, requestId }),
     queryUpdates: (listener) => window.hvir.on('native-terminal:query-update', listener),
-    effects: (listener) => window.hvir.on('native-terminal:effect', listener),
+    effects: subscribeToNativeEffects,
     attach: (id) => window.hvir.invoke('native-terminal:attach', { id }),
     update: (viewId, geometry) =>
       window.hvir.invoke('native-terminal:update', { viewId, ...geometry }),

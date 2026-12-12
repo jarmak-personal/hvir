@@ -7,7 +7,7 @@
     "sha256": "2c276d3e62cb15fb38f0d7f621f199029d1d4df86538096c6bec2a107cad7159",
     "applicationVersion": "1.4.1-dev",
     "vtVersion": "1.0.1",
-    "embedAbi": 10
+    "embedAbi": 13
   },
   "zig": {
     "version": "0.17.0",
@@ -78,13 +78,28 @@
     },
     {
       "file": "patches/0010-fontconfig-named-family-fallback.patch.txt",
-      "sha256": "9ddff225a7c728ed62b29e2f1dc125f05a0d91705d8e8019a11027dbb7769ad2",
-      "purpose": "Preserve explicit Fontconfig families and aliases while providing a native monospace fallback before host default substitution; null-family and codepoint-only discovery stay unchanged."
+      "sha256": "7bc50663bab9df3286b21f2fb8f74df0d3844de5b8ca8ce630be53ba2a2dc8dd",
+      "purpose": "Preserve named Fontconfig faces and aliases across spacing preferences while providing a native monospace fallback before host default substitution; null-family and codepoint-only discovery stay unchanged."
     },
     {
       "file": "patches/0011-linux-dependency-isolation.patch.txt",
       "sha256": "31412fefe39f1fe5289f5552501eede8c44daa4cce44570f646988a9a3357638",
       "purpose": "Localize Linux full-library bundled dependency definitions and internal calls through an anonymous export map while preserving Ghostty public/private exports and the existing embedding ABI; force LLVM/LLD so the map is enforced."
+    },
+    {
+      "file": "patches/0012-external-frame-retirement.patch.txt",
+      "sha256": "9186d1bd09f68fc98991df92098cec73a757061bdb371fa439749c862a0377b6",
+      "purpose": "Private render-thread producer-write retirement with exact request completion, GPU completion and callback-tail join, and destruction of all writable target aliases while preserving the held source lease. No product recovery, importer credit or fallback policy."
+    },
+    {
+      "file": "patches/0013-current-buffer-query.patch.txt",
+      "sha256": "acce71f3a9193c0b67472cd5fe2f5fc1aaf87680c71cc3928ead6892d83774e7",
+      "purpose": "Search the currently displayed native buffer with parser-owned screen-transition epochs, screen-qualified bounded query scans and certified reads, and renderer-owned selected-highlight revocation. Normal history, native cell identity, work bounds, and independent semantic/selection contracts remain unchanged."
+    },
+    {
+      "file": "patches/0014-external-feed-prefix.patch.txt",
+      "sha256": "479603461e011e7a40a8f278dc88b29d1c10b6991fa772397b4df50de3c671dd",
+      "purpose": "Drain the existing native effect queue between ordered parser-owned feed prefixes."
     }
   ],
   "targets": {

@@ -50,10 +50,17 @@ describe('local physical exit versus retained effect authority', () => {
       ),
       appearanceProducer: () => Promise.resolve(nativeTerminalStatus()),
       resizeProducer: vi.fn(() => Promise.resolve(nativeTerminalStatus())),
-      feed: vi.fn(() => {
-        sequence++
-        return Promise.resolve()
-      }),
+      feed: vi.fn(
+        (
+          _handle: string,
+          _instance: string,
+          bytes: Uint8Array,
+          afterPrefix: (consumed: number) => Promise<void>,
+        ) => {
+          sequence++
+          return afterPrefix(bytes.byteLength)
+        },
+      ),
       drainReplies: vi.fn(() => Promise.resolve(Uint8Array.of(27, 91, 48, 110))),
       drainEffectsProducer: vi.fn<() => Promise<NativeTerminalEffectBatch>>(() =>
         Promise.resolve({

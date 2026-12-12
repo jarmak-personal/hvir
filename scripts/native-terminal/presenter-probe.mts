@@ -18,15 +18,20 @@ import { NativeTerminalPresentationTargets } from '../../src/main/terminal/nativ
 import { IpcAuthorityRouter } from '../../src/main/ipc/authority-router'
 import { RendererResourceScopes } from '../../src/main/renderer-resource-scopes'
 import { registerNativeTerminalPresentationIpc } from '../../src/main/ipc/features/native-terminal-presentation'
+import type { NativeTerminalViewGrant } from '../../src/shared/native-terminal-presentation'
 import {
   presenterHeartbeatWindow,
   type PresenterHeartbeatPhase,
 } from './presenter-heartbeat.mts'
+import { feedPresentationProbeOutput } from './presentation-probe-output.mts'
 
 const library = process.argv.find((a) => a.startsWith('--library='))?.slice(10)
 if (!library || !['darwin', 'linux'].includes(process.platform))
   throw new Error('presenter-probe requires macOS/Linux and --library')
 const compatibility = process.argv.includes('--compatibility')
+const largeViewport = process.argv.includes('--large-viewport')
+if (largeViewport && !compatibility)
+  throw new Error('large viewport diagnostic requires explicit compatibility')
 if (compatibility && process.platform === 'darwin') app.disableHardwareAcceleration()
 const linuxOptions =
   process.platform === 'linux'
@@ -89,7 +94,10 @@ void app
       isRendererCurrent: (id, generation) => id === 1 && generation === 1,
     })
     window = new BrowserWindow({
-      show: false,
+      // Keep the Wayland surface mapped during compositor capture across scale changes.
+      show:
+        process.platform === 'linux' &&
+        app.commandLine.getSwitchValue('ozone-platform') === 'wayland',
       width: 680,
       height: 400,
       webPreferences: {
@@ -151,7 +159,26 @@ void app
         () => !targetWindow.isDestroyed() && !contents.isDestroyed(),
         () => true,
       )
-    const firstTarget = target()
+    let pixelUpload:
+      { grant: NativeTerminalViewGrant; stride: number; byteLength: number } | undefined
+    const receiver = target()
+    const firstTarget = {
+      ...receiver,
+      reservePixels(grant: NativeTerminalViewGrant) {
+        const reservation = receiver.reservePixels(grant)
+        return {
+          cancel: reservation.cancel.bind(reservation),
+          async send(frame: Parameters<typeof reservation.send>[0]) {
+            await reservation.send(frame)
+            pixelUpload = {
+              grant: { ...frame.nativeTerminal },
+              stride: frame.stride,
+              byteLength: frame.bytes.byteLength,
+            }
+          },
+        }
+      },
+    }
     const view = await presenter.attach(firstHandle, first, firstTarget)
     phase('attach')
     const otherView = await presenter.attach(secondHandle, second, target())
@@ -193,7 +220,12 @@ void app
       let bytes = `\x1b[48;2;${base === 41 ? '220;0;0' : '220;0;220'}m\x1b[2J\x1b[Hnative`
       for (let row = halfway; row <= state.geometry.rows; row++)
         bytes += `\x1b[${row};1H\x1b[48;2;${base === 41 ? '0;0;220' : '0;220;0'}m\x1b[2K`
-      await host!.feed(handle, s.instanceId, new TextEncoder().encode(bytes))
+      await feedPresentationProbeOutput(
+        host!,
+        handle,
+        s.instanceId,
+        new TextEncoder().encode(bytes),
+      )
     }
     const capture = async (): Promise<{ redTop: number; blueBottom: number }> => {
       await contents.executeJavaScript(
@@ -270,7 +302,8 @@ void app
       backingScale: 1,
       visible: false,
     })
-    await host.feed(
+    await feedPresentationProbeOutput(
+      host,
       firstHandle,
       first.instanceId,
       new TextEncoder().encode('\x1b[Hhidden-output'),
@@ -302,7 +335,12 @@ void app
     let midtones = '\x1b[48;2;128;32;192m\x1b[2J\x1b[H'
     for (let row = Math.floor(colorRows / 3) + 1; row <= colorRows; row++)
       midtones += `\x1b[${row};1H\x1b[48;2;${row <= Math.floor((2 * colorRows) / 3) ? '64;176;96' : '128;128;128'}m\x1b[2K`
-    await host.feed(firstHandle, first.instanceId, new TextEncoder().encode(midtones))
+    await feedPresentationProbeOutput(
+      host,
+      firstHandle,
+      first.instanceId,
+      new TextEncoder().encode(midtones),
+    )
     let colorMaximumDifference = Infinity
     let colorSamples: { actual: number[]; reference: number[] }[] = []
     const colorDeadline = performance.now() + 10000
@@ -344,44 +382,55 @@ void app
     if (compatibility)
       assert(pixelPresentation, 'explicit pixels selected before first frame')
     if (process.platform === 'darwin' && !compatibility) assert(!pixelPresentation)
-    let maximumCompatibilityUploadBytes = 0
-    let compatibilityBoundRefused = false
+    let compatibilitySampleUploadBytes = 0
+    let compatibilityInvalidExtentRefused = false
+    let compatibilityExtent: Record<string, unknown> | undefined
     if (pixelPresentation) {
-      phase('pixel-upload-bound')
+      phase('pixel-upload-extent')
       await contents.executeJavaScript(
         "document.getElementById('first').style.width='1024px';document.getElementById('first').style.height='1024px';true",
       )
-      await presenter.update(view, {
-        width: 1024,
+      const extentGrant = await presenter.update(view, {
+        width: 1025,
         height: 1024,
         backingScale: 2,
         visible: true,
       })
       await paint(firstHandle, first, 41)
       await draw(view)
-      maximumCompatibilityUploadBytes = 16 * 1024 * 1024
-      const beforeRefusal = (await host.inspect(firstHandle, 1, 1)).frameCopies
-      await presenter.update(view, {
-        width: 1025,
-        height: 1024,
-        backingScale: 2,
-        visible: true,
-      })
-      const boundDeadline = performance.now() + 10000
-      while (!compatibilityBoundRefused) {
-        try {
-          await presenter.demand(view)
-        } catch (error) {
-          assert.match((error as Error).message, /native-pixel-bound/)
-          compatibilityBoundRefused = true
-        }
-        if (performance.now() > boundDeadline)
-          throw new Error('presenter-bound-refusal-timeout')
-        if (!compatibilityBoundRefused)
-          await new Promise((resolve) => setTimeout(resolve, 16))
+      assert(pixelUpload)
+      compatibilitySampleUploadBytes = pixelUpload.byteLength
+      assert.equal(compatibilitySampleUploadBytes, 2050 * 2048 * 4)
+      assert.equal(pixelUpload.stride, 2050 * 4)
+      assert(compatibilitySampleUploadBytes > 16 * 1024 * 1024)
+      assert.deepEqual(pixelUpload.grant, extentGrant)
+      const extentDrawn = targets.drawn(view, contents.mainFrame)
+      assert.equal(extentDrawn?.geometrySerial, extentGrant?.geometrySerial)
+      assert.equal(extentDrawn?.attachment, extentGrant?.attachment)
+      assert.equal(extentDrawn?.nativeEpoch, extentGrant?.nativeEpoch)
+      compatibilityExtent = { ...pixelUpload, drawn: extentDrawn }
+      const beforeRefusal = await host.inspect(firstHandle, 1, 1)
+      assert.throws(
+        () =>
+          presenter.update(view, {
+            width: 4097,
+            height: 1024,
+            backingScale: 2,
+            visible: true,
+          }),
+        /native-presentation-geometry-invalid/,
+      )
+      compatibilityInvalidExtentRefused = true
+      const afterRefusal = await host.inspect(firstHandle, 1, 1)
+      assert.equal(afterRefusal.frameCopies, beforeRefusal.frameCopies)
+      assert.deepEqual(afterRefusal.geometry, beforeRefusal.geometry)
+      compatibilityExtent.invalidExtent = {
+        code: 'native-presentation-geometry-invalid',
+        frameCopiesBefore: beforeRefusal.frameCopies,
+        frameCopiesAfter: afterRefusal.frameCopies,
       }
-      assert.equal((await host.inspect(firstHandle, 1, 1)).frameCopies, beforeRefusal)
-      await host.feed(
+      await feedPresentationProbeOutput(
+        host,
         firstHandle,
         first.instanceId,
         new TextEncoder().encode('\x1b[Hparser-after-pixel-bound'),
@@ -391,6 +440,232 @@ void app
           .decode(await host.read(firstHandle, 1, 1))
           .includes('parser-after-pixel-bound'),
       )
+      compatibilityExtent.parserProgress = true
+      await contents.executeJavaScript(
+        "document.getElementById('first').style.width='320px';document.getElementById('first').style.height='192px';true",
+      )
+      await presenter.update(view, {
+        width: 320,
+        height: 192,
+        backingScale: 1,
+        visible: true,
+      })
+      await paint(firstHandle, first, 41)
+      await draw(view)
+      await captureFixture()
+      assert(firstTarget.isCurrent() && processPort.pid === utilityPid)
+      compatibilityExtent.sameActorRecovered = true
+    }
+    let largeViewportDiagnostic: Record<string, unknown> | undefined
+    if (largeViewport) {
+      assert(pixelPresentation, 'large viewport diagnostic requires real pixel mode')
+      const cases: Record<string, unknown>[] = []
+      const identity = { actor: first.sessionId, instance: first.instanceId, view }
+      const code = (error: unknown): string =>
+        error instanceof Error && /^native-[a-z0-9:-]{1,96}$/.test(error.message)
+          ? error.message
+          : 'operation-failed'
+      const facts = async (record: Record<string, unknown> = {}) => {
+        const state = await host!.inspect(firstHandle, 1, 1)
+        const snapshot = {
+          geometry: state.geometry,
+          frameCopies: state.frameCopies,
+          failure: state.failure,
+          rendererHealth: state.rendererHealth,
+          ioAppliedMutation: state.ioAppliedMutation,
+          ioAppliedSequence: state.ioAppliedSequence,
+          nativePixelFrames: null as number | null,
+        }
+        Object.assign(record, snapshot)
+        const renderer = await host!.rendererInfo(firstHandle, first.instanceId)
+        snapshot.nativePixelFrames = renderer.pixelFrames
+        Object.assign(record, snapshot)
+        return snapshot
+      }
+      const statuses = async () =>
+        (await contents.executeJavaScript(
+          `window.nativeStatuses.filter(s=>s.viewId===${JSON.stringify(view)}).slice(-4).map(s=>({mode:s.mode,reason:s.reason??null}))`,
+        )) as readonly { mode: string; reason: string | null }[]
+      const small = { width: 320, height: 192, backingScale: 1 }
+      const recover = async (hideReveal: boolean, record: Record<string, unknown>) => {
+        record.stage = hideReveal ? 'hide-update' : 'shrink-update'
+        if (hideReveal) await presenter.update(view, { ...small, visible: false })
+        record.stage = 'visible-update'
+        await presenter.update(view, { ...small, visible: true })
+        record.stage = 'paint'
+        await paint(firstHandle, first, 41)
+        record.stage = 'demand'
+        const deadline = performance.now() + 3000
+        let delivered = false,
+          error: string | undefined
+        while (!delivered && performance.now() < deadline) {
+          try {
+            delivered = await presenter.demand(view)
+          } catch (reason) {
+            error = code(reason)
+            break
+          }
+          if (!delivered) await new Promise((resolve) => setTimeout(resolve, 16))
+        }
+        record.stage = 'compositor-observation'
+        const pixels = delivered ? await capture() : undefined
+        const matchingPixels = !!pixels && pixels.redTop > 100 && pixels.blueBottom > 100
+        Object.assign(record, {
+          outcome: matchingPixels
+            ? 'drawn'
+            : delivered
+              ? 'submitted-unmatched-pixels'
+              : error
+                ? 'refused'
+                : 'no-submission',
+          observation: 'presenter-compositor-colors',
+          pixels: pixels ?? null,
+          error: error ?? null,
+        })
+        const recoveryFacts: Record<string, unknown> = {}
+        record.facts = recoveryFacts
+        record.stage = 'facts'
+        await facts(recoveryFacts)
+        record.stage = 'status'
+        record.statuses = await statuses()
+        record.stage = 'complete'
+        return record
+      }
+      for (const [width, height] of [
+        [3840, 2160],
+        [5120, 2880],
+      ] as const) {
+        phase(`large-viewport-${width}`)
+        const row: Record<string, unknown> = {
+          ...identity,
+          requested: { width, height, backingScale: 1 },
+          stage: 'small-baseline',
+        }
+        cases.push(row)
+        try {
+          await contents.executeJavaScript(
+            "document.getElementById('first').style.width='320px';document.getElementById('first').style.height='192px';true",
+          )
+          const initial: Record<string, unknown> = {}
+          row.initial = initial
+          await recover(true, initial)
+          assert.equal(
+            initial.outcome,
+            'drawn',
+            'small compatibility baseline has matching compositor pixels',
+          )
+          row.stage = 'before-facts'
+          const before: Record<string, unknown> = {}
+          row.before = before
+          await facts(before)
+          row.stage = 'large-update'
+          // Direct presenter geometry, not page zoom or a physical display test.
+          const grant = await presenter.update(view, {
+            width,
+            height,
+            backingScale: 1,
+            visible: true,
+          })
+          row.stage = 'applied-geometry'
+          const applied: NativeTerminalStatus['geometry'] = (
+            await host.inspect(firstHandle, 1, 1)
+          ).geometry
+          row.applied = applied
+          assert.equal(applied.width, width)
+          assert.equal(applied.height, height)
+          assert.equal(applied.backingScale, 1)
+          assert.equal(grant?.geometrySerial, applied.serial)
+          row.grant = grant
+          row.stage = 'large-paint'
+          await paint(firstHandle, first, 41)
+          row.stage = 'large-demand'
+          pixelUpload = undefined
+          let delivered = false
+          const deadline = performance.now() + 3000
+          while (!delivered && performance.now() < deadline) {
+            delivered = await presenter.demand(view)
+            if (!delivered) await new Promise((resolve) => setTimeout(resolve, 16))
+          }
+          assert(delivered && pixelUpload, 'large compatibility upload delivered')
+          const upload = pixelUpload as {
+            grant: NativeTerminalViewGrant
+            stride: number
+            byteLength: number
+          }
+          row.upload = upload
+          assert.deepEqual(upload.grant, grant)
+          assert.equal(upload.stride, width * 4)
+          assert.equal(upload.byteLength, width * height * 4)
+          row.stage = 'large-compositor'
+          const pixels = await capture()
+          row.pixels = pixels
+          assert(pixels.redTop > 100 && pixels.blueBottom > 100)
+          const drawn: ReturnType<NativeTerminalPresentationTargets['drawn']> =
+            targets.drawn(view, contents.mainFrame)
+          row.drawn = drawn
+          assert.equal(drawn?.geometrySerial, applied.serial)
+          assert.equal(drawn?.attachment, grant?.attachment)
+          assert.equal(drawn?.nativeEpoch, grant?.nativeEpoch)
+          const canvas: unknown = await contents.executeJavaScript(
+            "(()=>{const c=document.querySelector('#first canvas');return {width:c.width,height:c.height}})()",
+          )
+          row.canvas = canvas
+          assert.deepEqual(canvas, { width, height })
+          const after: Record<string, unknown> = {}
+          row.after = after
+          await facts(after)
+          assert(Number(after.frameCopies) > Number(before.frameCopies))
+          assert.equal(after.failure, 0)
+          assert.equal(after.rendererHealth, 0)
+          row.outcome = 'drawn'
+          row.sameActor = firstTarget.isCurrent() && processPort.pid === utilityPid
+          assert.equal(row.sameActor, true)
+          row.stage = 'parser-feed'
+          const marker = `large-viewport-parser-${width}`
+          await feedPresentationProbeOutput(
+            host,
+            firstHandle,
+            first.instanceId,
+            new TextEncoder().encode(`\x1b[H${marker}`),
+          )
+          row.stage = 'parser-read'
+          const parserProgress = new TextDecoder()
+            .decode(await host.read(firstHandle, 1, 1))
+            .includes(marker)
+          row.parserProgress = parserProgress
+          const parserAfter: Record<string, unknown> = {}
+          row.parserAfter = parserAfter
+          row.stage = 'parser-facts'
+          await facts(parserAfter)
+          assert.equal(parserAfter.failure, 0)
+          assert.equal(parserAfter.rendererHealth, 0)
+          assert(Number(parserAfter.ioAppliedSequence) > Number(after.ioAppliedSequence))
+          row.stage = 'shrink-update'
+          const shrink: Record<string, unknown> = {}
+          row.shrink = shrink
+          await recover(false, shrink)
+          row.stage = 'hide-reveal'
+          const hideReveal: Record<string, unknown> = {}
+          row.hideReveal = hideReveal
+          await recover(true, hideReveal)
+          assert(parserProgress, 'same actor parser continues after large viewport')
+          assert.equal(shrink.outcome, 'drawn')
+          assert.equal(hideReveal.outcome, 'drawn')
+          assert(firstTarget.isCurrent() && processPort.pid === utilityPid)
+          row.stage = 'complete'
+        } catch (error) {
+          row.error = code(error)
+          throw error
+        } finally {
+          writeSync(2, `native-presenter:large-viewport ${JSON.stringify(row)}\n`)
+        }
+      }
+      largeViewportDiagnostic = {
+        observationOwner: 'presenter',
+        uiShrinkRecoveryQualified: false,
+        physicalDisplayQualified: false,
+        cases,
+      }
     }
     const copied = (await host.inspect(firstHandle, 1, 1)).frameCopies
     assert(
@@ -444,7 +719,8 @@ void app
       }
       const occludedUntil = performance.now() + 700
       while (performance.now() < occludedUntil) {
-        await host.feed(
+        await feedPresentationProbeOutput(
+          host,
           firstHandle,
           first.instanceId,
           new TextEncoder().encode(
@@ -460,7 +736,8 @@ void app
         'unavailable attached producer stays occluded',
       )
       contextLossNativeOccluded = true
-      await host.feed(
+      await feedPresentationProbeOutput(
+        host,
         firstHandle,
         first.instanceId,
         new TextEncoder().encode('\x1b[Hparser-after-context-loss'),
@@ -586,8 +863,10 @@ void app
           contextLossNativeOccluded,
           occludedCompletedFrames,
           occludedFeeds,
-          maximumCompatibilityUploadBytes,
-          compatibilityBoundRefused,
+          compatibilitySampleUploadBytes,
+          compatibilityInvalidExtentRefused,
+          compatibilityExtent,
+          ...(largeViewportDiagnostic ? { largeViewportDiagnostic } : {}),
           translucentAlphaQualified: false,
           colorMaximumDifference,
           colorReference: 'opaque-css-srgb-midtones',

@@ -1,3 +1,4 @@
+import { ignoreFeed } from './fixtures/native-terminal-host'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NativeTerminalAdmissionError } from '../src/shared/native-terminal'
 import type { WebFrameMain } from 'electron'
@@ -35,7 +36,7 @@ describe('native terminal main session authority', () => {
     await expect(f.host.takeFrame(handle, 1, 1, attachment)).rejects.toThrow(
       'native-presentation-unavailable',
     )
-    await f.host.feed(handle, session.instanceId, Uint8Array.of(65))
+    await f.host.feed(handle, session.instanceId, Uint8Array.of(65), ignoreFeed)
     await expect(f.host.read(handle, 1, 1)).resolves.toEqual(Uint8Array.of(1))
     expect(f.request.mock.calls.some(([command]) => command.kind === 'destroy')).toBe(
       false,
@@ -81,17 +82,19 @@ describe('native terminal main session authority', () => {
         entered.resolve()
         return firstChunk.promise
       }
-      return Promise.resolve({ result: 0 })
+      return Promise.resolve(
+        command.kind === 'feed' ? command.bytes.byteLength : { result: 0 },
+      )
     })
     const bytes = new Uint8Array(16385).fill(7)
-    const feeding = f.host.feed(handle, original.instanceId, bytes)
+    const feeding = f.host.feed(handle, original.instanceId, bytes, ignoreFeed)
     await entered.promise
     bytes.fill(9)
     f.live.owner = 2
     f.live.generation = 2
     f.live.renderer = false
     f.sessions.set(original.sessionId, { ...original, ownerId: 2, ownerGeneration: 2 })
-    firstChunk.resolve(undefined)
+    firstChunk.resolve(16384)
     await feeding
     const chunks = f.request.mock.calls
       .map(([command]) => command)
@@ -109,6 +112,85 @@ describe('native terminal main session authority', () => {
     await expect(f.host.read(handle, 1, 1)).rejects.toThrow('native-state-foreign')
   })
 
+  it('settles an exact accepted prefix before sending its untouched suffix', async () => {
+    const f = fixture()
+    const session = f.session()
+    const handle = await f.host.prepare(session, 32, 32)
+    f.request.mockResolvedValueOnce(2)
+    const draining = deferred<void>()
+    const entered = deferred<void>()
+    const afterPrefix = vi
+      .fn(() => Promise.resolve())
+      .mockImplementationOnce(() => {
+        entered.resolve()
+        return draining.promise
+      })
+    const bytes = Uint8Array.of(1, 2, 3, 4, 5)
+    const feeding = f.host.feed(handle, session.instanceId, bytes, afterPrefix)
+    await entered.promise
+    const feedCommands = () =>
+      f.request.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command.kind === 'feed')
+    expect(feedCommands()).toHaveLength(1)
+    expect(afterPrefix.mock.calls).toEqual([[2]])
+    bytes.fill(9)
+    draining.resolve()
+    await feeding
+    expect(feedCommands().map(({ sequence, bytes }) => [sequence, [...bytes]])).toEqual([
+      [1, [1, 2, 3, 4, 5]],
+      [2, [3, 4, 5]],
+    ])
+    expect(afterPrefix.mock.calls).toEqual([[2], [3]])
+  })
+
+  it.each([0, -1, 3, 1.5, undefined])(
+    'retires invalid native prefix progress %s',
+    async (consumed) => {
+      const f = fixture()
+      const session = f.session()
+      const handle = await f.host.prepare(session, 32, 32)
+      f.request.mockResolvedValueOnce(consumed)
+      const afterPrefix = vi.fn(() => Promise.resolve())
+      await expect(
+        f.host.feed(handle, session.instanceId, Uint8Array.of(1, 2), afterPrefix),
+      ).rejects.toThrow('native-stream-failed')
+      expect(afterPrefix).not.toHaveBeenCalled()
+      expect(f.request.mock.calls.map(([command]) => command.kind)).toContain('destroy')
+    },
+  )
+
+  it('never retries consumed bytes after an admission failure in the continuation', async () => {
+    const f = fixture()
+    const session = f.session()
+    const handle = await f.host.prepare(session, 32, 32)
+    f.request.mockResolvedValueOnce(1)
+    await expect(
+      f.host.feed(handle, session.instanceId, Uint8Array.of(1, 2), () =>
+        Promise.reject(new NativeTerminalAdmissionError()),
+      ),
+    ).rejects.toThrow('native-stream-failed')
+    expect(
+      f.request.mock.calls.filter(([command]) => command.kind === 'feed'),
+    ).toHaveLength(1)
+    expect(f.request.mock.calls.map(([command]) => command.kind)).toContain('destroy')
+  })
+
+  it('does not send a suffix after the producer is cancelled during its continuation', async () => {
+    const f = fixture()
+    const session = f.session()
+    const handle = await f.host.prepare(session, 32, 32)
+    f.request.mockResolvedValueOnce(1)
+    await expect(
+      f.host.feed(handle, session.instanceId, Uint8Array.of(1, 2), () =>
+        f.host.end(handle, session.instanceId),
+      ),
+    ).rejects.toThrow('native-producer-revoked')
+    expect(
+      f.request.mock.calls.filter(([command]) => command.kind === 'feed'),
+    ).toHaveLength(1)
+  })
+
   it('rejects overlapping delivery and retires the admitted state without merging output', async () => {
     const f = fixture(),
       current = f.session()
@@ -122,13 +204,18 @@ describe('native terminal main session authority', () => {
       }
       return Promise.resolve({ result: 0 })
     })
-    const first = f.host.feed(handle, current.instanceId, new Uint8Array(16385))
+    const first = f.host.feed(
+      handle,
+      current.instanceId,
+      new Uint8Array(16385),
+      ignoreFeed,
+    )
     const rejected = expect(first).rejects.toThrow('native-producer-revoked')
     await entered.promise
     await expect(
-      f.host.feed(handle, current.instanceId, new Uint8Array([2])),
+      f.host.feed(handle, current.instanceId, new Uint8Array([2]), ignoreFeed),
     ).rejects.toThrow('native-concurrent-delivery')
-    active.resolve(undefined)
+    active.resolve(16384)
     await rejected
     expect(
       f.request.mock.calls
@@ -192,7 +279,7 @@ describe('native terminal main session authority', () => {
     expect(f.host.attach(handle, next)).toBeGreaterThan(first)
     await expect(f.host.read(handle, 1, 1)).rejects.toThrow('native-state-foreign')
     expect(await f.host.read(handle, 2, 2)).toEqual(new Uint8Array([1]))
-    await f.host.feed(handle, previous.instanceId, new Uint8Array([2]))
+    await f.host.feed(handle, previous.instanceId, new Uint8Array([2]), ignoreFeed)
     expect(
       f.request.mock.calls.filter(([command]) => command.kind === 'create'),
     ).toHaveLength(1)
@@ -213,7 +300,7 @@ describe('native terminal main session authority', () => {
     )
     expect(f.process.dispose).toHaveBeenCalledTimes(1)
     await expect(
-      f.host.feed(other, sibling.instanceId, new Uint8Array([1])),
+      f.host.feed(other, sibling.instanceId, new Uint8Array([1]), ignoreFeed),
     ).rejects.toThrow('native-host-lost')
   })
 
@@ -250,9 +337,9 @@ it('preserves parser and stream sequence on a proven-unsent first chunk refusal'
     return ordinary(command, signal)
   })
   await expect(
-    f.host.feed(handle, session.instanceId, new Uint8Array([1, 2])),
+    f.host.feed(handle, session.instanceId, new Uint8Array([1, 2]), ignoreFeed),
   ).rejects.toBeInstanceOf(NativeTerminalAdmissionError)
-  await f.host.feed(handle, session.instanceId, new Uint8Array([1, 2]))
+  await f.host.feed(handle, session.instanceId, new Uint8Array([1, 2]), ignoreFeed)
   const feeds = f.request.mock.calls
     .map(([command]) => command)
     .filter((command) => command.kind === 'feed')
@@ -273,13 +360,18 @@ it('reports a non-retriable stream failure after an accepted partial whole deliv
       ? Promise.reject(new NativeTerminalAdmissionError())
       : ordinary(command, signal),
   )
-  const failed = f.host.feed(handle, session.instanceId, new Uint8Array(16385))
+  const failed = f.host.feed(
+    handle,
+    session.instanceId,
+    new Uint8Array(16385),
+    ignoreFeed,
+  )
   await expect(failed).rejects.toThrow('native-stream-failed')
   await expect(failed).rejects.not.toBeInstanceOf(NativeTerminalAdmissionError)
   await expect(
-    f.host.feed(handle, session.instanceId, new Uint8Array([1])),
+    f.host.feed(handle, session.instanceId, new Uint8Array([1]), ignoreFeed),
   ).rejects.toThrow('revoked')
-  await f.host.feed(other, sibling.instanceId, new Uint8Array([2]))
+  await f.host.feed(other, sibling.instanceId, new Uint8Array([2]), ignoreFeed)
   expect(f.process.available).toBe(true)
 })
 
@@ -488,7 +580,7 @@ it('keeps cancelled physical frame cleanup owned through BUSY until final destro
   expect(ended).toBe(false)
   expect(f.process.idle).not.toHaveBeenCalled()
   await expect(f.host.prepare(session, 32, 32)).rejects.toThrow('native-state-bound')
-  await f.host.feed(other, sibling.instanceId, new Uint8Array([7]))
+  await f.host.feed(other, sibling.instanceId, new Uint8Array([7]), ignoreFeed)
   // The immediate process port's late-acquisition cleanup has now received its
   // release acknowledgement. Main still requires a fresh final destroy ack.
   latePhysicalCleanupComplete = true
@@ -622,7 +714,7 @@ it('keeps parser authority after proven-unsent frame admission pressure', async 
   )
   expect(f.process.dispose).not.toHaveBeenCalled()
   expect(f.request.mock.calls.some(([command]) => command.kind === 'destroy')).toBe(false)
-  await f.host.feed(handle, session.instanceId, new Uint8Array([128]))
+  await f.host.feed(handle, session.instanceId, new Uint8Array([128]), ignoreFeed)
   const frame = await f.host.takeFrame(handle, 1, 1, attachment)
   expect(frame).toBeDefined()
   await frame!.release()
@@ -659,7 +751,7 @@ it('reports an acknowledged geometry failure promptly while retaining feed/read 
     'native-geometry-failed',
   )
   expect(f.process.dispose).not.toHaveBeenCalled()
-  await f.host.feed(handle, session.instanceId, new Uint8Array([129]))
+  await f.host.feed(handle, session.instanceId, new Uint8Array([129]), ignoreFeed)
   await expect(f.host.read(handle, 1, 1)).resolves.toEqual(new Uint8Array([1]))
 })
 
@@ -705,7 +797,7 @@ it('keeps the same parser feeding and readable under an indeterminate GPU import
       { allowPixelFallback: true },
     ),
   ).rejects.toThrow('post-create import failure')
-  await f.host.feed(handle, session.instanceId, new Uint8Array([128, 255]))
+  await f.host.feed(handle, session.instanceId, new Uint8Array([128, 255]), ignoreFeed)
   await expect(f.host.read(handle, 1, 1)).resolves.toEqual(new Uint8Array([1]))
   expect(edge.release).not.toHaveBeenCalled()
   expect(
@@ -765,7 +857,7 @@ it('keeps the same parser alive after send quarantine without trusting target de
   dead = true
   imported.release()
   released?.()
-  await f.host.feed(handle, session.instanceId, new Uint8Array([128, 255]))
+  await f.host.feed(handle, session.instanceId, new Uint8Array([128, 255]), ignoreFeed)
   await expect(f.host.read(handle, 1, 1)).resolves.toEqual(new Uint8Array([1]))
   expect(mainRelease).not.toHaveBeenCalled()
   expect(releaseReceipt).not.toHaveBeenCalled()
@@ -822,6 +914,7 @@ it('keeps retained parser feed/read and physical import ownership across late qu
     onUnavailable: () => () => undefined,
     publishGrant: vi.fn(),
     publishStatus: vi.fn(),
+    reservePixels: () => ({ send: () => Promise.resolve(), cancel: () => undefined }),
     sendPixels: () => Promise.resolve(),
   }
   const presenter = new NativeTerminalPresenter(f.host, imports)
@@ -845,7 +938,7 @@ it('keeps retained parser feed/read and physical import ownership across late qu
     visible: false,
   })
   await expect(presenter.demand(fresh)).resolves.toBe(false)
-  await f.host.feed(handle, session.instanceId, new Uint8Array([128, 255]))
+  await f.host.feed(handle, session.instanceId, new Uint8Array([128, 255]), ignoreFeed)
   await expect(f.host.read(handle, 1, 1)).resolves.toEqual(new Uint8Array([1]))
   expect(
     f.request.mock.calls.some(

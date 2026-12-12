@@ -3,7 +3,10 @@ import { describe, expect, it, vi, afterEach } from 'vitest'
 import { NativeTerminalSessions } from '../src/main/terminal/native-terminal-sessions'
 import { NativeTerminalAdmissionError } from '../src/shared/native-terminal'
 import { hostPath, LOCAL_HOST_ID, type HostId } from '../src/shared/host-path'
-import { nativeTerminalStatus } from './fixtures/native-terminal-host'
+import {
+  completeNativeTerminalFeed,
+  nativeTerminalStatus,
+} from './fixtures/native-terminal-host'
 import { createPtySupervisorFixture } from './fixtures/pty-supervisor-fixture'
 
 function deferred<T>() {
@@ -46,9 +49,7 @@ function fixture(effectPolicy?: NativeTerminalEffectPolicy) {
           geometry: { ...status.geometry, serial, width, height, backingScale },
         }),
     ),
-    feed: vi.fn((_handle: string, _instance: string, _bytes: Uint8Array) =>
-      Promise.resolve(),
-    ),
+    feed: vi.fn(completeNativeTerminalFeed),
     drainEffectsProducer: vi.fn<
       () => Promise<
         import('../src/shared/native-terminal-effects').NativeTerminalEffectBatch
@@ -372,7 +373,10 @@ describe('native supervisor session state', () => {
     const prepared = await f.prepare()
     prepared.connect(f.writer)
     const feeding = deferred<void>()
-    f.host.feed.mockReturnValueOnce(feeding.promise)
+    f.host.feed.mockImplementationOnce(async (_handle, _instance, bytes, afterPrefix) => {
+      await feeding.promise
+      await afterPrefix(bytes.byteLength)
+    })
     f.host.drainEffectsProducer.mockResolvedValue({
       effects: [
         {
@@ -702,9 +706,9 @@ describe('native supervisor session state', () => {
     const prepared = await f.prepare()
     prepared.connect(f.writer)
     const order: string[] = []
-    f.host.feed.mockImplementation(() => {
+    f.host.feed.mockImplementation((_handle, _instance, bytes, afterPrefix) => {
       order.push('feed')
-      return Promise.resolve()
+      return afterPrefix(bytes.byteLength)
     })
     f.host.drainReplies.mockImplementation(() => {
       order.push('drain')
@@ -756,7 +760,10 @@ describe('native supervisor session state', () => {
     const prepared = await f.prepare()
     prepared.connect(f.writer)
     const pending = deferred<void>()
-    f.host.feed.mockReturnValueOnce(pending.promise)
+    f.host.feed.mockImplementationOnce(async (_handle, _instance, bytes, afterPrefix) => {
+      await pending.promise
+      await afterPrefix(bytes.byteLength)
+    })
     f.host.drainReplies.mockResolvedValue(Uint8Array.of(0xff))
     const finalOutput = prepared.output('last output')
     f.writer.live = false

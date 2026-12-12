@@ -239,6 +239,14 @@ export class NativeTerminalDomInput {
       if (cleanup) this.needsNativeReset = true
       return false
     }
+    // A queued caret query can observe the cursor after the latest key. Keep
+    // it at the tail of a key burst without moving any physical input.
+    const queuedCaret =
+      previous?.revision === this.revision &&
+      previous.operation.kind === 'caret' &&
+      operation.kind === 'key'
+        ? this.pending.pop()
+        : undefined
     this.pending.push({
       operation,
       revision: this.revision,
@@ -246,6 +254,7 @@ export class NativeTerminalDomInput {
       capture,
       captureRevision: capture === undefined ? undefined : this.pointerRevision,
     })
+    if (queuedCaret) this.pending.push(queuedCaret)
     void this.flush()
     return true
   }
@@ -644,11 +653,12 @@ export class NativeTerminalDomInput {
     this.clearText()
   }
   private readonly focusin = (): void => {
-    if (!this.enabled || this.readOnly || this.focused) return
+    if (!this.enabled || this.readOnly) return
     if (document.activeElement !== this.textarea) {
       this.focus()
       return
     }
+    if (this.focused) return
     this.focused = true
     this.enqueue({ kind: 'focus', focused: true })
     this.caret()

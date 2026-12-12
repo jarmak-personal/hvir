@@ -34,6 +34,9 @@ struct terminal_state {
   hvir_terminal_frame frame;
   bool frame_available, frame_taken;
   uint64_t last_released;
+  uint64_t retirement_lease, retirement_request;
+  uint32_t retirement_status;
+  bool retirement_requested, surface_ended;
   hvir_terminal_renderer_info renderer_info;
   uint64_t requested_mutation, io_applied_mutation;
   uint32_t input_failure;
@@ -54,6 +57,7 @@ struct hvir_terminal_host {
   uint32_t initial_presentation_mode;
   bool closing;
   uint64_t next_id, next_lease, next_cursor;
+  uint64_t next_retirement_request;
   int (*init)(uintptr_t, char **);
   ghostty_config_t (*config_new)(void);
   void (*config_free)(ghostty_config_t);
@@ -67,7 +71,10 @@ struct hvir_terminal_host {
   bool (*external_input_capacity)(ghostty_surface_t, const hvir_ghostty_input_event *, bool, size_t *);
   uint32_t (*external_input)(ghostty_surface_t, const hvir_ghostty_input_event *, uint64_t, bool, size_t, hvir_ghostty_input_result *);
   bool (*external_feed)(ghostty_surface_t, const uint8_t *, size_t, uint64_t);
+  bool (*external_feed_prefix)(ghostty_surface_t, const uint8_t *, size_t, uint64_t,
+                               hvir_ghostty_feed_pause_fn, void *, size_t *);
   bool (*external_frame_release)(ghostty_surface_t);
+  bool (*external_frame_retire)(ghostty_surface_t, uint64_t);
   bool (*external_presentation_mode)(ghostty_surface_t, uint32_t);
   bool (*external_appearance)(ghostty_surface_t, const hvir_ghostty_appearance *, bool, uint64_t);
   bool (*external_resize)(ghostty_surface_t, uint32_t, uint32_t, uint64_t, double);
@@ -106,6 +113,7 @@ hvir_terminal_result hvir_internal_state(hvir_terminal_host *, uint64_t, termina
 bool hvir_internal_input(void *, uint32_t, const uint8_t *, size_t);
 void hvir_internal_mutation_applied(void *, uint64_t);
 bool hvir_internal_effect(void *, const hvir_ghostty_external_effect *);
+bool hvir_internal_effects_need_drain(void *);
 void hvir_internal_clear_effects(terminal_state *);
 void hvir_internal_selection_value(const hvir_ghostty_selection_result *, hvir_terminal_selection_result *);
 #endif

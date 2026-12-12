@@ -1,3 +1,4 @@
+import { ignoreFeed } from './fixtures/native-terminal-host'
 import { describe, expect, it } from 'vitest'
 import { localPath } from '../src/shared/host-path'
 import type { NativeTerminalExportMode } from '../src/shared/native-terminal-linux'
@@ -94,7 +95,7 @@ describe('main native Linux presentation control', () => {
       await expect(f.host.rendererInfo(handle, session.instanceId)).rejects.toThrow(
         'native-renderer-info-invalid',
       )
-      await f.host.feed(handle, session.instanceId, Uint8Array.of(65))
+      await f.host.feed(handle, session.instanceId, Uint8Array.of(65), ignoreFeed)
       await expect(f.host.readProducer(handle, session.instanceId)).resolves.toEqual(
         Uint8Array.of(1),
       )

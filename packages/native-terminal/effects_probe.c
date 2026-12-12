@@ -68,6 +68,46 @@ static bool drain(probe *p) {
 static bool exact(const uint8_t *bytes, size_t length, const char *text) {
   return length == strlen(text) && !memcmp(bytes, text, length);
 }
+static bool dense_prefixes(probe *p, hvir_terminal_event *out) {
+  static const char round[] =
+    "\x1b]133;A\x07" "p\xc3\xa9\x1b]133;B\x07" "cmd\x1b]133;C\x07"
+    "out\x1b[5n\x1b]133;D;0\x1b\\\r\n";
+  static const uint32_t actions[] = {1, 4, 6, 7};
+  enum { rounds = 300, round_bytes = sizeof(round) - 1 };
+  uint8_t data[rounds * round_bytes], replies[1024];
+  for (size_t i = 0; i < rounds; i++) memcpy(data + i * round_bytes, round, round_bytes);
+  hvir_terminal_effect_status before, after;
+  if (hvir_terminal_effects_status(p->host, p->id, &before) != HVIR_OK) return false;
+  size_t offset = 0, prefixes = 0, markers = 0, responses = 0;
+  while (offset < sizeof(data)) {
+    size_t consumed = 0, read = 0;
+    hvir_terminal_status status;
+    if (hvir_terminal_feed_prefix(p->host, p->id, ++p->sequence,
+          data + offset, sizeof(data) - offset, &consumed) != HVIR_OK ||
+        !consumed || consumed > sizeof(data) - offset ||
+        !applied(p, &status) || status.applied_sequence != p->sequence ||
+        hvir_terminal_drain(p->host, p->id, replies, sizeof(replies), &read) != HVIR_OK ||
+        read % 4) return false;
+    for (size_t i = 0; i < read; i += 4)
+      if (memcmp(replies + i, "\x1b[0n", 4)) return false;
+    responses += read / 4;
+    offset += consumed;
+    prefixes++;
+    for (;;) {
+      const hvir_terminal_result result = hvir_terminal_next_event(p->host, p->id, out);
+      if (result == HVIR_BUSY) break;
+      if (result != HVIR_OK || out->sequence != p->sequence ||
+          out->event_serial <= p->last_serial || out->truncated ||
+          out->kind != 6 || out->action != actions[markers % 4]) return false;
+      p->last_serial = out->event_serial;
+      markers++;
+    }
+  }
+  return prefixes > 1 && markers == 4 * rounds && responses == rounds &&
+    hvir_terminal_effects_status(p->host, p->id, &after) == HVIR_OK &&
+    after.dropped_effects == before.dropped_effects &&
+    after.semantic_generation == before.semantic_generation;
+}
 static void *run(void *userdata) {
   probe *p = userdata;
   uint8_t *clipboard = NULL;
@@ -173,6 +213,7 @@ static void *run(void *userdata) {
     after.dropped_effects >= before.dropped_effects + 3 && after.semantic_generation > before.semantic_generation,
     "invalid-text-observable-refusal");
   REQUIRE(drain(p), "drain-before-semantic-flood");
+  REQUIRE(dense_prefixes(p, out), "dense-prefixes-preserve-all-semantic-effects-and-io-replies");
   for (size_t n = 0; n < 140; n++) REQUIRE(feed(p, "\x1b]133;B\x07"), "semantic-burst-feed");
   REQUIRE(hvir_terminal_effects_status(p->host, p->id, &after) == HVIR_OK &&
     after.dropped_effects > before.dropped_effects + 3 && applied(p, &status) && !status.failure,

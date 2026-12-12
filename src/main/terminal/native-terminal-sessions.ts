@@ -43,7 +43,12 @@ interface SessionHost {
     height: number,
     backingScale: number,
   ): Promise<NativeTerminalStatus>
-  feed(handle: string, instanceId: string, bytes: Uint8Array): Promise<void>
+  feed(
+    handle: string,
+    instanceId: string,
+    bytes: Uint8Array,
+    afterPrefix: (consumed: number) => Promise<void>,
+  ): Promise<void>
   drainReplies(handle: string, instanceId: string): Promise<Uint8Array>
   drainEffectsProducer(
     handle: string,
@@ -383,30 +388,9 @@ export class NativeTerminalSessions {
             record.handle!,
             record.session.instanceId,
             encoded.subarray(offset, offset + NATIVE_TERMINAL_LIMITS.feedChunkBytes),
+            (consumed) => this.outputPrefixApplied(record, producingSession, consumed),
           ),
         )
-        record.writer?.parsed(
-          Math.min(NATIVE_TERMINAL_LIMITS.feedChunkBytes, encoded.byteLength - offset),
-        )
-        await this.awaitFeedReplies(record)
-        const replies = await this.retryUnsent(record, () =>
-          this.host.drainReplies(record.handle!, record.session.instanceId),
-        )
-        this.assertCurrent(record)
-        // Append an already-generated reply before another input result can write.
-        // The transport call owns zero native credit; this remains ONE producer
-        // C job per state, and neither outcome starts the next feed early.
-        const writing =
-          !record.inputUnavailable && replies.byteLength && record.writer?.live
-            ? record.writer.writeReply(replies)
-            : Promise.resolve()
-        const consuming = this.drainEffects(record, producingSession)
-        record.writer?.repliesDispatched(
-          Math.min(NATIVE_TERMINAL_LIMITS.feedChunkBytes, encoded.byteLength - offset),
-        )
-        const outcomes = await Promise.allSettled([writing, consuming])
-        const failure = outcomes.find((outcome) => outcome.status === 'rejected')
-        if (failure?.status === 'rejected') throw failure.reason
       }
     } catch (error) {
       this.failed(record)
@@ -414,6 +398,32 @@ export class NativeTerminalSessions {
     } finally {
       record.feeding = false
     }
+  }
+
+  private async outputPrefixApplied(
+    record: NativeSession,
+    producingSession: NativeTerminalSession,
+    consumed: number,
+  ): Promise<void> {
+    this.assertCurrent(record)
+    record.writer?.parsed(consumed)
+    await this.awaitFeedReplies(record)
+    const replies = await this.retryUnsent(record, () =>
+      this.host.drainReplies(record.handle!, record.session.instanceId),
+    )
+    this.assertCurrent(record)
+    // Append an already-generated reply before another input result can write.
+    // The transport call owns zero native credit; this remains ONE producer
+    // C job per state, and neither outcome starts the next feed early.
+    const writing =
+      !record.inputUnavailable && replies.byteLength && record.writer?.live
+        ? record.writer.writeReply(replies)
+        : Promise.resolve()
+    const consuming = this.drainEffects(record, producingSession)
+    record.writer?.repliesDispatched(consumed)
+    const outcomes = await Promise.allSettled([writing, consuming])
+    const failure = outcomes.find((outcome) => outcome.status === 'rejected')
+    if (failure?.status === 'rejected') throw failure.reason
   }
 
   /** Physically applied controls use the same sole effect consumer as output. */

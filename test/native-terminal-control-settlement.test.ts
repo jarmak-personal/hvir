@@ -7,7 +7,10 @@ import {
   createPtySupervisorFixture,
   plainShellProvider,
 } from './fixtures/pty-supervisor-fixture'
-import { nativeTerminalStatus } from './fixtures/native-terminal-host'
+import {
+  completeNativeTerminalFeed,
+  nativeTerminalStatus,
+} from './fixtures/native-terminal-host'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -30,7 +33,7 @@ describe('captured native control transport settlement', () => {
       appearanceProducer: vi.fn(() => Promise.resolve(status)),
       inspectProducer: vi.fn(() => Promise.resolve(status)),
       resizeProducer: vi.fn(() => Promise.resolve(status)),
-      feed: vi.fn(() => Promise.resolve()),
+      feed: vi.fn(completeNativeTerminalFeed),
       drainReplies: vi.fn(() => Promise.resolve(Uint8Array.of(9))),
       drainEffectsProducer: vi.fn(() =>
         Promise.resolve({ effects: [], droppedEffects: 0, semanticGeneration: 0 }),
