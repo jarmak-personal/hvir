@@ -78,8 +78,8 @@
     },
     {
       "file": "patches/0010-fontconfig-named-family-fallback.patch.txt",
-      "sha256": "9ddff225a7c728ed62b29e2f1dc125f05a0d91705d8e8019a11027dbb7769ad2",
-      "purpose": "Preserve explicit Fontconfig families and aliases while providing a native monospace fallback before host default substitution; null-family and codepoint-only discovery stay unchanged."
+      "sha256": "e117d4933e91f74bc13c8920b9a32a00dd13ec8fa2a41069124e0d556cae4cb1",
+      "purpose": "Preserve named Fontconfig faces and aliases across spacing preferences while providing a native monospace fallback before host default substitution; null-family and codepoint-only discovery stay unchanged."
     },
     {
       "file": "patches/0011-linux-dependency-isolation.patch.txt",

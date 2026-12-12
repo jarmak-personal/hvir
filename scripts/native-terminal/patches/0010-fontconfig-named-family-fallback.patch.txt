@@ -10,3 +10,31 @@
          }
          if (self.style) |style| {
              assert(pat.add(.style, .{ .string = style }, false));
+@@ -148,8 +151,10 @@
+-        // For fontconfig, we always add monospace in the pattern. Since
+-        // fontconfig sorts by closeness to the pattern, this doesn't fully
+-        // exclude non-monospace but helps prefer it.
+-        assert(pat.add(
+-            .spacing,
+-            .{ .integer = @backingInt(fontconfig.Spacing.mono) },
+-            false,
+-        ));
++        // Fontconfig can rank spacing ahead of weak family aliases, such as
++        // sans-serif. Named requests already carry an ordered monospace fallback.
++        // Keep the spacing preference for unnamed and codepoint fallback searches.
++        if (self.family == null or self.codepoint > 0 or self.monospace) {
++            assert(pat.add(
++                .spacing,
++                .{ .integer = @backingInt(fontconfig.Spacing.mono) },
++                false,
++            ));
++        }
+--- a/src/font/SharedGridSet.zig
++++ b/src/font/SharedGridSet.zig
+@@ -201 +201,5 @@
+-                            try face.name(&name_buf),
++                            // Use the addressable family for the Fontconfig regular-face proof.
++                            if (font.options.backend == .fontconfig_freetype and style == .regular)
++                                face.familyName(&name_buf) catch try face.name(&name_buf)
++                            else
++                                try face.name(&name_buf),

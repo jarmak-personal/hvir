@@ -118,8 +118,16 @@ static bool capture(probe *p, uint64_t *hash, size_t *selection_pixels) {
   } while (now() < deadline);
   return check(p, false, "current-render-mutation-observed");
 }
+/* These color checks consume CPU-readable pixels even on a DMA-BUF-capable host. */
+static hvir_terminal_result open_pixel_probe_host(probe *p) {
+#ifdef __linux__
+  return hvir_terminal_open_linux(p->library, NULL, 1, &p->host);
+#else
+  return hvir_terminal_open(p->library, NULL, &p->host);
+#endif
+}
 static bool run(probe *p) {
-  NEED(hvir_terminal_open(p->library, NULL, &p->host) == HVIR_OK, "open-designated-caller");
+  NEED(open_pixel_probe_host(p) == HVIR_OK, "open-designated-caller");
   NEED(hvir_terminal_create(p->host, 640, 192, &p->id) == HVIR_OK, "create-same-state");
   hvir_terminal_appearance value = appearance();
   if (!apply(p, &value) || !resize(p, 2, 1)) return false;
@@ -241,7 +249,7 @@ static bool run_font_case(probe *p) {
     !strcmp(font_case, "system") || !strcmp(font_case, "missing") ||
     !strcmp(font_case, "mono") || !strcmp(font_case, "proportional") || !strcmp(font_case, "alias");
   NEED(known && family && *family, "known-font-case-and-owning-settings-stack");
-  NEED(hvir_terminal_open(p->library, NULL, &p->host) == HVIR_OK, "font-case-open");
+  NEED(open_pixel_probe_host(p) == HVIR_OK, "font-case-open");
   NEED(hvir_terminal_create(p->host, 640, 192, &p->id) == HVIR_OK, "font-case-create");
   hvir_terminal_appearance value = appearance(); value.font_family = family;
   fprintf(stderr, "hvir-font-case-config-begin\n"); fflush(stderr);

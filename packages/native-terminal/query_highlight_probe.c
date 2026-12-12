@@ -130,7 +130,12 @@ static bool select_match(highlight_probe *p) {
   return applied(p, 0);
 }
 static bool run(highlight_probe *p, pixels *baseline, pixels *selected, pixels *restored) {
+  /* Highlight evidence compares copied pixels, including on DMA-BUF-capable Linux. */
+#ifdef __linux__
+  NEED(hvir_terminal_open_linux(p->library, NULL, 1, &p->host) == HVIR_OK, "open-designated-owner");
+#else
   NEED(hvir_terminal_open(p->library, NULL, &p->host) == HVIR_OK, "open-designated-owner");
+#endif
   NEED(hvir_terminal_create(p->host, 640, 192, &p->id) == HVIR_OK, "create-owned-surface");
   hvir_terminal_appearance appearance = {.font_family = "monospace", .font_size = 13,
     .cursor_shape = 0, .cursor_blink = 0, .ligatures = false};
