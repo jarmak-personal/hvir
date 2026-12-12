@@ -21,32 +21,48 @@ afterEach(async () => {
   if (root) await rm(root, { recursive: true, force: true })
 })
 
-it.each(['SIGINT', 'SIGHUP'] as const)(
-  'forwards terminal %s once and waits for tool cleanup',
-  async (signal) => {
+it.each([
+  { signal: 'SIGINT', owner: 'leader' },
+  { signal: 'SIGHUP', owner: 'leader' },
+  { signal: 'SIGINT', owner: 'descendant' },
+  { signal: 'SIGINT', owner: 'stubborn descendant' },
+] as const)(
+  'forwards $signal once and waits for $owner cleanup',
+  async ({ signal, owner }) => {
     root = await realpath(await mkdtemp(join(tmpdir(), 'hvir-native-setup-signal-')))
     const receipt = join(root, 'cleanup.json')
+    const stubborn = owner === 'stubborn descendant'
     const tool = `
     const fs = require('node:fs');
     let signals = 0;
     const stop = () => {
       signals++;
       setTimeout(() => {
-        fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ signals, cleanup: true }));
-        process.exit(0);
-      }, 50);
+        fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ signals, cleanup: !${stubborn} }));
+        if (!${stubborn}) process.exit(0);
+      }, 350);
     };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
     setInterval(() => {}, 1000);
-    console.log('READY:' + process.pid);
+    console.log('READY:' + (process.env.HVIR_TEST_LEADER_PID || process.pid));
   `
+    const launcherTool =
+      owner === 'leader'
+        ? tool
+        : `
+          const {spawn} = require('node:child_process');
+          spawn(process.execPath, ['-e', ${JSON.stringify(tool)}], {
+            stdio: 'inherit',
+            env: {...process.env, HVIR_TEST_LEADER_PID: String(process.pid)},
+          });
+        `
     const entry = join(root, 'wrapper.mjs')
     await writeFile(
       entry,
       `
     import { runDevelopmentProcess } from ${JSON.stringify(new URL('../scripts/native-terminal/development-process.mts', import.meta.url).href)};
-    runDevelopmentProcess(['-e', ${JSON.stringify(tool)}], ${JSON.stringify(root)})
+    runDevelopmentProcess(['-e', ${JSON.stringify(launcherTool)}], ${JSON.stringify(root)})
       .then(() => { process.exitCode = 0; }, () => { process.exitCode = 3; });
   `,
     )
@@ -80,13 +96,15 @@ it.each(['SIGINT', 'SIGHUP'] as const)(
     })
     // Emulate the terminal sending Ctrl-C to the foreground process group. The tool
     // has its own group and receives exactly the one signal forwarded by its owner.
+    const signaledAt = performance.now()
     process.kill(-wrapper.pid!, signal)
     expect(await exited).toBe(3)
+    if (stubborn) expect(performance.now() - signaledAt).toBeGreaterThanOrEqual(10_000)
     expect(JSON.parse(await readFile(receipt, 'utf8'))).toEqual({
       signals: 1,
-      cleanup: true,
+      cleanup: !stubborn,
     })
-    expect(() => process.kill(childPid!, 0)).toThrow()
+    expect(() => process.kill(-childPid!, 0)).toThrow()
   },
-  10000,
+  20_000,
 )
