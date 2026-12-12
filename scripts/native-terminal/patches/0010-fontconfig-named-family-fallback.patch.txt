@@ -1,6 +1,7 @@
 --- a/src/font/discovery.zig
 +++ b/src/font/discovery.zig
-@@ -119,6 +119,9 @@
+@@ -118,8 +118,11 @@ pub const Descriptor = struct {
+     pub fn toFcPattern(self: Descriptor) *fontconfig.Pattern {
          const pat = fontconfig.Pattern.create();
          if (self.family) |family| {
              assert(pat.add(.family, .{ .string = family }, false));
@@ -10,7 +11,12 @@
          }
          if (self.style) |style| {
              assert(pat.add(.style, .{ .string = style }, false));
-@@ -148,8 +151,10 @@
+         }
+@@ -144,16 +147,18 @@ pub const Descriptor = struct {
+             .{ .integer = @backingInt(fontconfig.Slant.italic) },
+             false,
+         ));
+
 -        // For fontconfig, we always add monospace in the pattern. Since
 -        // fontconfig sorts by closeness to the pattern, this doesn't fully
 -        // exclude non-monospace but helps prefer it.
@@ -29,12 +35,24 @@
 +                false,
 +            ));
 +        }
+
+         return pat;
+     }
+
 --- a/src/font/SharedGridSet.zig
 +++ b/src/font/SharedGridSet.zig
-@@ -201 +201,5 @@
+@@ -197,9 +197,13 @@ fn collection(
+                     defer disco_it.deinit();
+                     if (try disco_it.next()) |face| {
+                         log.info("font {s}: {s}", .{
+                             field,
 -                            try face.name(&name_buf),
 +                            // Use the addressable family for the Fontconfig regular-face proof.
 +                            if (font.options.backend == .fontconfig_freetype and style == .regular)
 +                                face.familyName(&name_buf) catch try face.name(&name_buf)
 +                            else
 +                                try face.name(&name_buf),
+                         });
+
+                         _ = try c.addDeferred(self.alloc, face, .{
+                             .style = style,

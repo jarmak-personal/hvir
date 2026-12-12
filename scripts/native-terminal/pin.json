@@ -78,7 +78,7 @@
     },
     {
       "file": "patches/0010-fontconfig-named-family-fallback.patch.txt",
-      "sha256": "e117d4933e91f74bc13c8920b9a32a00dd13ec8fa2a41069124e0d556cae4cb1",
+      "sha256": "7bc50663bab9df3286b21f2fb8f74df0d3844de5b8ca8ce630be53ba2a2dc8dd",
       "purpose": "Preserve named Fontconfig faces and aliases across spacing preferences while providing a native monospace fallback before host default substitution; null-family and codepoint-only discovery stay unchanged."
     },
     {
