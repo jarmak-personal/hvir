@@ -86,6 +86,36 @@ afterEach(() => {
 })
 
 describe('native browser input transactions', () => {
+  it('keeps queued caret reads behind a burst without merging or reordering key writes', async () => {
+    const f = fixture()
+    f.input.focus()
+    await f.settle()
+    f.port.input.mockClear()
+
+    let finish!: (completion: NativeTerminalInputCompletion) => void
+    f.port.input.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    f.before('a')
+    await f.settle()
+    f.before('b')
+    await f.settle()
+    f.before('c')
+    await f.settle()
+    expect(f.ops()).toEqual([expect.objectContaining({ kind: 'key', text: 'a' })])
+
+    finish({ requestedMutation: 0 })
+    await f.settle()
+    expect(f.ops()).toEqual([
+      expect.objectContaining({ kind: 'key', text: 'a' }),
+      expect.objectContaining({ kind: 'key', text: 'b' }),
+      expect.objectContaining({ kind: 'key', text: 'c' }),
+      { kind: 'caret' },
+    ])
+  })
+
   it('uses only uncaptured native link candidacy on left release and keeps local selection refusal recoverable', async () => {
     const f = fixture()
     f.port.input
