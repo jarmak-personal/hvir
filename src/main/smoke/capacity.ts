@@ -373,6 +373,7 @@ async function runCapacityLoad(
   try {
     let loadedReadiness: TerminalReadinessSampleReport
     try {
+      await outputFixtures.started()
       loadedReadiness = await measureAdditionalTerminalReadiness(
         win,
         supervisor,

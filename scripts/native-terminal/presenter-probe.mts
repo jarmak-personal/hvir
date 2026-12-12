@@ -93,7 +93,10 @@ void app
       isRendererCurrent: (id, generation) => id === 1 && generation === 1,
     })
     window = new BrowserWindow({
-      show: false,
+      // Keep the Wayland surface mapped during compositor capture across scale changes.
+      show:
+        process.platform === 'linux' &&
+        app.commandLine.getSwitchValue('ozone-platform') === 'wayland',
       width: 680,
       height: 400,
       webPreferences: {

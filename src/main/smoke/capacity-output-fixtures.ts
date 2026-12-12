@@ -2,7 +2,8 @@ import type { Disposer } from '../../shared'
 import type { PtyStreamHandlers } from '../pty/pty-supervisor'
 
 const CAPACITY_TERMINAL_COUNT = 12
-const SHUTDOWN_TIMEOUT_MS = 10_000
+const OUTPUT_ACK_TIMEOUT_MS = 10_000
+const START_MARKER_PREFIX = '__HVIR_CAPACITY_OUTPUT_STARTED_'
 const STOP_MARKER_PREFIX = '__HVIR_CAPACITY_OUTPUT_STOPPED_'
 
 interface CapacityOutputTerminal {
@@ -23,6 +24,8 @@ export interface CapacityOutputFixtureSupervisor {
 }
 
 export interface CapacityOutputFixtures {
+  /** Wait for the standalone load producers to acknowledge startup. */
+  started(): Promise<void>
   /** Stop every owned producer and await its terminal shutdown acknowledgement. */
   stop(): Promise<void>
 }
@@ -30,7 +33,7 @@ export interface CapacityOutputFixtures {
 /** Start the real-PTY output load and retain ownership of its bounded shutdown lifecycle. */
 export function startCapacityOutputFixtures(
   supervisor: CapacityOutputFixtureSupervisor,
-  options?: { readonly taggedTerminalId: string },
+  comparison?: { readonly taggedTerminalId: string },
 ): CapacityOutputFixtures {
   const terminals = supervisor.list()
   if (terminals.length !== CAPACITY_TERMINAL_COUNT) {
@@ -39,23 +42,18 @@ export function startCapacityOutputFixtures(
     )
   }
 
-  if (options && terminals[0]?.id !== options.taggedTerminalId)
+  if (comparison && terminals[0]?.id !== comparison.taggedTerminalId)
     throw new Error('capacity tagged producer must occupy first terminal')
 
+  // Split standalone semantic output into 64-event groups so the native queue can drain.
+  const semanticPause = comparison
+    ? ''
+    : 'if [ "$((i % 16))" -eq 0 ]; then sleep 0.075; fi; '
   const semanticFixture =
     `i=0; while [ "$i" -lt 300 ]; do ` +
     `printf '\\033]133;A\\007p\\r\\n\\033]133;B\\007c\\r\\n` +
     `\\033]133;C\\007o\\r\\n\\033]133;D;0\\007'; ` +
-    `i=$((i+1)); done\n`
-  for (const terminal of terminals) {
-    if (terminal.id === options?.taggedTerminalId) continue
-    supervisor.write(
-      terminal.id,
-      terminal.ownerId,
-      semanticFixture,
-      terminal.ownerGeneration,
-    )
-  }
+    `i=$((i+1)); ${semanticPause}done\n`
 
   const cycles = [
     `printf 'plain-visible-%06d abcdefghijklmnopqrstuvwxyz\\r\\n' "$i"; i=$((i+1)); sleep 0.01`,
@@ -71,24 +69,146 @@ export function startCapacityOutputFixtures(
     .map((terminal, index) => ({
       terminal,
       marker: `${STOP_MARKER_PREFIX}${String(index).padStart(2, '0')}__`,
+      startSuffix: `${String(index).padStart(2, '0')}__`,
       cycle: cycles[index]!,
     }))
-    .filter(({ terminal }) => terminal.id !== options?.taggedTerminalId)
-  producers.forEach(({ terminal, marker, cycle }) => {
-    const script =
-      `hvir_capacity_running=1; ` +
-      `trap 'hvir_capacity_running=0' INT; ` +
-      `i=0; while [ "$hvir_capacity_running" -eq 1 ]; do ${cycle}; done; ` +
-      `trap - INT; printf '\\r\\n${marker}\\r\\n'`
-    supervisor.write(
-      terminal.id,
-      terminal.ownerId,
-      `sh -c ${shellQuote(script)}\n`,
-      terminal.ownerGeneration,
-    )
-  })
+    .filter(({ terminal }) => terminal.id !== comparison?.taggedTerminalId)
+  const startup = comparison ? undefined : observeProducerStartup(supervisor, producers)
+  if (startup && !startup.attached)
+    return new CapacityOutputFixtureLifecycle(supervisor, [], startup)
 
-  return new CapacityOutputFixtureLifecycle(supervisor, producers)
+  const submitted: typeof producers = []
+  let launchFailure: { error: unknown } | undefined
+  try {
+    for (const terminal of terminals) {
+      if (terminal.id === comparison?.taggedTerminalId) continue
+      supervisor.write(
+        terminal.id,
+        terminal.ownerId,
+        semanticFixture,
+        terminal.ownerGeneration,
+      )
+    }
+    for (const producer of producers) {
+      const { terminal, marker, cycle, startSuffix } = producer
+      // Keep the expected marker out of the echoed command.
+      const acknowledgeStart = startup
+        ? `printf '\\r\\n%s%s\\r\\n' '${START_MARKER_PREFIX}' '${startSuffix}'; `
+        : ''
+      const script =
+        `hvir_capacity_running=1; ` +
+        `trap 'hvir_capacity_running=0' INT; ` +
+        acknowledgeStart +
+        `i=0; while [ "$hvir_capacity_running" -eq 1 ]; do ${cycle}; done; ` +
+        `trap - INT; printf '\\r\\n${marker}\\r\\n'`
+      supervisor.write(
+        terminal.id,
+        terminal.ownerId,
+        `sh -c ${shellQuote(script)}\n`,
+        terminal.ownerGeneration,
+      )
+      submitted.push(producer)
+    }
+  } catch (error) {
+    if (!startup) throw error
+    launchFailure = { error }
+  }
+
+  startup?.expect(submitted.map(({ terminal }) => terminal.id))
+  return new CapacityOutputFixtureLifecycle(supervisor, submitted, startup, launchFailure)
+}
+
+function observeProducerStartup(
+  supervisor: CapacityOutputFixtureSupervisor,
+  producers: readonly { terminal: CapacityOutputTerminal; startSuffix: string }[],
+) {
+  const disposers: Disposer[] = []
+  const observations = new Map<string, CapacityOutputMarkerObservation>()
+  let expected: readonly CapacityOutputMarkerObservation[] | undefined
+  let resolveStarted: () => void = () => undefined
+  let rejectStarted: (reason: unknown) => void = () => undefined
+  const started = new Promise<void>((resolve, reject) => {
+    resolveStarted = resolve
+    rejectStarted = reject
+  })
+  const settle = () => {
+    if (!expected || expected.some((item) => !item.acknowledged && !item.exited)) return
+    if (expected.some((item) => !item.acknowledged))
+      rejectStarted(
+        new Error('capacity output producer exited before startup acknowledgement'),
+      )
+    else resolveStarted()
+  }
+  let attached = false
+  try {
+    for (const { terminal, startSuffix } of producers) {
+      const observation = new CapacityOutputMarkerObservation(
+        START_MARKER_PREFIX + startSuffix,
+      )
+      observations.set(terminal.id, observation)
+      disposers.push(
+        supervisor.attach(
+          terminal.id,
+          terminal.ownerId,
+          {
+            onData: (data) => {
+              if (observation.consume(data)) settle()
+            },
+            onExit: () => {
+              observation.exited = true
+              settle()
+            },
+          },
+          terminal.ownerGeneration,
+        ),
+      )
+    }
+    attached = true
+  } catch (error) {
+    rejectStarted(error)
+  }
+  const completion = (async () => {
+    try {
+      await withOutputTimeout(
+        started,
+        () =>
+          `capacity output producers did not acknowledge startup (${expected?.filter((item) => item.acknowledged).length ?? 0}/${expected?.length ?? producers.length})`,
+      )
+    } catch (error) {
+      const cleanupFailures = await disposeOutputSubscriptions(disposers)
+      if (cleanupFailures)
+        throw new AggregateError(
+          [error],
+          'capacity output startup subscription cleanup failed',
+          { cause: error },
+        )
+      throw error
+    }
+    if (await disposeOutputSubscriptions(disposers))
+      throw new Error('capacity output startup subscription cleanup failed')
+  })()
+  // The caller may fail before it reaches the startup barrier.
+  void completion.catch(() => undefined)
+  return {
+    attached,
+    completion,
+    expect(submitted: readonly string[]) {
+      expected = submitted.map((id) => observations.get(id)!)
+      settle()
+    },
+  }
+}
+
+async function disposeOutputSubscriptions(disposers: Disposer[]): Promise<number> {
+  let failures = 0
+  for (const dispose of disposers.reverse()) {
+    try {
+      await dispose()
+    } catch {
+      failures++
+    }
+  }
+  return failures
 }
 
 class CapacityOutputFixtureLifecycle implements CapacityOutputFixtures {
@@ -100,16 +220,39 @@ class CapacityOutputFixtureLifecycle implements CapacityOutputFixtures {
       readonly terminal: CapacityOutputTerminal
       readonly marker: string
     }[],
+    private readonly startup?: ReturnType<typeof observeProducerStartup>,
+    private readonly launchFailure?: { error: unknown },
   ) {}
 
+  async started(): Promise<void> {
+    try {
+      await this.startup?.completion
+    } catch (error) {
+      if (this.launchFailure)
+        throw new AggregateError(
+          [this.launchFailure.error, error],
+          'capacity output startup failed',
+          { cause: error },
+        )
+      throw error
+    }
+    if (this.launchFailure) throw this.launchFailure.error
+  }
+
   stop(): Promise<void> {
-    this.stopPromise ??= this.stopOnce()
+    this.stopPromise ??= this.startup
+      ? this.startup.completion.then(
+          () => this.stopOnce(),
+          () => this.stopOnce(),
+        )
+      : this.stopOnce()
     return this.stopPromise
   }
 
   private async stopOnce(): Promise<void> {
+    if (this.producers.length === 0) return
     const observations = this.producers.map(
-      ({ marker }) => new CapacityShutdownObservation(marker),
+      ({ marker }) => new CapacityOutputMarkerObservation(marker),
     )
     const disposers: Disposer[] = []
     let acknowledged = 0
@@ -170,7 +313,7 @@ class CapacityOutputFixtureLifecycle implements CapacityOutputFixtures {
         interrupts++
       }
 
-      await withShutdownTimeout(
+      await withOutputTimeout(
         shutdown,
         () =>
           `capacity output producers did not acknowledge shutdown ` +
@@ -186,14 +329,7 @@ class CapacityOutputFixtureLifecycle implements CapacityOutputFixtures {
             )
     }
 
-    let cleanupFailures = 0
-    for (const dispose of disposers.reverse()) {
-      try {
-        await dispose()
-      } catch {
-        cleanupFailures++
-      }
-    }
+    const cleanupFailures = await disposeOutputSubscriptions(disposers)
 
     if (primaryFailure) {
       if (cleanupFailures === 0) throw primaryFailure
@@ -208,7 +344,7 @@ class CapacityOutputFixtureLifecycle implements CapacityOutputFixtures {
   }
 
   private status(
-    observations: readonly CapacityShutdownObservation[],
+    observations: readonly CapacityOutputMarkerObservation[],
     acknowledged: number,
     exited: number,
     interrupts: number,
@@ -221,7 +357,7 @@ class CapacityOutputFixtureLifecycle implements CapacityOutputFixtures {
   }
 }
 
-class CapacityShutdownObservation {
+class CapacityOutputMarkerObservation {
   private tail = ''
   acknowledged = false
   exited = false
@@ -243,7 +379,7 @@ class CapacityShutdownObservation {
   }
 }
 
-async function withShutdownTimeout(
+async function withOutputTimeout(
   shutdown: Promise<void>,
   timeoutMessage: () => string,
 ): Promise<void> {
@@ -254,7 +390,7 @@ async function withShutdownTimeout(
       new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(
           () => reject(new Error(timeoutMessage())),
-          SHUTDOWN_TIMEOUT_MS,
+          OUTPUT_ACK_TIMEOUT_MS,
         )
       }),
     ])

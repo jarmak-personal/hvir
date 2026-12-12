@@ -41,6 +41,15 @@ it('leaves the tagged first actor untouched and shuts down the eleven original p
   }
   const fixtures = startCapacityOutputFixtures(supervisor, { taggedTerminalId: '0' })
   expect(writes.has('0')).toBe(false)
+  expect(handlers.size).toBe(0)
+  for (let index = 1; index < 12; index++) {
+    const semantic = writes.get(String(index))?.find((value) => value.includes('133;A'))
+    expect(semantic).toContain('[ "$i" -lt 300 ]')
+    expect(semantic).not.toContain('sleep')
+    expect(writes.get(String(index))?.join('')).not.toContain(
+      '__HVIR_CAPACITY_OUTPUT_STARTED_',
+    )
+  }
   expect(writes.get('1')?.join('')).toContain('plain-hidden-')
   expect(writes.get('2')?.join('')).toContain('Thinking')
   for (let index = 3; index < 12; index++) {
