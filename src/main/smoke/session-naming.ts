@@ -52,29 +52,34 @@ export async function verifySessionNaming(
   supervisor.write(
     target.id,
     target.ownerId,
-    "printf '\\033]0;Latest naming automatic title\\007'\n",
+    `sh -c 'printf "\\033]0;Latest naming automatic title\\007"; IFS= read -r hvir_smoke_naming_hold'\n`,
     target.ownerGeneration,
   )
-  await win.webContents.executeJavaScript(`(async () => {
-    const target = document.querySelector('.terminal-list-main[data-terminal-session="${target.id}"]');
-    await window.__hvirNamingWait(() => target.querySelector('.terminal-list-title')?.title === 'Latest naming automatic title');
-    if (target.querySelector('.terminal-list-title')?.textContent !== 'Named smoke session')
-      throw new Error('Automatic title replaced a custom name');
-    document.querySelector('.sessions-destination').click();
-    await window.__hvirNamingWait(() => [...document.querySelectorAll('.session-card')].some((card) => card.querySelector('h3')?.textContent === 'Named smoke session'));
-    const card = [...document.querySelectorAll('.session-card')].find((card) => card.querySelector('h3')?.textContent === 'Named smoke session');
-    if (card.querySelector('h3').title !== 'Latest naming automatic title') throw new Error('Sessions automatic-title tooltip missing');
-    await window.__hvirNamingEdit(card, '   ', true);
-    await window.__hvirNamingWait(() => [...document.querySelectorAll('.session-card')].some((card) => card.querySelector('h3')?.textContent === 'Latest naming automatic title'));
-    const cleared = [...document.querySelectorAll('.session-card')].find((card) => card.querySelector('h3')?.textContent === 'Latest naming automatic title');
-    await window.__hvirNamingEdit(cleared, 'Persistent smoke name', true);
-    await window.__hvirNamingWait(() => [...document.querySelectorAll('.session-card')].some((card) => card.querySelector('h3')?.textContent === 'Persistent smoke name'));
-    const named = [...document.querySelectorAll('.session-card')].find((card) => card.querySelector('h3')?.textContent === 'Persistent smoke name');
-    const open = window.__hvirNamingButton('Open', named);
-    if (!open) throw new Error('Named live session lost its Open action');
-    open.click();
-    await window.__hvirNamingWait(() => document.querySelector('.terminal-list-main[data-terminal-session="${target.id}"] .terminal-list-title')?.textContent === 'Persistent smoke name');
-  })()`)
+  // Interactive prompts can emit an OSC title immediately after the command.
+  try {
+    await win.webContents.executeJavaScript(`(async () => {
+      const target = document.querySelector('.terminal-list-main[data-terminal-session="${target.id}"]');
+      await window.__hvirNamingWait(() => target.querySelector('.terminal-list-title')?.title === 'Latest naming automatic title');
+      if (target.querySelector('.terminal-list-title')?.textContent !== 'Named smoke session')
+        throw new Error('Automatic title replaced a custom name');
+      document.querySelector('.sessions-destination').click();
+      await window.__hvirNamingWait(() => [...document.querySelectorAll('.session-card')].some((card) => card.querySelector('h3')?.textContent === 'Named smoke session'));
+      const card = [...document.querySelectorAll('.session-card')].find((card) => card.querySelector('h3')?.textContent === 'Named smoke session');
+      if (card.querySelector('h3').title !== 'Latest naming automatic title') throw new Error('Sessions automatic-title tooltip missing');
+      await window.__hvirNamingEdit(card, '   ', true);
+      await window.__hvirNamingWait(() => [...document.querySelectorAll('.session-card')].some((card) => card.querySelector('h3')?.textContent === 'Latest naming automatic title'));
+      const cleared = [...document.querySelectorAll('.session-card')].find((card) => card.querySelector('h3')?.textContent === 'Latest naming automatic title');
+      await window.__hvirNamingEdit(cleared, 'Persistent smoke name', true);
+      await window.__hvirNamingWait(() => [...document.querySelectorAll('.session-card')].some((card) => card.querySelector('h3')?.textContent === 'Persistent smoke name'));
+      const named = [...document.querySelectorAll('.session-card')].find((card) => card.querySelector('h3')?.textContent === 'Persistent smoke name');
+      const open = window.__hvirNamingButton('Open', named);
+      if (!open) throw new Error('Named live session lost its Open action');
+      open.click();
+      await window.__hvirNamingWait(() => document.querySelector('.terminal-list-main[data-terminal-session="${target.id}"] .terminal-list-title')?.textContent === 'Persistent smoke name');
+    })()`)
+  } finally {
+    supervisor.write(target.id, target.ownerId, '\n', target.ownerGeneration)
+  }
   const after = supervisor.list().filter((pty) => pty.ownerId === win.webContents.id)
   if (
     before.length !== after.length ||
