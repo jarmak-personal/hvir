@@ -44,6 +44,7 @@ interface ParentPort {
   postMessage(message: NativeTerminalHostMessage): void
 }
 interface NativeResult extends NativeSelectionEngineResult {
+  consumed?: number
   result: number
   id?: bigint
   status?: Status
@@ -184,7 +185,7 @@ export function runNativeTerminalHost(
             [state, command.sequence, command.bytes],
             command.bytes.byteLength,
           ),
-        )
+        ).consumed
       case 'appearance':
         return plain(
           requireOk(
@@ -577,6 +578,7 @@ function validCommand(value: NativeTerminalCommand): boolean {
       return (
         value.bytes instanceof Uint8Array &&
         !(value.bytes.buffer instanceof SharedArrayBuffer) &&
+        value.bytes.byteLength > 0 &&
         value.bytes.byteLength <= limits.feedChunkBytes &&
         Number.isSafeInteger(value.sequence) &&
         value.sequence > 0

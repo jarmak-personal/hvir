@@ -7,7 +7,10 @@ import { NativeTerminalQuery } from '../src/main/terminal/native-terminal-query'
 import type { NativeTerminalHost } from '../src/main/terminal/native-terminal-host'
 import type { NativeTerminalEffectBatch } from '../src/shared/native-terminal-effects'
 import { localPath } from '../src/shared/host-path'
-import { nativeTerminalStatus } from './fixtures/native-terminal-host'
+import {
+  completeNativeTerminalFeed,
+  nativeTerminalStatus,
+} from './fixtures/native-terminal-host'
 vi.mock('electron', () => ({ app: { isPackaged: false }, sharedTexture: {} }))
 
 function deferred<T>() {
@@ -72,7 +75,7 @@ async function fixture() {
     prepare: vi.fn(() => Promise.resolve('handle')),
     appearanceProducer: () => Promise.resolve(status),
     resizeProducer: vi.fn(() => Promise.resolve(status)),
-    feed: vi.fn(() => Promise.resolve()),
+    feed: vi.fn(completeNativeTerminalFeed),
     drainReplies: vi.fn(() => Promise.resolve(new Uint8Array())),
     drainEffectsProducer: vi.fn(() =>
       Promise.resolve<NativeTerminalEffectBatch>({

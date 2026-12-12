@@ -71,6 +71,8 @@ struct hvir_terminal_host {
   bool (*external_input_capacity)(ghostty_surface_t, const hvir_ghostty_input_event *, bool, size_t *);
   uint32_t (*external_input)(ghostty_surface_t, const hvir_ghostty_input_event *, uint64_t, bool, size_t, hvir_ghostty_input_result *);
   bool (*external_feed)(ghostty_surface_t, const uint8_t *, size_t, uint64_t);
+  bool (*external_feed_prefix)(ghostty_surface_t, const uint8_t *, size_t, uint64_t,
+                               hvir_ghostty_feed_pause_fn, void *, size_t *);
   bool (*external_frame_release)(ghostty_surface_t);
   bool (*external_frame_retire)(ghostty_surface_t, uint64_t);
   bool (*external_presentation_mode)(ghostty_surface_t, uint32_t);
@@ -111,6 +113,7 @@ hvir_terminal_result hvir_internal_state(hvir_terminal_host *, uint64_t, termina
 bool hvir_internal_input(void *, uint32_t, const uint8_t *, size_t);
 void hvir_internal_mutation_applied(void *, uint64_t);
 bool hvir_internal_effect(void *, const hvir_ghostty_external_effect *);
+bool hvir_internal_effects_need_drain(void *);
 void hvir_internal_clear_effects(terminal_state *);
 void hvir_internal_selection_value(const hvir_ghostty_selection_result *, hvir_terminal_selection_result *);
 #endif

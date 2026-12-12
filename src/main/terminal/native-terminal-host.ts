@@ -266,7 +266,12 @@ export class NativeTerminalHost {
     )
       throw new Error('native-presentation-unavailable')
   }
-  async feed(handle: string, instanceId: string, bytes: Uint8Array): Promise<void> {
+  async feed(
+    handle: string,
+    instanceId: string,
+    bytes: Uint8Array,
+    afterPrefix: (consumed: number) => Promise<void>,
+  ): Promise<void> {
     const binding = this.requireProducer(handle, instanceId)
     if (
       !(bytes instanceof Uint8Array) ||
@@ -285,25 +290,26 @@ export class NativeTerminalHost {
     binding.feeding = true
     // Admission rejects before accepting an oversized producer delivery; accepted chunks stay ordered.
     try {
-      for (
-        let offset = 0;
-        offset < snapshot.byteLength;
-        offset += limits.feedChunkBytes
-      ) {
+      for (let offset = 0; offset < snapshot.byteLength;) {
         this.requireProducer(handle, instanceId)
         const sequence = binding.stream + 1
         if (!Number.isSafeInteger(sequence)) throw new Error('native-stream-bound')
+        const chunk = snapshot.subarray(offset, offset + limits.feedChunkBytes)
         try {
-          await this.process.request(
-            {
-              kind: 'feed',
-              state: binding.state,
-              sequence,
-              bytes: snapshot.subarray(offset, offset + limits.feedChunkBytes),
-            },
+          const consumed = await this.process.request(
+            { kind: 'feed', state: binding.state, sequence, bytes: chunk },
             binding.abort.signal,
           )
+          if (
+            typeof consumed !== 'number' ||
+            !Number.isSafeInteger(consumed) ||
+            consumed <= 0 ||
+            consumed > chunk.byteLength
+          )
+            throw new Error('native-feed-progress-invalid')
           binding.stream = sequence
+          offset += consumed
+          await afterPrefix(consumed)
         } catch (error) {
           if (error instanceof NativeTerminalAdmissionError && offset === 0) throw error
           await this.retireBinding(binding)

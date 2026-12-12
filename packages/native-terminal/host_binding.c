@@ -592,9 +592,13 @@ static napi_value invoke(napi_env env, napi_callback_info info) {
       return outcome(env, HVIR_NOMEM);
     if (length)
       memcpy(copy, input, length);
-    hvir_terminal_result code = hvir_terminal_feed(h->native, id, serial, copy, length);
+    size_t consumed = 0;
+    hvir_terminal_result code = hvir_terminal_feed_prefix(h->native, id, serial, copy, length,
+                                                         &consumed);
     free(copy);
-    return outcome(env, code);
+    napi_value result = outcome(env, code);
+    if (code != HVIR_OK) return result;
+    return put(env, result, "consumed", number(env, (uint32_t)consumed)) ? result : NULL;
   }
   if (op == APPEARANCE) {
     if (!u64(env, args[2], &serial)) return NULL;

@@ -23,6 +23,7 @@ import {
   presenterHeartbeatWindow,
   type PresenterHeartbeatPhase,
 } from './presenter-heartbeat.mts'
+import { feedPresentationProbeOutput } from './presentation-probe-output.mts'
 
 const library = process.argv.find((a) => a.startsWith('--library='))?.slice(10)
 if (!library || !['darwin', 'linux'].includes(process.platform))
@@ -219,7 +220,12 @@ void app
       let bytes = `\x1b[48;2;${base === 41 ? '220;0;0' : '220;0;220'}m\x1b[2J\x1b[Hnative`
       for (let row = halfway; row <= state.geometry.rows; row++)
         bytes += `\x1b[${row};1H\x1b[48;2;${base === 41 ? '0;0;220' : '0;220;0'}m\x1b[2K`
-      await host!.feed(handle, s.instanceId, new TextEncoder().encode(bytes))
+      await feedPresentationProbeOutput(
+        host!,
+        handle,
+        s.instanceId,
+        new TextEncoder().encode(bytes),
+      )
     }
     const capture = async (): Promise<{ redTop: number; blueBottom: number }> => {
       await contents.executeJavaScript(
@@ -296,7 +302,8 @@ void app
       backingScale: 1,
       visible: false,
     })
-    await host.feed(
+    await feedPresentationProbeOutput(
+      host,
       firstHandle,
       first.instanceId,
       new TextEncoder().encode('\x1b[Hhidden-output'),
@@ -328,7 +335,12 @@ void app
     let midtones = '\x1b[48;2;128;32;192m\x1b[2J\x1b[H'
     for (let row = Math.floor(colorRows / 3) + 1; row <= colorRows; row++)
       midtones += `\x1b[${row};1H\x1b[48;2;${row <= Math.floor((2 * colorRows) / 3) ? '64;176;96' : '128;128;128'}m\x1b[2K`
-    await host.feed(firstHandle, first.instanceId, new TextEncoder().encode(midtones))
+    await feedPresentationProbeOutput(
+      host,
+      firstHandle,
+      first.instanceId,
+      new TextEncoder().encode(midtones),
+    )
     let colorMaximumDifference = Infinity
     let colorSamples: { actual: number[]; reference: number[] }[] = []
     const colorDeadline = performance.now() + 10000
@@ -417,7 +429,8 @@ void app
         frameCopiesBefore: beforeRefusal.frameCopies,
         frameCopiesAfter: afterRefusal.frameCopies,
       }
-      await host.feed(
+      await feedPresentationProbeOutput(
+        host,
         firstHandle,
         first.instanceId,
         new TextEncoder().encode('\x1b[Hparser-after-pixel-bound'),
@@ -609,7 +622,8 @@ void app
           assert.equal(row.sameActor, true)
           row.stage = 'parser-feed'
           const marker = `large-viewport-parser-${width}`
-          await host.feed(
+          await feedPresentationProbeOutput(
+            host,
             firstHandle,
             first.instanceId,
             new TextEncoder().encode(`\x1b[H${marker}`),
@@ -705,7 +719,8 @@ void app
       }
       const occludedUntil = performance.now() + 700
       while (performance.now() < occludedUntil) {
-        await host.feed(
+        await feedPresentationProbeOutput(
+          host,
           firstHandle,
           first.instanceId,
           new TextEncoder().encode(
@@ -721,7 +736,8 @@ void app
         'unavailable attached producer stays occluded',
       )
       contextLossNativeOccluded = true
-      await host.feed(
+      await feedPresentationProbeOutput(
+        host,
         firstHandle,
         first.instanceId,
         new TextEncoder().encode('\x1b[Hparser-after-context-loss'),

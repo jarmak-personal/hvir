@@ -300,8 +300,8 @@ describe('native utility owner', () => {
 
     port.send(5, { kind: 'feed', state: '9', sequence: 1, bytes: Uint8Array.of(65) })
     expect(last()).toMatchObject({ operation: 'feed', args: ['9', 1, Uint8Array.of(65)] })
-    await complete({ result: 0 })
-    expect(port.result(5)).toMatchObject({ ok: true, value: { result: 0 } })
+    await complete({ result: 0, consumed: 1 })
+    expect(port.result(5)).toMatchObject({ ok: true, value: 1 })
     expect(exited).toBe(false)
     expect(engine.calls.filter((call) => call.operation === 'query')).toEqual([
       acquisition,

@@ -254,7 +254,12 @@ declare const engine: {
   presentationMode(host: Host, id: bigint, mode: 0 | 1): Result
   rendererInfo(host: Host, id: bigint): Result & { info?: RendererInfo }
   createBegin(host: Host, width: number, height: number): Result & { id?: bigint }
-  feed(host: Host, id: bigint, sequence: bigint, bytes: Uint8Array): Result
+  feed(
+    host: Host,
+    id: bigint,
+    sequence: bigint,
+    bytes: Uint8Array,
+  ): Result & { consumed?: number }
   resize(
     host: Host,
     id: bigint,

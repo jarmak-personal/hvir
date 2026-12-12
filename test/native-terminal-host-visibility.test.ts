@@ -1,3 +1,4 @@
+import { ignoreFeed } from './fixtures/native-terminal-host'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NativeTerminalAdmissionError } from '../src/shared/native-terminal'
 import { nativeTerminalHostFixture as fixture } from './fixtures/native-terminal-host'
@@ -26,7 +27,7 @@ it('retains exact hide cleanup authority after renderer revocation while refusin
     'native-attachment-stale',
   )
   expect(f.request).toHaveBeenCalledTimes(before)
-  await f.host.feed(handle, session.instanceId, new Uint8Array([128]))
+  await f.host.feed(handle, session.instanceId, new Uint8Array([128]), ignoreFeed)
   expect(f.process.dispose).not.toHaveBeenCalled()
 })
 it('retries proven-unsent hide admission without renewed renderer authority or parser destruction', async () => {
@@ -88,6 +89,6 @@ it('bounds unsent hide pressure without pretending cleanup or killing live parse
   await vi.advanceTimersByTimeAsync(15016)
   await rejected
   expect(f.process.dispose).not.toHaveBeenCalled()
-  await f.host.feed(handle, session.instanceId, new Uint8Array([128]))
+  await f.host.feed(handle, session.instanceId, new Uint8Array([128]), ignoreFeed)
   expect(f.request.mock.calls.some(([command]) => command.kind === 'destroy')).toBe(false)
 })

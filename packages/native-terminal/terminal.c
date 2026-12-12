@@ -339,6 +339,7 @@ hvir_terminal_result hvir_terminal_open(const char *path, void *display, hvir_te
   LOAD(external_frame_retire, "ghostty_external_retire_frame");
   LOAD(external_presentation_mode, "ghostty_external_set_presentation_mode");
   LOAD(external_feed, "ghostty_external_feed");
+  LOAD(external_feed_prefix, "ghostty_external_feed_prefix");
   LOAD(external_resize, "ghostty_external_resize");
   LOAD(external_appearance, "ghostty_external_appearance");
   LOAD(surface_visibility, "ghostty_surface_set_occlusion");
@@ -511,8 +512,8 @@ hvir_terminal_result hvir_terminal_create(hvir_terminal_host *h, uint32_t width,
     }
   }
 }
-hvir_terminal_result hvir_terminal_feed(hvir_terminal_host *h, hvir_terminal_id id,
-                                        uint64_t sequence, const uint8_t *bytes, size_t length) {
+static hvir_terminal_result feed(hvir_terminal_host *h, hvir_terminal_id id,
+    uint64_t sequence, const uint8_t *bytes, size_t length, size_t *consumed) {
   terminal_state *s;
   hvir_terminal_result r = hvir_internal_state(h, id, &s, false);
   if (r)
@@ -521,11 +522,27 @@ hvir_terminal_result hvir_terminal_feed(hvir_terminal_host *h, hvir_terminal_id 
     return HVIR_BOUND;
   if (!sequence || s->applied_sequence == UINT64_MAX || sequence != s->applied_sequence + 1)
     return HVIR_INVALID;
-  if (!h->external_feed(s->surface, bytes ? bytes : (const uint8_t *)"", length, sequence))
+  if (consumed) {
+    *consumed = 0;
+    if (!length) return HVIR_BOUND;
+    if (!h->external_feed_prefix(s->surface, bytes, length, sequence,
+        hvir_internal_effects_need_drain, s, consumed) ||
+        *consumed == 0 || *consumed > length) return HVIR_FAILED;
+  } else if (!h->external_feed(s->surface, bytes ? bytes : (const uint8_t *)"", length, sequence)) {
     return HVIR_FAILED;
+  }
   s->applied_sequence = sequence;
   h->app_tick(h->app);
   return HVIR_OK;
+}
+hvir_terminal_result hvir_terminal_feed(hvir_terminal_host *h, hvir_terminal_id id,
+    uint64_t sequence, const uint8_t *bytes, size_t length) {
+  return feed(h, id, sequence, bytes, length, NULL);
+}
+hvir_terminal_result hvir_terminal_feed_prefix(hvir_terminal_host *h, hvir_terminal_id id,
+    uint64_t sequence, const uint8_t *bytes, size_t length, size_t *consumed) {
+  if (!consumed) return HVIR_INVALID;
+  return feed(h, id, sequence, bytes, length, consumed);
 }
 hvir_terminal_result hvir_terminal_drain(hvir_terminal_host *h, hvir_terminal_id id, uint8_t *out,
                                          size_t capacity, size_t *written) {

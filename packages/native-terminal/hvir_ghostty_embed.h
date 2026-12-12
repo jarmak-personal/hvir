@@ -5,8 +5,9 @@
 #include <stdint.h>
 /* Pinned full-core hooks, separate from stable libghostty-vt. Local pointers/FDs
  * belong to this process; M4 must transfer real OS rights across processes. */
-#define HVIR_GHOSTTY_EMBED_ABI 12u
+#define HVIR_GHOSTTY_EMBED_ABI 13u
 typedef uint32_t (*hvir_ghostty_embed_abi_fn)(void);
+typedef bool (*hvir_ghostty_feed_pause_fn)(void *);
 /* Generic native config values; never arbitrary configuration text. */
 typedef struct {
   const char *const *families;

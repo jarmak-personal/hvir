@@ -7,7 +7,7 @@
     "sha256": "2c276d3e62cb15fb38f0d7f621f199029d1d4df86538096c6bec2a107cad7159",
     "applicationVersion": "1.4.1-dev",
     "vtVersion": "1.0.1",
-    "embedAbi": 12
+    "embedAbi": 13
   },
   "zig": {
     "version": "0.17.0",
@@ -95,6 +95,11 @@
       "file": "patches/0013-current-buffer-query.patch.txt",
       "sha256": "acce71f3a9193c0b67472cd5fe2f5fc1aaf87680c71cc3928ead6892d83774e7",
       "purpose": "Search the currently displayed native buffer with parser-owned screen-transition epochs, screen-qualified bounded query scans and certified reads, and renderer-owned selected-highlight revocation. Normal history, native cell identity, work bounds, and independent semantic/selection contracts remain unchanged."
+    },
+    {
+      "file": "patches/0014-external-feed-prefix.patch.txt",
+      "sha256": "479603461e011e7a40a8f278dc88b29d1c10b6991fa772397b4df50de3c671dd",
+      "purpose": "Drain the existing native effect queue between ordered parser-owned feed prefixes."
     }
   ],
   "targets": {

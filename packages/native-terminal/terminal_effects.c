@@ -62,6 +62,16 @@ bool hvir_internal_effect(void *userdata, const hvir_ghostty_external_effect *ev
   pthread_mutex_unlock(&s->host->events);
   return true;
 }
+/* Leave room for the next control dispatch, which can emit a batch of effects.
+ * A single oversized dispatch may still report the existing explicit gap. */
+bool hvir_internal_effects_need_drain(void *userdata) {
+  terminal_state *s = userdata;
+  pthread_mutex_lock(&s->host->events);
+  bool pause = s->event_count >= sizeof(s->events) / sizeof(s->events[0]) / 2 ||
+    s->effect_bytes >= EFFECT_BYTES - 2 * EFFECT_PART;
+  pthread_mutex_unlock(&s->host->events);
+  return pause;
+}
 hvir_terminal_result hvir_terminal_effects_status(hvir_terminal_host *h, hvir_terminal_id id,
   hvir_terminal_effect_status *out) {
   terminal_state *s;

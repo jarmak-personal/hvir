@@ -258,7 +258,7 @@ describe('native process admission around actual parsed-prefix eligibility', () 
         await expect(
           f.process.request({ kind: 'release', state: '32', lease: '88' }),
         ).rejects.toBeInstanceOf(NativeTerminalAdmissionError)
-      reply(f.child, first, { result: 0 })
+      reply(f.child, first, 16 * 1024)
       await flush()
       expect(f.parsed).toHaveBeenCalledExactlyOnceWith(16 * 1024)
       expect(
@@ -302,7 +302,7 @@ describe('native process admission around actual parsed-prefix eligibility', () 
       expect(
         f.child.requests().filter((item) => item.command.kind === 'input'),
       ).toHaveLength(0)
-      reply(f.child, second, { result: 0 })
+      reply(f.child, second, 4 * 1024)
       await flush()
       expect(f.parsed.mock.calls).toEqual([[16 * 1024], [4 * 1024]])
       const sentInput = request(f.child, 'input')
@@ -345,7 +345,7 @@ describe('native process admission around actual parsed-prefix eligibility', () 
     expect(
       f.child.requests().filter((item) => item.command.kind === 'input'),
     ).toHaveLength(0)
-    reply(f.child, first, { result: 0 })
+    reply(f.child, first, 5)
     await flush()
     const sent = request(f.child, 'input')
     expect(f.parsed.mock.calls).toEqual([[5]])
@@ -384,7 +384,7 @@ describe('native process admission around actual parsed-prefix eligibility', () 
     )
     f.output.output('later'.repeat(800))
     await flush()
-    reply(f.child, first, { result: 0 })
+    reply(f.child, first, 5)
     await flush()
     expect(f.parsed.mock.calls).toEqual([[5]])
     expect(
@@ -409,7 +409,7 @@ describe('native process admission around actual parsed-prefix eligibility', () 
     expect(
       f.child.requests().filter((item) => item.command.kind === 'input'),
     ).toHaveLength(0)
-    reply(f.child, pending, { result: 0 })
+    reply(f.child, pending, 16 * 1024)
     await flush()
     expect(f.parsed.mock.calls).toEqual([[5], [16 * 1024]])
     expect(
@@ -449,7 +449,7 @@ describe('native process admission around actual parsed-prefix eligibility', () 
       }),
     )
     await flush()
-    reply(f.child, request(f.child, 'feed'), { result: 0 })
+    reply(f.child, request(f.child, 'feed'), 4)
     await flush()
     await parsed
     expect(parsedReady).toBe(true)

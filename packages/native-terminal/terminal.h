@@ -113,6 +113,10 @@ hvir_terminal_result hvir_terminal_create(hvir_terminal_host *, uint32_t width, 
                                           hvir_terminal_id *out);
 hvir_terminal_result hvir_terminal_feed(hvir_terminal_host *, hvir_terminal_id, uint64_t sequence,
                                         const uint8_t *, size_t);
+/* An accepted prefix is strictly positive. Drain its IO replies and effects
+ * before submitting the remaining bytes with the next sequence. */
+hvir_terminal_result hvir_terminal_feed_prefix(hvir_terminal_host *, hvir_terminal_id,
+  uint64_t sequence, const uint8_t *, size_t length, size_t *consumed);
 hvir_terminal_result hvir_terminal_drain(hvir_terminal_host *, hvir_terminal_id, uint8_t *,
                                          size_t capacity, size_t *written);
 hvir_terminal_result hvir_terminal_next_event(hvir_terminal_host *, hvir_terminal_id,

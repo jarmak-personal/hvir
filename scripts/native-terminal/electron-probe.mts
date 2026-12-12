@@ -18,6 +18,7 @@ import {
 } from '../../src/main/terminal/native-terminal-import'
 import { NativeTerminalProcess } from '../../src/main/terminal/native-terminal-process'
 import { UI_RESPONSIVENESS_BUDGET as budgets } from '../../src/shared/ui-responsiveness-budget'
+import { feedPresentationProbeOutput } from './presentation-probe-output.mts'
 
 const library = process.argv
   .find((arg) => arg.startsWith('--library='))
@@ -227,12 +228,18 @@ void app
     const attachA = host.attach(a, first),
       attachB = host.attach(b, second)
     await Promise.all([
-      host.feed(
+      feedPresentationProbeOutput(
+        host,
         a,
         first.instanceId,
         Buffer.from('\x1b[48;2;255;0;0m NATIVE GHOSTTY BOUNDARY \x1b[0m\r\n'),
       ),
-      host.feed(b, second.instanceId, Buffer.from('independent second terminal\r\n')),
+      feedPresentationProbeOutput(
+        host,
+        b,
+        second.instanceId,
+        Buffer.from('independent second terminal\r\n'),
+      ),
     ])
     await host.inspect(a, first.ownerId, 1)
     await host.inspect(b, second.ownerId, 1)
@@ -317,7 +324,8 @@ void app
     let producerDeathHeld = 'not-applicable-owned-pixels'
     if (kind === 1 || kind === 2) {
       const attachment = host.attach(c, first)
-      await host.feed(
+      await feedPresentationProbeOutput(
+        host,
         c,
         first.instanceId,
         Buffer.from('\x1b[48;2;255;0;0m HELD THROUGH PRODUCER DEATH \x1b[0m\r\n'),
@@ -376,7 +384,12 @@ void app
       await until(() => !processPort?.available)
     }
     await assert.rejects(
-      host.feed(c, first.instanceId, Buffer.from('must not reach lost state')),
+      feedPresentationProbeOutput(
+        host,
+        c,
+        first.instanceId,
+        Buffer.from('must not reach lost state'),
+      ),
     )
     assert.equal(sessions.get(first.sessionId)?.instanceId, first.instanceId)
     host.dispose()
@@ -403,7 +416,12 @@ void app
     let consumerDeathHeld = 'not-applicable-owned-pixels'
     if (kind === 1 || kind === 2) {
       const attachment = host.attach(d, first)
-      await host.feed(d, first.instanceId, Buffer.from('consumer crash fixture\r\n'))
+      await feedPresentationProbeOutput(
+        host,
+        d,
+        first.instanceId,
+        Buffer.from('consumer crash fixture\r\n'),
+      )
       await host.inspect(d, first.ownerId, 1)
       await armHold(target)
       const consumerSource = await completedFrame(host, d, first, attachment, 1)
@@ -436,7 +454,8 @@ void app
       )
       await until(() => readyCount > priorReady)
       const renewedAttachment = host.attach(d, renewed)
-      await host.feed(
+      await feedPresentationProbeOutput(
+        host,
         d,
         first.instanceId,
         Buffer.from('parser retained after consumer death\r\n'),
@@ -491,7 +510,8 @@ void app
       held.release()
       await until(() => received.length > beforeLateFrame)
       assert.equal(physicallyReleased, false, 'late consumer cannot bypass quarantine')
-      await host.feed(
+      await feedPresentationProbeOutput(
+        host,
         d,
         first.instanceId,
         Buffer.from('quarantined-parser-still-live\r\n'),
@@ -524,7 +544,8 @@ void app
       let retainedConsumerChecks = 0
       for (let index = 0; index < 6; index++) {
         if (index)
-          await host.feed(
+          await feedPresentationProbeOutput(
+            host,
             d,
             first.instanceId,
             Buffer.from(`fresh-after-retirement-${index}\r\n`),
