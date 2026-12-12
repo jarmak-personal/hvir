@@ -39,9 +39,10 @@ export async function createCapacityTerminalFixture(
   host: ProjectHost,
   existingFixture: HostPath,
   native?: NativeTerminalApplication,
-  options?: { readonly profile: 'large-viewport' },
+  options?: { readonly profile?: 'large-viewport'; readonly pairedRows?: number },
 ) {
-  if (options && !native) throw new Error('capacity-content-wheel-requires-native')
+  if (options?.profile && !native)
+    throw new Error('capacity-content-wheel-requires-native')
   const profile = options?.profile
   const source = observeCapacityTerminalSource()
   const wheel = native && observeCapacityNativeWheel(native)
@@ -96,6 +97,50 @@ export async function createCapacityTerminalFixture(
     const receipt = (kind: string, sequence: number) =>
       wait(() => observation.get(kind, sequence), kind)
     await receipt('armed', 0)
+    const pairedRows = options?.pairedRows
+    let pairedGrid:
+      | {
+          naturalRows: number
+          rows: number
+          cellHeight: number
+          bottomInset: number
+        }
+      | undefined
+    if (pairedRows !== undefined) {
+      const natural = await wait(
+        () => readCapacityTerminalLayout(win, terminal, native),
+        'paired-unadjusted-grid',
+      )
+      if (natural.rows < pairedRows || (native && natural.rows !== pairedRows))
+        throw new Error('capacity-pair-fixed-row-grid')
+      const bottomInset = (natural.rows - pairedRows) * natural.cellHeight
+      if (bottomInset > 0)
+        await win.webContents.executeJavaScript(`(() => {
+          const sessionId = ${JSON.stringify(terminal.id)};
+          const surface = document.querySelector('.terminal-surface[data-terminal-session="' +
+            CSS.escape(sessionId) + '"]');
+          const engine = surface?.querySelector('.terminal-engine-host');
+          if (!(engine instanceof HTMLElement)) throw new Error('capacity-pair-grid-surface');
+          engine.style.boxSizing = 'border-box';
+          engine.style.paddingBottom = ${JSON.stringify(`${bottomInset}px`)};
+        })()`)
+      await wait(async () => {
+        const layout = await readCapacityTerminalLayout(win, terminal, native)
+        if (
+          layout.paneHeight !== natural.paneHeight ||
+          layout.paneWidth !== natural.paneWidth ||
+          layout.columns !== natural.columns
+        )
+          throw new Error('capacity-pair-grid-pane-changed')
+        if (layout.rows === pairedRows) return true
+      }, 'paired-adjusted-grid')
+      pairedGrid = {
+        naturalRows: natural.rows,
+        rows: pairedRows,
+        cellHeight: natural.cellHeight,
+        bottomInset,
+      }
+    }
     await write('position:0\r')
     await wait(async () => {
       const physical = observation.get('positioned', 0)
@@ -423,6 +468,7 @@ export async function createCapacityTerminalFixture(
       terminal,
       initial,
       initialFrame,
+      pairedGrid,
       captureCalls,
       appliedLayout: () =>
         wait(async () => {

@@ -146,7 +146,10 @@ CPU/GPU/driver, display system, refresh, scale, power mode, font/fallbacks, meas
 pixel geometry, terminal count and workload identity. Both modes use identical settings,
 build optimization, topology and inputs; do not carry prototype font adjustments. If native
 and web font metrics differ, record both and match tested rows/columns, font size and pane
-extent explicitly. Core/build differences are declared confounders. A native Ghostty GUI
+extent explicitly. The fixed fixture uses 102 columns and 24 rows at the same outer pane
+size. When the web engine fits more rows, the fixture insets its viewport before the
+transcript and verifies the applied PTY grid. Record its natural rows, cell height, and
+inset in the process evidence. Core/build differences are declared confounders. A native Ghostty GUI
 run is a separately labeled reference, not an interchangeable hvir sample.
 
 Use **four fresh-process pairs per primary desktop**, in fixed web/native order **AB, BA,

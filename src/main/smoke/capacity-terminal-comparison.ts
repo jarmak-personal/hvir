@@ -26,6 +26,7 @@ export const CAPACITY_TERMINAL_COMPARISON_COUNTS = {
   resize: 30,
   workbench: 100,
 } as const
+export const CAPACITY_TERMINAL_COMPARISON_GRID = { columns: 102, rows: 24 } as const
 export type CapacityTerminalComparisonClass =
   keyof typeof CAPACITY_TERMINAL_COMPARISON_COUNTS
 export type CapacityTerminalComparisonEngine = 'web' | 'native'

@@ -12,6 +12,7 @@ import type { NativeTerminalApplication } from '../terminal/native-terminal-appl
 import { runCapacityTerminalPairedProcess } from './capacity-terminal-pair'
 import {
   CAPACITY_TERMINAL_COMPARISON_COUNTS,
+  CAPACITY_TERMINAL_COMPARISON_GRID,
   CAPACITY_TERMINAL_COMPARISON_ORDER,
   type CapacityTerminalPassedProcess,
 } from './capacity-terminal-comparison'
@@ -156,6 +157,7 @@ export async function runCapacityTerminalComparisonScenario(
       }),
       workloadSha: digest({
         rows: 3000,
+        viewportGrid: CAPACITY_TERMINAL_COMPARISON_GRID,
         counts: CAPACITY_TERMINAL_COMPARISON_COUNTS,
         warmups: 10,
         observer: 'compositor-tags-v3',

@@ -25,6 +25,7 @@ import {
 import { measureAdditionalTerminalReadiness } from './capacity-terminal-readiness'
 import { focusSmokeWindow } from './window-focus'
 import {
+  CAPACITY_TERMINAL_COMPARISON_GRID,
   CAPACITY_TERMINAL_COMPARISON_ORDER,
   type CapacityTerminalComparisonClass as Workload,
   type CapacityTerminalComparisonMeasurement as Measurement,
@@ -134,10 +135,12 @@ export async function runCapacityTerminalPairedProcess(options: {
       host,
       liveReloadPath,
       native,
+      { pairedRows: CAPACITY_TERMINAL_COMPARISON_GRID.rows },
     )
     if (
       Math.abs(fixture.initialFrame.layout.paneWidth - 820) > 0.1 ||
-      fixture.initialFrame.layout.columns !== 102
+      fixture.initialFrame.layout.columns !== CAPACITY_TERMINAL_COMPARISON_GRID.columns ||
+      fixture.initialFrame.layout.rows !== CAPACITY_TERMINAL_COMPARISON_GRID.rows
     )
       throw new Error('capacity-pair-fixed-pane-or-grid-mismatch')
     const baselineReadiness = await measureAdditionalTerminalReadiness(
@@ -311,6 +314,7 @@ export async function runCapacityTerminalPairedProcess(options: {
         activity,
         sessions,
         presentation,
+        pairedGrid: fixture.pairedGrid,
         captureCalls: fixture.captureCalls,
         workbenchCaptures,
         productionZeroReadbackQualified: false,
