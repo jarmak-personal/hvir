@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util'
 import type { BrowserWindow } from 'electron'
 import type { ManagedPty, PtySupervisor } from '../pty/pty-supervisor'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
@@ -204,7 +205,9 @@ export async function verifyNativeTerminalQuarantineRecovery({
       win.webContents.sendInputEvent({ type: 'keyDown', keyCode })
       win.webContents.sendInputEvent({ type: 'keyUp', keyCode })
     }
-    await wait(() => output.includes('\r\nq\r\n'), stage)
+    // Shell prompt integrations can emit escape sequences and reset the cursor
+    // to the start of the output line before printing the command result.
+    await wait(() => /(?:^|\n)\r*q\r?\n/.test(stripVTControlCharacters(output)), stage)
     stage = 'final-current-state'
     if (!currentDraw() || !(await visible()))
       throw new Error('native-quarantine-recovery-final-state')

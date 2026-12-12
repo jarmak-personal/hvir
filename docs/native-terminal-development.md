@@ -133,6 +133,11 @@ set -o pipefail
 npm run native:qualify -- --refresh-hz 144 2>&1 | tee "$HOME/hvir-native-qualification.log"
 ```
 
+If Electron reports a zero refresh rate on native Wayland, install `wayland-utils`.
+The paired benchmark uses `wayland-info` to record the current mode of a single
+output. It checks the output dimensions against the Electron display and verifies
+its refresh rate against `--refresh-hz`.
+
 This reuses the prepared native library and runs the existing baseline smoke, native
 workbench smoke, separately labeled baseline/native controlled capacity, and eight-process
 paired comparison owners. Static source verification remains on the contributor machine/CI. It needs no account credentials. The runner prints a unique results

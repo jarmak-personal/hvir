@@ -42,6 +42,48 @@ function fail(code: string): never {
   throw new Error(code)
 }
 
+export function parseSingleWaylandOutput(info: string) {
+  const outputs = info
+    .split(/^interface: /m)
+    .filter((section) => section.startsWith("'wl_output',"))
+  const output = outputs[0]
+  if (outputs.length !== 1 || !output) return null
+  const name = /^\s+name: ([^\r\n]+)$/m.exec(output)?.[1]
+  const modes = [
+    ...output.matchAll(
+      /^\s+width: (\d+) px, height: (\d+) px, refresh: (\d+\.\d+) Hz,\n\s+flags: current(?: preferred)?$/gm,
+    ),
+  ]
+  const mode = modes[0]
+  if (!name || modes.length !== 1 || !mode) return null
+  const width = Number(mode[1]),
+    height = Number(mode[2]),
+    refreshHz = Number(mode[3])
+  if (![width, height, refreshHz].every((value) => Number.isFinite(value) && value > 0))
+    return null
+  return { name, width, height, refreshHz }
+}
+
+function readWaylandOutput() {
+  if (
+    process.platform !== 'linux' ||
+    process.env.HVIR_NATIVE_TERMINAL_OZONE !== 'wayland'
+  )
+    return null
+  try {
+    return parseSingleWaylandOutput(
+      execFileSync('wayland-info', [], {
+        encoding: 'utf8',
+        timeout: 2000,
+        maxBuffer: 256 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    )
+  } catch {
+    return null
+  }
+}
+
 export function parseCapacityComparisonArguments(
   args: readonly string[],
 ): CapacityComparisonArguments {
@@ -429,6 +471,7 @@ async function sourceIdentity(options: CapacityComparisonArguments) {
     platform: process.platform,
     architecture: process.arch,
     refreshHz: options.refreshHz,
+    waylandOutput: readWaylandOutput(),
     presentation: 'auto',
     ozone: process.env.HVIR_NATIVE_TERMINAL_OZONE ?? 'default',
   }

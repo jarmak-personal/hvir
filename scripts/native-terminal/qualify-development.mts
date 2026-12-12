@@ -48,6 +48,9 @@ async function main(): Promise<void> {
   for (const step of steps) {
     console.log(`Qualification: ${step.name}`)
     const selected = { ...environment }
+    // The legacy smoke suite uses the desktop default. Its launcher only
+    // accepts the explicit native Ozone selector for native smoke and capacity.
+    if (step.script === 'smoke') delete selected.HVIR_NATIVE_TERMINAL_OZONE
     if (step.native) selected.HVIR_NATIVE_TERMINAL_LIBRARY = runtime.library
     await runDevelopmentProcess([npm, 'run', step.script], repository, selected)
   }

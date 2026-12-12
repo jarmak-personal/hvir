@@ -6,6 +6,7 @@ import {
   capacityComparisonEnvironment,
   captureCapacityComparisonBuildIdentity,
   parseCapacityComparisonArguments,
+  parseSingleWaylandOutput,
   runCapacityTerminalComparison,
 } from '../scripts/run-capacity-terminal-comparison.mts'
 import { CAPACITY_TERMINAL_COMPARISON_ORDER } from '../src/main/smoke/capacity-terminal-comparison'
@@ -31,6 +32,29 @@ async function json(path: string): Promise<StoredRecord> {
 }
 
 describe('capacity comparison process adapter', () => {
+  it('uses only the current mode of one Wayland output as refresh evidence', () => {
+    const output = [
+      "interface: 'wl_output', version: 4, name: 5",
+      '\tname: HDMI-1',
+      '\tmode:',
+      '\t\twidth: 2560 px, height: 1440 px, refresh: 59.950 Hz,',
+      '\t\tflags: current preferred',
+      '\tmode:',
+      '\t\twidth: 1920 px, height: 1080 px, refresh: 120.000 Hz,',
+      '\t\tflags:',
+    ].join('\n')
+    expect(parseSingleWaylandOutput(output)).toEqual({
+      name: 'HDMI-1',
+      width: 2560,
+      height: 1440,
+      refreshHz: 59.95,
+    })
+    expect(
+      parseSingleWaylandOutput(output.replace('current preferred', 'preferred')),
+    ).toBeNull()
+    expect(parseSingleWaylandOutput(output + '\n' + output)).toBeNull()
+  })
+
   it('accepts only an explicit fresh absolute destination, library and positive refresh', () => {
     expect(
       parseCapacityComparisonArguments([

@@ -96,6 +96,7 @@ export async function runCapacityTerminalComparisonScenario(
         coreVersion: text(parent.webVersion),
         build: sourceSha,
       }
+  const waylandOutput = parent.waylandOutput ? object(parent.waylandOutput) : undefined
   const observed = await runCapacityTerminalPairedProcess({
     win,
     supervisor,
@@ -105,6 +106,11 @@ export async function runCapacityTerminalComparisonScenario(
     index,
     runId,
     refreshHz,
+    waylandOutput: waylandOutput && {
+      width: Number(waylandOutput.width),
+      height: Number(waylandOutput.height),
+      refreshHz: Number(waylandOutput.refreshHz),
+    },
     retainObservations: (observations) =>
       host.writeFile(
         localPath(resultPath + '.observations.json'),

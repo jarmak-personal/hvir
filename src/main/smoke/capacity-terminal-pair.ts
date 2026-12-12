@@ -61,6 +61,7 @@ export async function runCapacityTerminalPairedProcess(options: {
   index: number
   runId: string
   refreshHz: number
+  waylandOutput?: { width: number; height: number; refreshHz: number }
   retainObservations?: (observations: PairedObservations) => Promise<void>
 }) {
   const { win, supervisor, host, liveReloadPath, native, index, runId, refreshHz } =
@@ -78,7 +79,18 @@ export async function runCapacityTerminalPairedProcess(options: {
   // unchanged padding. Both engines use this same ordinary window geometry.
   win.setContentSize(1283, 800)
   const display = screen.getDisplayMatching(win.getBounds())
-  const actualRefreshHz = display.displayFrequency
+  const waylandOutput = options.waylandOutput
+  const matchingWaylandOutput =
+    display.displayFrequency === 0 &&
+    process.platform === 'linux' &&
+    process.argv.includes('--ozone-platform=wayland') &&
+    screen.getAllDisplays().length === 1 &&
+    waylandOutput &&
+    Math.round(display.bounds.width * display.scaleFactor) === waylandOutput.width &&
+    Math.round(display.bounds.height * display.scaleFactor) === waylandOutput.height
+  const actualRefreshHz = matchingWaylandOutput
+    ? waylandOutput.refreshHz
+    : display.displayFrequency
   if (!Number.isFinite(actualRefreshHz) || actualRefreshHz <= 0)
     throw new Error('capacity-pair-display-refresh-unknown')
   if (!Number.isFinite(refreshHz) || Math.abs(actualRefreshHz - refreshHz) > 0.5)
