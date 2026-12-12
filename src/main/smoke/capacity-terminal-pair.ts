@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { screen, type BrowserWindow } from 'electron'
 import type { HostPath } from '../../shared/host-path'
 import type { ProjectHost } from '../project-host/project-host'
@@ -22,6 +23,7 @@ import {
   verifyTerminalActivity,
 } from './capacity-terminals'
 import { measureAdditionalTerminalReadiness } from './capacity-terminal-readiness'
+import { focusSmokeWindow } from './window-focus'
 import {
   CAPACITY_TERMINAL_COMPARISON_ORDER,
   type CapacityTerminalComparisonClass as Workload,
@@ -77,13 +79,15 @@ export async function runCapacityTerminalPairedProcess(options: {
     throw new Error('capacity-pair-diagnostic-instrumentation-enabled')
   // Default tree/rail tracks leave 820 DIP inside the terminal container's
   // unchanged padding. Both engines use this same ordinary window geometry.
-  win.setContentSize(1283, 800)
+  const explicitWayland =
+    process.platform === 'linux' && process.argv.includes('--ozone-platform=wayland')
+  if (explicitWayland) await applyCapacityWaylandWindowSize(win)
+  else win.setContentSize(1283, 800)
   const display = screen.getDisplayMatching(win.getBounds())
   const waylandOutput = options.waylandOutput
   const matchingWaylandOutput =
     display.displayFrequency === 0 &&
-    process.platform === 'linux' &&
-    process.argv.includes('--ozone-platform=wayland') &&
+    explicitWayland &&
     screen.getAllDisplays().length === 1 &&
     waylandOutput &&
     Math.round(display.bounds.width * display.scaleFactor) === waylandOutput.width &&
@@ -367,6 +371,48 @@ export async function runCapacityTerminalPairedProcess(options: {
     if (cleanupErrors.length)
       throw new AggregateError(cleanupErrors, 'capacity-pair-cleanup')
     return outcome.value
+  }
+}
+
+async function applyCapacityWaylandWindowSize(win: BrowserWindow): Promise<void> {
+  await focusSmokeWindow(win)
+  // Let the compositor's initial configure settle before requesting the fixed size.
+  const [width, height] = [1283, 800] as const
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let expired = false
+  const verifySize = async () => {
+    await win.webContents.executeJavaScript(
+      'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
+    )
+    if (expired) return
+    win.setContentSize(width, height)
+    while (!expired) {
+      const viewport = (await win.webContents.executeJavaScript(
+        '({ width: innerWidth, height: innerHeight })',
+      )) as { width: number; height: number }
+      const [actualWidth, actualHeight] = win.getContentSize()
+      if (
+        actualWidth === width &&
+        actualHeight === height &&
+        viewport.width === width &&
+        viewport.height === height
+      )
+        return
+      await delay(16)
+    }
+  }
+  try {
+    await Promise.race([
+      verifySize(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          expired = true
+          reject(new Error('capacity-pair-wayland-window-size-unapplied'))
+        }, 5000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
   }
 }
 
