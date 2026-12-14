@@ -59,6 +59,7 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
   private disposed = false
   private failure?: Error
   private exitedEpoch?: string
+  private frameNotifications = false
   private stoppingChild?: UtilityProcess
   private nextId = 0
   private readonly pending = new Map<number, Pending>()
@@ -77,6 +78,7 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
       code?: number
     }) => void,
     linux?: NativeTerminalLinuxOptions,
+    private readonly onFrameReady?: () => void,
   ) {
     if (linux !== undefined && !validNativeTerminalLinuxOptions(linux))
       throw new Error('native-linux-config-invalid')
@@ -107,6 +109,9 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
   }
   hasExited(epoch: string): boolean {
     return this.exitedEpoch === epoch
+  }
+  get supportsFrameNotifications(): boolean {
+    return this.available && this.frameNotifications
   }
   get pid(): number | undefined {
     return this.child?.pid
@@ -356,6 +361,7 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
       this.starting = undefined
       this.startupFailure = undefined
       this.generation = randomUUID()
+      this.frameNotifications = false
     })()
       .catch((error: unknown) => {
         const failure = error instanceof Error ? error : new Error('native-idle-failed')
@@ -448,9 +454,18 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
       return this.lose(new Error('native-message-invalid'))
     const message = value as NativeTerminalHostMessage
     if (message.epoch !== this.epoch) return this.lose(new Error('native-epoch-invalid'))
+    if (message.kind === 'frame-ready') {
+      if (this.supportsFrameNotifications && !this.stopping) this.onFrameReady?.()
+      return
+    }
     if (message.kind === 'ready') {
-      if (message.pid !== this.child?.pid || !this.ready)
+      if (
+        message.pid !== this.child?.pid ||
+        !this.ready ||
+        (message.frameNotifications !== undefined && message.frameNotifications !== true)
+      )
         return this.lose(new Error('native-ready-invalid'))
+      this.frameNotifications = message.frameNotifications === true
       this.ready()
       this.ready = undefined
       return

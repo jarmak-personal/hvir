@@ -37,6 +37,7 @@ import {
 import {
   validNativeTerminalScale,
   nativeTerminalPackedPixelLayout,
+  NATIVE_TERMINAL_PRESENTATION as presentation,
 } from '../shared/native-terminal-presentation'
 
 interface ParentPort {
@@ -57,6 +58,7 @@ interface NativeResult extends NativeSelectionEngineResult {
   unavailable?: number
   source?: 'user' | 'terminal-response'
   requestedMutation?: bigint
+  appliedMutation?: bigint
   request?: bigint
   retirementStatus?: number
   captured?: boolean
@@ -86,6 +88,40 @@ export function runNativeTerminalHost(
     | { id: number; resolve(value: NativeResult): void; reject(error: Error): void }
     | undefined
   let ready = false
+  let frameNotifications = false
+  let frameGeneration = 0
+  let lastFrameHint = -Infinity
+  let scheduledFrameHint: ReturnType<typeof setTimeout> | undefined
+  const frameWaiters = new Set<() => void>()
+  const sendFrameHint = () => {
+    scheduledFrameHint = undefined
+    lastFrameHint = performance.now()
+    port.postMessage({ kind: 'frame-ready', epoch: options.epoch })
+  }
+  function frameReady(): void {
+    if (!ready || !frameNotifications) return
+    frameGeneration++
+    for (const wake of frameWaiters) wake()
+    if (scheduledFrameHint) return
+    const remaining = presentation.gpuFrameHintIntervalMs - (performance.now() - lastFrameHint)
+    if (remaining <= 0) sendFrameHint()
+    else scheduledFrameHint = setTimeout(sendFrameHint, remaining)
+  }
+  function waitForFrame(generation: number): Promise<boolean> {
+    if (generation !== frameGeneration) return Promise.resolve(true)
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer)
+        frameWaiters.delete(wake)
+        resolve(true)
+      }
+      const timer = setTimeout(() => {
+        frameWaiters.delete(wake)
+        resolve(false)
+      }, presentation.gpuFrameHintWaitMs)
+      frameWaiters.add(wake)
+    })
+  }
   const fatal = (): void => {
     jobs.close(new Error('native-host-lost'))
     current?.reject(new Error('native-host-lost'))
@@ -95,10 +131,27 @@ export function runNativeTerminalHost(
   worker.on('exit', fatal)
   worker.on(
     'message',
-    (message: { kind?: string; id?: number; value?: NativeResult; fatal?: boolean }) => {
+    (message: {
+      kind?: string
+      id?: number
+      value?: NativeResult
+      fatal?: boolean
+      frameNotifications?: boolean
+    }) => {
+      if (message.kind === 'frame-ready') {
+        frameReady()
+        return
+      }
       if (message.kind === 'ready') {
+        if (ready) return fatal()
         ready = true
-        port.postMessage({ kind: 'ready', epoch: options.epoch, pid: process.pid })
+        frameNotifications = message.frameNotifications === true
+        port.postMessage({
+          kind: 'ready',
+          epoch: options.epoch,
+          pid: process.pid,
+          ...(frameNotifications ? { frameNotifications: true as const } : {}),
+        })
         return
       }
       if (!current || message.id !== current.id || message.fatal || !message.value)
@@ -239,7 +292,26 @@ export function runNativeTerminalHost(
           // Native capacity was revalidated before any mutation/callback/fence.
           throw new NativeTerminalAdmissionError('native-input-capacity-changed')
         }
-        const { data, ...metadata } = requireOk(result)
+        requireOk(result)
+        const requested = result.requestedMutation
+        if (
+          command.input.kind === 'key' &&
+          requested !== undefined &&
+          requested > 0n &&
+          result.appliedMutation !== requested &&
+          !cancelled()
+        ) {
+          // Confirm the same state's mutation before returning the key result
+          // when possible. Main still owns the fence when proof is unavailable.
+          const observed = await invoke(state, 'inspect', [state]).catch(() => undefined)
+          if (
+            observed?.result === 0 &&
+            observed.status?.inputFailure === 0 &&
+            observed.status.ioAppliedMutation >= requested
+          )
+            result.appliedMutation = requested
+        }
+        const { data, ...metadata } = result
         return { ...(plain(metadata) as object), bytes: data }
       }
       case 'selection':
@@ -316,7 +388,16 @@ export function runNativeTerminalHost(
           : plain(result.link ?? {})
       }
       case 'frame': {
-        const taken = await invoke(state, 'frame', [state])
+        const generation = frameGeneration
+        let taken = await invoke(state, 'frame', [state])
+        if (
+          frameNotifications &&
+          taken.result === 6 &&
+          !cancelled() &&
+          (await waitForFrame(generation)) &&
+          !cancelled()
+        )
+          taken = await invoke(state, 'frame', [state])
         if (taken.result) return { unavailable: taken.result }
         const frame = taken.frame
         if (!frame) throw new Error('native-frame-missing')

@@ -375,7 +375,7 @@ describe('native supervisor session state', () => {
     const feeding = deferred<void>()
     f.host.feed.mockImplementationOnce(async (_handle, _instance, bytes, afterPrefix) => {
       await feeding.promise
-      await afterPrefix(bytes.byteLength)
+      await afterPrefix(bytes.byteLength, 1)
     })
     f.host.drainEffectsProducer.mockResolvedValue({
       effects: [
@@ -708,7 +708,7 @@ describe('native supervisor session state', () => {
     const order: string[] = []
     f.host.feed.mockImplementation((_handle, _instance, bytes, afterPrefix) => {
       order.push('feed')
-      return afterPrefix(bytes.byteLength)
+      return afterPrefix(bytes.byteLength, 1)
     })
     f.host.drainReplies.mockImplementation(() => {
       order.push('drain')
@@ -762,7 +762,7 @@ describe('native supervisor session state', () => {
     const pending = deferred<void>()
     f.host.feed.mockImplementationOnce(async (_handle, _instance, bytes, afterPrefix) => {
       await pending.promise
-      await afterPrefix(bytes.byteLength)
+      await afterPrefix(bytes.byteLength, 1)
     })
     f.host.drainReplies.mockResolvedValue(Uint8Array.of(0xff))
     const finalOutput = prepared.output('last output')

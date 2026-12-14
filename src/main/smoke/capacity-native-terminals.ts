@@ -414,8 +414,10 @@ export function createNativeCapacityTerminals(
           throw new Error('capacity-native-hidden-receiver-work')
       }
     },
-    async sessions() {
+    async sessions(sessionId: string) {
       const before = await snapshot()
+      const expected = before.find((view) => view.sessionId === sessionId)
+      if (!expected?.viewId) throw new Error('capacity-native-sessions-target')
       await evaluate(`document.querySelector('.sessions-destination')?.click();`)
       await wait(
         () =>
@@ -432,12 +434,19 @@ export function createNativeCapacityTerminals(
         'sessions-overview-hidden',
       )
       await evaluate(
-        `const button=[...document.querySelectorAll('.session-card button')].find(node=>node.textContent?.trim()==='Interact');if(!(button instanceof HTMLButtonElement))throw new Error('capacity-native-interact');button.click();`,
+        `const cards = [...document.querySelectorAll('.session-card')];
+        const card = cards.find(node=>node.dataset.hvirSmokeSession===${JSON.stringify(sessionId)});
+        const button = [...(card?.querySelectorAll('button')??[])].find(node=>node.textContent?.trim()==='Interact');
+        if(!(button instanceof HTMLButtonElement))throw new Error('capacity-native-interact');
+        button.click();`,
       )
       await wait(
         () =>
           evaluate(
-            `return document.querySelectorAll('.sessions-detail-terminal-container .native-terminal-pane canvas').length===1 && document.querySelectorAll('.native-terminal-pane canvas').length===1;`,
+            `const mount = document.getElementById(${JSON.stringify(`native-terminal-${expected.viewId}`)});
+            return !!mount?.closest('.sessions-detail-terminal-container') &&
+              mount.querySelectorAll('canvas').length===1 &&
+              document.querySelectorAll('.native-terminal-pane canvas').length===1;`,
           ),
         'sessions-one-consumer',
       )

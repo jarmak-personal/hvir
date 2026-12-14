@@ -1,6 +1,7 @@
-import type {
-  NativeTerminalPresentationApi,
-  NativeTerminalPresentationStatus,
+import {
+  NATIVE_TERMINAL_PRESENTATION as presentation,
+  type NativeTerminalPresentationApi,
+  type NativeTerminalPresentationStatus,
 } from '../../../shared/native-terminal-presentation'
 import type { TerminalPresentation } from './terminal-pane'
 
@@ -28,6 +29,8 @@ export class NativeTerminalSurface {
   private disposed = false
   private pending = false
   private animation?: number
+  private lastDemand = -Infinity
+  private producerPaced = false
   private geometry?: string
   private lastLayout?: { width: number; height: number; backingScale: number }
   private revision = 0
@@ -119,7 +122,8 @@ export class NativeTerminalSurface {
       if (!this.element.isConnected || size.width < 32 || size.height < 32) return
       const geometry = `${size.width}:${size.height}:${scale}`
       this.lastLayout = { width: size.width, height: size.height, backingScale: scale }
-      if (geometry !== this.geometry) {
+      const geometryChanged = geometry !== this.geometry
+      if (geometryChanged) {
         this.api.setEligible(this.viewId, true)
         await this.port.update(this.viewId, {
           width: size.width,
@@ -130,8 +134,17 @@ export class NativeTerminalSurface {
         if (this.disposed || revision !== this.revision) return
         this.geometry = geometry
       }
-      if (this.visible && !this.disposed && revision === this.revision)
+      if (
+        this.visible &&
+        !this.disposed &&
+        revision === this.revision &&
+        (!this.producerPaced ||
+          geometryChanged ||
+          performance.now() - this.lastDemand >= presentation.gpuFallbackPollIntervalMs)
+      ) {
+        this.lastDemand = performance.now()
         await this.port.demand(this.viewId)
+      }
     } catch {
       if (!this.disposed && revision === this.revision) this.unavailable()
     } finally {
@@ -141,6 +154,7 @@ export class NativeTerminalSurface {
   }
   private status(status: NativeTerminalPresentationStatus): void {
     if (this.disposed || status.viewId !== this.viewId) return
+    this.producerPaced = status.mode === 'native-gpu' && status.producerDriven === true
     this.message.textContent =
       status.mode === 'native-pixels'
         ? 'Compatibility rendering'

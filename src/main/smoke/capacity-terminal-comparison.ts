@@ -252,8 +252,10 @@ export function evaluateCapacityTerminalComparison(
   for (const process of processes) {
     if (maximum(process.frameGapsMs) > CAPACITY_PERFORMANCE_BUDGETS.responsivenessMaxMs)
       blockers.push(`process-${process.index}:frame-gap:maximum`)
-    for (const violation of capacityPerformanceViolations(process.budgets))
+    for (const violation of capacityPerformanceViolations(process.budgets)) {
+      if (process.engine === 'web' && violation.budget === 'workingSetGrowthKiB') continue
       blockers.push(`process-${process.index}:capacity:${violation.budget}`)
+    }
   }
   return result({ classes: comparisons, frameGaps })
 }

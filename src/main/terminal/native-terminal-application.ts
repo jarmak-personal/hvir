@@ -48,21 +48,6 @@ import { NativeTerminalPresentationTargets } from './native-terminal-presentatio
 import { NativeTerminalSelection } from './native-terminal-selection'
 import { nativeTerminalLibraryForStartup } from './native-terminal-package'
 
-/** Application lifetime wiring stays beside the native resource owner. */
-export async function installNativeTerminalApplication(
-  lifetime: Pick<import('../workbench-runtime').WorkbenchRuntime, 'own'>,
-  ptys: PtySupervisor,
-  scopes: Pick<import('../renderer-resource-scopes').RendererResourceScopes, 'isCurrent'>,
-): Promise<{ nativeTerminals?: NativeTerminalApplication }> {
-  const native = await createNativeTerminalApplication(ptys, (owner) =>
-    scopes.isCurrent(owner),
-  )
-  return {
-    nativeTerminals:
-      native && lifetime.own('Native terminals', native, (owner) => owner.dispose()),
-  }
-}
-
 /** Development and bundled candidate opt-ins belong to trusted main startup.
  * Keeping the concrete process import conditional also keeps native addons out of
  * ordinary startup when contributor bindings have not been built. */
@@ -84,7 +69,15 @@ export async function createNativeTerminalApplication(
       ? nativeTerminalLinuxOptionsFromEnvironment(process.env)
       : undefined
   const { NativeTerminalProcess } = await import('./native-terminal-process')
-  const processOwner = new NativeTerminalProcess(library, undefined, undefined, linux)
+  const processOwner = new NativeTerminalProcess(
+    library,
+    undefined,
+    undefined,
+    linux,
+    ...(linux?.presentationMode === 'auto'
+      ? ([() => presenter.producerFrameReady()] as const)
+      : []),
+  )
   const host = new NativeTerminalHost(processOwner, {
     resolve: (id) => sessions?.resolve(id),
     isRendererCurrent: (id, generation) => isCurrent({ id, generation }),
@@ -98,6 +91,9 @@ export async function createNativeTerminalApplication(
     (id, instance) => application?.unavailable(id, instance),
     effects,
     (session, handle, batch) => application?.parsed(session, handle, batch),
+    linux
+      ? (handle, instanceId, sequence) => presenter.outputParsed(handle, instanceId, sequence)
+      : undefined,
   )
   const targets = new NativeTerminalPresentationTargets()
   const presenter = new NativeTerminalPresenter(
@@ -105,6 +101,7 @@ export async function createNativeTerminalApplication(
     createImports(processOwner, sharedTexture),
     linux?.presentationMode,
     (viewId) => application.resumePresentation(viewId),
+    () => processOwner.supportsFrameNotifications,
   )
   const application: NativeTerminalApplication = new NativeTerminalApplication(
     sessions,

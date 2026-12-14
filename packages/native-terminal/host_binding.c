@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "host_query_binding.h"
+#include "terminal_internal.h"
 
 /* This module is loaded only by the utility's dedicated Node worker. It adds no
  * scheduler: the C facade's caller affinity remains authoritative. The wrapper
@@ -18,6 +19,8 @@ typedef struct binding_state {
 typedef struct {
   hvir_terminal_host *native;
   binding_state *states;
+  napi_threadsafe_function frame_ready;
+  bool frame_ready_cleanup_registered;
 } binding_host;
 static const napi_type_tag host_tag = {0x12aec5d611d7465cULL, 0xa8075df1ea285ac9ULL};
 
@@ -65,10 +68,62 @@ static binding_state **state_link(binding_host *h, hvir_terminal_id id) {
     link = &(*link)->next;
   return link;
 }
+static void notify_frame_ready(void *data) {
+  napi_threadsafe_function notify = data;
+  if (napi_acquire_threadsafe_function(notify) != napi_ok)
+    return;
+  napi_status result = napi_call_threadsafe_function(notify, NULL, napi_tsfn_nonblocking);
+  if (result != napi_closing)
+    (void)napi_release_threadsafe_function(notify, napi_tsfn_release);
+}
+static void stop_frame_ready(binding_host *h) {
+  if (!h->frame_ready)
+    return;
+  if (h->native)
+    hvir_internal_set_frame_ready(h->native, NULL, NULL);
+  (void)napi_release_threadsafe_function(h->frame_ready, napi_tsfn_abort);
+  h->frame_ready = NULL;
+}
+static void cleanup_frame_ready(void *data) {
+  binding_host *h = data;
+  h->frame_ready_cleanup_registered = false;
+  stop_frame_ready(h);
+}
+static napi_value subscribe_frame_ready(napi_env env, napi_callback_info info) {
+  size_t count = 2;
+  napi_value args[2], resource_name;
+  napi_valuetype type;
+  if (!checked(env, napi_get_cb_info(env, info, &count, args, NULL, NULL)))
+    return NULL;
+  if (count != 2 || napi_typeof(env, args[1], &type) != napi_ok || type != napi_function) {
+    bad_argument(env);
+    return NULL;
+  }
+  binding_host *h = host(env, args[0]);
+  if (!h)
+    return NULL;
+  if (!h->native || h->frame_ready)
+    return outcome(env, HVIR_INVALID);
+  if (!checked(env, napi_create_string_utf8(env, "native-terminal-frame-ready", NAPI_AUTO_LENGTH,
+                                           &resource_name)) ||
+      !checked(env, napi_create_threadsafe_function(
+          env, args[1], NULL, resource_name, 1, 1, NULL, NULL, NULL, NULL, &h->frame_ready)))
+    return NULL;
+  if (!checked(env, napi_unref_threadsafe_function(env, h->frame_ready)) ||
+      !checked(env, napi_add_env_cleanup_hook(env, cleanup_frame_ready, h))) {
+    stop_frame_ready(h);
+    return NULL;
+  }
+  h->frame_ready_cleanup_registered = true;
+  hvir_internal_set_frame_ready(h->native, notify_frame_ready, h->frame_ready);
+  return outcome(env, HVIR_OK);
+}
 static void finalize_host(napi_env env, void *data, void *hint) {
-  (void)env;
   (void)hint;
   binding_host *h = data;
+  if (h->frame_ready_cleanup_registered)
+    (void)napi_remove_env_cleanup_hook(env, cleanup_frame_ready, h);
+  stop_frame_ready(h);
   while (h->states) {
     binding_state *s = h->states;
     if (h->native) {
@@ -567,8 +622,14 @@ static napi_value invoke(napi_env env, napi_callback_info info) {
   }
   if (op == CLOSE) {
     hvir_terminal_result code = hvir_terminal_close(h->native);
-    if (code == HVIR_OK)
+    if (code == HVIR_OK) {
       h->native = NULL;
+      if (h->frame_ready_cleanup_registered) {
+        (void)napi_remove_env_cleanup_hook(env, cleanup_frame_ready, h);
+        h->frame_ready_cleanup_registered = false;
+      }
+      stop_frame_ready(h);
+    }
     return outcome(env, code);
   }
   if (op == FEED) {
@@ -885,6 +946,11 @@ static napi_value initialize(napi_env env, napi_value exports) {
         !put(env, exports, names[i], function))
       return NULL;
   }
+  napi_value subscribe;
+  if (!checked(env, napi_create_function(env, "subscribeFrameReady", NAPI_AUTO_LENGTH,
+                                        subscribe_frame_ready, NULL, &subscribe)) ||
+      !put(env, exports, "subscribeFrameReady", subscribe))
+    return NULL;
   return hvir_query_binding_register(env, exports) ? exports : NULL;
 }
 NAPI_MODULE(hvir_native_terminal_host, initialize)

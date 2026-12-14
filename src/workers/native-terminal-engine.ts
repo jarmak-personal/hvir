@@ -37,7 +37,14 @@ const opened = options.linux
   : engine.open(options.library)
 if (opened.result || !opened.host) throw new Error(`native-open:${opened.result}`)
 const host: Host = opened.host
-parentPort.postMessage({ kind: 'ready' })
+const frameNotifications =
+  options.linux?.presentationMode === 'auto' &&
+  engine.subscribeFrameReady?.(host, () => parentPort?.postMessage({ kind: 'frame-ready' }))
+    ?.result === 0
+parentPort.postMessage({
+  kind: 'ready',
+  ...(frameNotifications ? { frameNotifications: true } : {}),
+})
 parentPort.on(
   'message',
   (request: { id: number; operation: string; args: unknown[] }) => {
@@ -98,10 +105,12 @@ parentPort.on(
             !validNativeTerminalSelectionContext(selectionContext)
           )
             throw new Error('native-selection-context-invalid')
+          const id = BigInt(String(args[0]))
+          let input: ReturnType<typeof engine.input>
           try {
-            value = engine.input(
+            input = engine.input(
               host,
-              BigInt(String(args[0])),
+              id,
               args[1] as Parameters<typeof engine.input>[2],
               args[2] === true,
               args[3] as Parameters<typeof engine.input>[4],
@@ -120,6 +129,20 @@ parentPort.on(
             )
               throw error
             value = { result: 7, requestedMutation: 0n, capacity: 0 }
+            break
+          }
+          value = input
+          const requested = input.requestedMutation
+          if (input.result === 0 && requested !== undefined && requested > 0n) {
+            const observed = engine.inspect(host, id)
+            const status = observed.status
+            // Reuse the same instance's applied fence when it is already available.
+            if (
+              observed.result === 0 &&
+              status?.inputFailure === 0 &&
+              status.ioAppliedMutation >= requested
+            )
+              value = { ...input, appliedMutation: requested }
           }
           break
         }

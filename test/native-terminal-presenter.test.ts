@@ -50,6 +50,74 @@ describe('main native presentation attachment', () => {
     expect(f.host.resize).toHaveBeenCalledTimes(1)
     expect(f.target.publishGrant).toHaveBeenCalledTimes(grants)
   })
+  it('accepts parser wakeups only for the visible attachment and current instance', async () => {
+    const f = fixture()
+    const id = await f.owner.attach('state', f.session, f.target)
+    f.owner.outputParsed('state', f.session.instanceId, 1)
+    await Promise.resolve()
+    expect(f.host.takeFrame).not.toHaveBeenCalled()
+
+    await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+    f.owner.outputParsed('foreign-state', f.session.instanceId, 1)
+    f.owner.outputParsed('state', 'foreign-instance', 1)
+    await Promise.resolve()
+    expect(f.host.takeFrame).not.toHaveBeenCalled()
+
+    f.owner.outputParsed('state', f.session.instanceId, 1)
+    const hidden = f.owner.update(id, {
+      width: 64,
+      height: 32,
+      backingScale: 1,
+      visible: false,
+    })
+    await hidden
+    expect(f.host.takeFrame).not.toHaveBeenCalled()
+  })
+
+  it('coalesces newer output behind the active frame and keeps the physical release fence', async () => {
+    const f = fixture()
+    const id = await f.owner.attach('state', f.session, f.target)
+    await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+    f.owner.outputParsed('state', f.session.instanceId, 1)
+    f.owner.outputParsed('state', f.session.instanceId, 1)
+    await vi.waitFor(() => expect(f.imported.send).toHaveBeenCalledOnce())
+    const active = f.owner.demand(id)
+
+    f.owner.outputParsed('state', f.session.instanceId, 2)
+    f.owner.outputParsed('state', f.session.instanceId, 3)
+    expect(f.host.takeFrame).toHaveBeenCalledOnce()
+    const nextSource = deferred<undefined>()
+    f.host.takeFrame.mockImplementationOnce(() => nextSource.promise)
+    f.consumed.resolve()
+    await active
+    await vi.waitFor(() => expect(f.host.takeFrame).toHaveBeenCalledTimes(2))
+    const followup = f.owner.demand(id)
+    nextSource.resolve(undefined)
+    await followup
+    expect(f.host.takeFrame).toHaveBeenCalledTimes(2)
+  })
+  it('coalesces notifications for the next producer frame until the old consumer releases', async () => {
+    const f = fixture()
+    const id = await f.owner.attach('state', f.session, f.target)
+    f.owner.producerFrameReady()
+    expect(f.host.takeFrame).not.toHaveBeenCalled()
+    await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+    f.owner.producerFrameReady()
+    const active = f.owner.demand(id)
+    await vi.waitFor(() => expect(f.imported.send).toHaveBeenCalledOnce())
+    f.owner.producerFrameReady()
+    f.owner.producerFrameReady()
+    const next = deferred<undefined>()
+    f.host.takeFrame.mockImplementationOnce(() => next.promise)
+    expect(f.host.takeFrame).toHaveBeenCalledOnce()
+    f.consumed.resolve()
+    await active
+    await vi.waitFor(() => expect(f.host.takeFrame).toHaveBeenCalledTimes(2))
+    const pending = f.owner.demand(id)
+    next.resolve(undefined)
+    await pending
+    expect(f.host.takeFrame).toHaveBeenCalledTimes(2)
+  })
   it('holds one source lease through slow physical consumption and coalesces demands', async () => {
     const f = fixture(),
       id = await f.owner.attach('state', f.session, f.target)

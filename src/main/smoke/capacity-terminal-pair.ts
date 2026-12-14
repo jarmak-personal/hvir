@@ -255,9 +255,11 @@ export async function runCapacityTerminalPairedProcess(options: {
     // Explicit hidden reveal and Workspace/Sessions transitions retain the same 12 actors.
     await activateCapacityTerminal(win, 1)
     await activateCapacityTerminal(win, 0)
+    // The tagged producer has a committed frame ready. The synchronized load
+    // producers can still be inside a terminal update when Sessions opens.
     const sessions = nativeCapacity
-      ? await nativeCapacity.sessions()
-      : await verifyCapacitySessionsTerminalDetail(win, supervisor)
+      ? await nativeCapacity.sessions(fixture.terminal.id)
+      : await verifyCapacitySessionsTerminalDetail(win, supervisor, fixture.terminal.id)
     await activateCapacityTerminal(win, 0)
     if (supervisor.list().length !== 12) throw new Error('capacity-pair-topology-changed')
     const presentation = await observedPresentation(win, fixture, native)

@@ -209,7 +209,8 @@ export interface NativeTerminalRequest {
   readonly command: NativeTerminalCommand
 }
 export type NativeTerminalHostMessage =
-  | { kind: 'ready'; epoch: string; pid: number }
+  | { kind: 'ready'; epoch: string; pid: number; frameNotifications?: true }
+  | { kind: 'frame-ready'; epoch: string }
   | { kind: 'result'; epoch: string; id: number; ok: true; value: unknown }
   | { kind: 'result'; epoch: string; id: number; ok: false; error: string }
 export interface NativeTerminalWorkerOptions {

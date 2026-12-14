@@ -231,6 +231,7 @@ export async function activateCapacityTerminal(
 export async function verifyCapacitySessionsTerminalDetail(
   win: BrowserWindow,
   supervisor: PtySupervisor,
+  sessionId: string,
 ): Promise<SessionsTerminalCapacityReport> {
   if (supervisor.list().length !== 12) {
     throw new Error('Sessions capacity detail requires twelve live terminals')
@@ -243,6 +244,11 @@ export async function verifyCapacitySessionsTerminalDetail(
         const fail = (message) => reject(new Error(message));
         const engines = [...document.querySelectorAll('.terminal-engine-host')];
         if (engines.length !== 12) return fail('capacity Ghostty topology missing');
+        const sessionId = ${JSON.stringify(sessionId)};
+        const expected = document.querySelector(
+          '.terminal-surface[data-terminal-session="' + CSS.escape(sessionId) + '"] .terminal-engine-host'
+        );
+        if (!(expected instanceof HTMLElement)) return fail('capacity Sessions terminal missing');
         const original = new Set(engines);
         const sameEngines = () => {
           const current = [...document.querySelectorAll('.terminal-engine-host')];
@@ -268,8 +274,10 @@ export async function verifyCapacitySessionsTerminalDetail(
           const cards = [...document.querySelectorAll('.session-card')];
           const interact = [...document.querySelectorAll('.session-card button')]
             .filter((button) => button.textContent?.trim() === 'Interact');
-          if (cards.length >= 12 && interact.length === 12 && interact[0] instanceof HTMLButtonElement) {
-            interact[0].click();
+          const target = interact.find((button) =>
+            button.closest('.session-card')?.dataset.hvirSmokeSession === sessionId);
+          if (cards.length >= 12 && interact.length === 12 && target instanceof HTMLButtonElement) {
+            target.click();
             return waitForDetail();
           }
           if (Date.now() > deadline) {
@@ -286,6 +294,7 @@ export async function verifyCapacitySessionsTerminalDetail(
             .filter((engine) => engine.parentElement?.__hvirTerminalDelivery?.presentation === 'visible');
           if (
             current instanceof HTMLElement &&
+            current === expected &&
             sameEngines() &&
             delivery?.presentation === 'visible' &&
             stats?.paused === false &&

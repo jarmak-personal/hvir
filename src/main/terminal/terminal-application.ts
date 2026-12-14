@@ -3,7 +3,7 @@ import type { RuntimeDiagnostics } from '../diagnostics/runtime-diagnostics'
 import type { TerminalSessionRegistry } from './session-registry'
 import type { WorkbenchRuntime } from '../workbench-runtime'
 import type { RendererResourceScopes } from '../renderer-resource-scopes'
-import { installNativeTerminalApplication } from './native-terminal-application'
+import { createNativeTerminalApplication } from './native-terminal-application'
 
 /** Constructs the existing supervised terminal lifetime and its selected engine.
  * Session/launch/presentation policy stays behind their domain ports. */
@@ -26,10 +26,14 @@ export async function installTerminalApplication(
     }),
     (supervisor) => supervisor.disposeAllAndWait(),
   )
-  const native = await installNativeTerminalApplication(runtime, ptySupervisor, scopes)
+  const native = await createNativeTerminalApplication(ptySupervisor, (owner) =>
+    scopes.isCurrent(owner),
+  )
+  const nativeTerminals =
+    native && runtime.own('Native terminals', native, (owner) => owner.dispose())
   return {
     ptySupervisor,
-    ...native,
-    nativeTerminalPresentation: native.nativeTerminals?.targets,
+    nativeTerminals,
+    nativeTerminalPresentation: nativeTerminals?.targets,
   }
 }

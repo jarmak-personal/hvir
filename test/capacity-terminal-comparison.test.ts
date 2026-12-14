@@ -466,7 +466,6 @@ describe('fixed native terminal paired comparison policy', () => {
       terminalReadinessMaxMs: 1000.001,
       responsivenessP99Ms: 100,
       responsivenessMaxMs: 500.001,
-      workingSetGrowthKiB: 256 * 1024 + 1,
     })) {
       const changed = samples.map((process) => ({
         ...process,
@@ -476,6 +475,33 @@ describe('fixed native terminal paired comparison policy', () => {
         `process-0:capacity:${key}`,
       )
     }
+  })
+
+  it('reports legacy working-set growth without applying the native memory limit to it', () => {
+    const webGrowth = 439 * 1024
+    const samples = fixture().map((process) => ({
+      ...process,
+      budgets: {
+        ...process.budgets,
+        workingSetGrowthKiB: process.engine === 'web' ? webGrowth : 256 * 1024,
+      },
+    }))
+    const result = evaluateCapacityTerminalComparison(samples)
+    expect(result.timingPassed).toBe(true)
+    expect(result.submitted).toBe(samples)
+
+    const nativeIndex = samples.findIndex((process) => process.engine === 'native')
+    const overBudget = samples.map((process, index) =>
+      index === nativeIndex
+        ? {
+            ...process,
+            budgets: { ...process.budgets, workingSetGrowthKiB: 256 * 1024 + 1 },
+          }
+        : process,
+    )
+    expect(evaluateCapacityTerminalComparison(overBudget).blockers).toEqual([
+      `process-${nativeIndex}:capacity:workingSetGrowthKiB`,
+    ])
   })
 
   it('does not apply UI-loop deadlines as new end-to-end operation latency caps', () => {

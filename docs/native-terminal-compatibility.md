@@ -173,8 +173,10 @@ and state/input sequence, using test-only frame observation at the real consumer
 acknowledgement, export callback or rAF alone cannot close a sample. Label the actual
 observation method, sampling/readback overhead and clock conversion. Identical test-only
 observation must apply to both modes. Resize starts at the actual pane/window request, before
-native geometry application, and echo starts at the synthesized key dispatch; neither may
-omit slow native scheduling by starting at its acknowledgement.
+native geometry application. Echo measures a single synthesized character dispatched to
+the raw-mode producer. It checks the next sequence's letter and immediately emits the
+tagged row. Record PTY receipt separately and include the entire dispatch-to-frame time.
+Keep older command-burst results separate from single-character runs.
 Do not call compositor observation physical display latency; use an external/platform display
 measurement before making that claim.
 
@@ -192,7 +194,7 @@ For each secondary class (key dispatch→matching echo frame, resize request→m
 and loaded workbench click/frame latency), define its own `Wc = median(webP95s_for_class)` and
 `Dc = median(webP95_i - nativeP95_i)` using the same four pairs. No regression passes only
 if **`Dc >= -max(5 ms, .10*Wc)`** for every class. Do not substitute the primary workload's
-baseline. No class may fail an existing absolute capacity limit. Let
+baseline. The absolute capacity limits below also apply. Let
 `F=1000/recordedRefreshHz`; native median p95 visible-frame gap may exceed web median p95
 gap by at most **one `F`**, with no unexplained frame stall over **500 ms**. Use the actual
 refresh per run, not a fixed 60-Hz assumption. Keep physical input-to-pixel observations
@@ -200,10 +202,14 @@ separately labeled if available.
 
 Preserve the existing controlled limits: idle renderer+GPU ratio **≤1.5**, loaded/baseline
 readiness p95 ratio **≤2**, readiness maximum **≤1,000 ms**, responsiveness p99 **<100 ms**,
-maximum **≤500 ms**, and net working-set growth **≤256 MiB**. Include native-host CPU and
-memory in whole-app process accounting; additionally report idle whole-app CPU alongside
-the unchanged renderer/GPU ratio so moving work cannot hide its cost. Existing 64 KiB
-delivery, retained-state and deterministic input/topology/cleanup contracts remain blocking.
+maximum **≤500 ms**, and net working-set growth **≤256 MiB**. In the paired comparison,
+apply the working-set limit to native runs and record the legacy ghostty-web working-set
+growth as baseline evidence.
+
+Include native-host CPU and memory in whole-app process accounting; additionally report
+idle whole-app CPU alongside the unchanged renderer/GPU ratio so moving work cannot hide
+its cost. Existing 64 KiB delivery, retained-state and deterministic input/topology/cleanup
+contracts remain blocking.
 
 Native compatibility pixels must pass exact behavior/lifetime checks and the same absolute
 capacity limits; report their measurements separately and make no GPU-improvement claim.

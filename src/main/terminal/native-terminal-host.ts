@@ -270,7 +270,7 @@ export class NativeTerminalHost {
     handle: string,
     instanceId: string,
     bytes: Uint8Array,
-    afterPrefix: (consumed: number) => Promise<void>,
+    afterPrefix: (consumed: number, streamSequence: number) => Promise<void>,
   ): Promise<void> {
     const binding = this.requireProducer(handle, instanceId)
     if (
@@ -309,7 +309,7 @@ export class NativeTerminalHost {
             throw new Error('native-feed-progress-invalid')
           binding.stream = sequence
           offset += consumed
-          await afterPrefix(consumed)
+          await afterPrefix(consumed, sequence)
         } catch (error) {
           if (error instanceof NativeTerminalAdmissionError && offset === 0) throw error
           await this.retireBinding(binding)

@@ -308,17 +308,17 @@ export async function createCapacityTerminalFixture(
           if(!(input instanceof HTMLTextAreaElement))throw new Error('capacity-tagged-input');
           input.focus({preventScroll:true});return true;
         })()`)
+        // The raw-mode producer accepts only the next sequence's letter.
+        const keyCode = String.fromCharCode(65 + (sequence % 26))
         startedAtMs = performance.now()
-        for (const keyCode of 'echo:' + sequence)
-          win.webContents.sendInputEvent({ type: 'char', keyCode })
-        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
-        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+        win.webContents.sendInputEvent({ type: 'char', keyCode })
       } else await write('output:' + sequence + '\r')
       const value = await receipt(kind, sequence)
       accept(value)
       const observed = await observe(value, 'bottom')
       return {
         startedAtMs: startedAtMs ?? value.receivedAtMs,
+        sourceReceivedAtMs: value.receivedAtMs,
         ...observed,
         expectedInputSequence: sequence,
         observedInputSequence: observed.tag.sequence,

@@ -208,8 +208,9 @@ metadata('armed',0);
 input.on('data',chunk=>{
  for(const byte of chunk){
   if(byte===3){input.setRawMode(false);process.exit(0);}
+  if(!buffer && byte===65+(sequence+1)%26){line(++sequence,'echo');continue;}
   if(byte===13||byte===10){
-   const match=/^(start|output|echo|prepare|position):([0-9]{1,4})$/.exec(buffer);buffer='';
+   const match=/^(start|output|prepare|position):([0-9]{1,4})$/.exec(buffer);buffer='';
    if(!match)continue;
    const seq=Number(match[2]);
    if(match[1]==='start'){

@@ -7,12 +7,14 @@ import type { NativeTerminalViewGrant } from '../../shared/native-terminal-prese
 import { NATIVE_TERMINAL_LIMITS } from '../../shared/native-terminal'
 import { hostPathEquals } from '../../shared/host-path'
 import { NativeTerminalImportQuarantined } from '../terminal/native-terminal-import'
+import {
+  NATIVE_TERMINAL_SEND_TIMEOUT_MESSAGE,
+  observeNativeSendTimeout,
+} from './native-terminal-import-diagnostic'
 import { focusSmokeWindow } from './window-focus'
 
 const BLOCK_ENTER = 'HVIR_QUARANTINE_RECOVERY_BLOCK_ENTER'
 const SOURCE_MARKER = 'HVIR_QUARANTINE_RECOVERY_SOURCE'
-const SEND_TIMEOUT =
-  'transfer shared texture timed out after 1000ms, ensure you have registered receiver at renderer process.'
 
 /** One owned receiver stall exercises actual send quarantine and automatic recovery.
  * This fault-only proof is separate from ordinary responsiveness qualification. */
@@ -100,6 +102,7 @@ export async function verifyNativeTerminalQuarantineRecovery({
   let stage = 'block-enter'
   let stall: Promise<unknown> | undefined
   let detach: ReturnType<PtySupervisor['attach']> | undefined
+  const sendTimeout = observeNativeSendTimeout(frame, captured)
   win.webContents.on('console-message', consoleMessage)
   try {
     stall = win.webContents.executeJavaScript(`(() => {
@@ -131,13 +134,17 @@ export async function verifyNativeTerminalQuarantineRecovery({
     stage = 'actual-send-timeout'
     let sendTimeoutObserved = false
     await wait(async () => {
+      if (sendTimeout.observed()) {
+        sendTimeoutObserved = true
+        return true
+      }
       try {
         await native.demand(viewId, owner)
       } catch (error) {
         if (
           !(error instanceof NativeTerminalImportQuarantined) ||
           !(error.cause instanceof Error) ||
-          error.cause.message !== SEND_TIMEOUT
+          error.cause.message !== NATIVE_TERMINAL_SEND_TIMEOUT_MESSAGE
         )
           throw error
         sendTimeoutObserved = true
@@ -225,6 +232,7 @@ export async function verifyNativeTerminalQuarantineRecovery({
   } catch (cause) {
     throw new Error('native-quarantine-recovery:' + stage, { cause })
   } finally {
+    sendTimeout.dispose()
     try {
       win.webContents.removeListener('console-message', consoleMessage)
     } catch {

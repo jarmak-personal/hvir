@@ -1,6 +1,7 @@
 import {
   assertTextPrefixByteLimit,
   hostPath,
+  LOCAL_HOST_ID,
   type ExecResult,
   type HostPath,
   type Stat,
@@ -121,21 +122,25 @@ export async function dispatchWorkerHostCall(
   ) {
     throw new Error('git worker supplied an invalid maxBuffer')
   }
+  // Prevent background reads from refreshing the index and retriggering its watcher.
+  // Bounded workspace activity can persist refreshed stat data for content filters.
+  const suppressOptionalLocks =
+    !fetch && !pull && !worktreePrune && !branchSwitch && !call.allowIndexRefresh
+  const useLocalGitFlag = suppressOptionalLocks && host.hostId === LOCAL_HOST_ID
+  const args = [
+    ...SAFE_GIT_CONFIG,
+    ...(useLocalGitFlag ? ['--no-optional-locks'] : []),
+    ...call.args,
+  ]
+  let env: Readonly<Record<string, string>> | undefined
+  if (fetch || pull) env = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' }
+  else if (suppressOptionalLocks && !useLocalGitFlag) env = { GIT_OPTIONAL_LOCKS: '0' }
+
   const controller = new AbortController()
   return withTimeout(
-    host.exec('git', [...SAFE_GIT_CONFIG, ...call.args], {
+    host.exec('git', args, {
       cwd: root,
-      // Background reads suppress optional index refresh writes so the .git
-      // watcher cannot feed a request back into itself. The bounded workspace
-      // activity status is the one read permitted to persist refreshed stat
-      // data; otherwise content filters can rerun forever against a stale index.
-      ...(fetch || pull
-        ? { env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' } }
-        : worktreePrune || branchSwitch
-          ? {}
-          : call.allowIndexRefresh
-            ? {}
-            : { env: { GIT_OPTIONAL_LOCKS: '0' } }),
+      ...(env ? { env } : {}),
       ...(call.input !== undefined ? { input: call.input } : {}),
       maxBuffer,
       ...(call.allowTruncatedOutput === true ? { allowTruncatedOutput: true } : {}),

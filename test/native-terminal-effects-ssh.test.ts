@@ -128,12 +128,12 @@ describe('native effect authority over disposable loopback SSH', () => {
           _handle: string,
           _instance: string,
           chunk: Uint8Array,
-          afterPrefix: (consumed: number) => Promise<void>,
+          afterPrefix: (consumed: number, streamSequence: number) => Promise<void>,
         ) => {
           sequence++
           bytes += chunk.byteLength
           digest.update(chunk)
-          return afterPrefix(chunk.byteLength)
+          return afterPrefix(chunk.byteLength, 1)
         },
         drainReplies: () => Promise.resolve(new Uint8Array()),
         drainEffectsProducer: () => {

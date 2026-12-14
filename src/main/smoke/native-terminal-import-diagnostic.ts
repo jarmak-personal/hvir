@@ -1,7 +1,57 @@
 import type { BrowserWindow, SharedTextureImported, WebFrameMain } from 'electron'
 import type { RendererResourceScopes, RendererOwner } from '../renderer-resource-scopes'
 import { NativeTerminalFrameImports } from '../terminal/native-terminal-import'
-import { validNativeTerminalViewGrant } from '../../shared/native-terminal-presentation'
+import {
+  sameNativeTerminalView,
+  validNativeTerminalViewGrant,
+  type NativeTerminalViewGrant,
+} from '../../shared/native-terminal-presentation'
+
+export const NATIVE_TERMINAL_SEND_TIMEOUT_MESSAGE =
+  'transfer shared texture timed out after 1000ms, ensure you have registered receiver at renderer process.'
+
+const sendTimeouts = new WeakMap<
+  WebFrameMain,
+  { readonly grant: NativeTerminalViewGrant; observed: boolean }
+>()
+
+/** Observe the actual Electron send even when producer-driven demand starts it. */
+export function observeNativeSendTimeout(
+  frame: WebFrameMain,
+  grant: NativeTerminalViewGrant,
+) {
+  if (sendTimeouts.has(frame)) throw new Error('native-send-timeout-observer-bound')
+  const observation = { grant, observed: false }
+  sendTimeouts.set(frame, observation)
+  return {
+    observed: () => observation.observed,
+    dispose: () => {
+      if (sendTimeouts.get(frame) === observation) sendTimeouts.delete(frame)
+    },
+  }
+}
+
+function observeSendTimeout(
+  send: Promise<void>,
+  frame: WebFrameMain,
+  metadata: unknown,
+): Promise<void> {
+  // Producer-driven sends may already be in flight when the receiver stalls.
+  // Attribute the timeout to the frame and grant being observed at rejection.
+  void send.catch((error: unknown) => {
+    const observation = sendTimeouts.get(frame)
+    if (!observation) return
+    const grant = (metadata as { nativeTerminal?: unknown } | undefined)?.nativeTerminal
+    if (
+      error instanceof Error &&
+      error.message === NATIVE_TERMINAL_SEND_TIMEOUT_MESSAGE &&
+      validNativeTerminalViewGrant(grant) &&
+      sameNativeTerminalView(observation.grant, grant)
+    )
+      observation.observed = true
+  })
+  return send
+}
 
 export interface NativeImportFrameFacts {
   isDestroyed: boolean | null
@@ -228,13 +278,17 @@ export function createObservedNativeFrameImports(
         }
       },
       sendSharedTexture(options, ...metadata: unknown[]) {
+        const value = metadata[0]
         const imported = imports.get(options.importedSharedTexture)
         if (!imported)
-          return textures.sendSharedTexture.call(textures, options, ...metadata)
+          return observeSendTimeout(
+            textures.sendSharedTexture.call(textures, options, ...metadata),
+            options.frame,
+            value,
+          )
         const { trace, original } = imported
         trace.emit(fact('send-enter'))
         try {
-          const value = metadata[0]
           let decorated = value
           try {
             if (value && typeof value === 'object')
@@ -243,11 +297,15 @@ export function createObservedNativeFrameImports(
             /* Metadata observation failure leaves the original argument intact. */
           }
           return observe(
-            textures.sendSharedTexture.call(
-              textures,
-              { ...options, importedSharedTexture: original },
-              decorated,
-              ...metadata.slice(1),
+            observeSendTimeout(
+              textures.sendSharedTexture.call(
+                textures,
+                { ...options, importedSharedTexture: original },
+                decorated,
+                ...metadata.slice(1),
+              ),
+              options.frame,
+              value,
             ),
             trace,
             'send-resolved',

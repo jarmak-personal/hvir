@@ -133,7 +133,7 @@ describe('native terminal main session authority', () => {
         .map(([command]) => command)
         .filter((command) => command.kind === 'feed')
     expect(feedCommands()).toHaveLength(1)
-    expect(afterPrefix.mock.calls).toEqual([[2]])
+    expect(afterPrefix.mock.calls).toEqual([[2, 1]])
     bytes.fill(9)
     draining.resolve()
     await feeding
@@ -141,7 +141,7 @@ describe('native terminal main session authority', () => {
       [1, [1, 2, 3, 4, 5]],
       [2, [3, 4, 5]],
     ])
-    expect(afterPrefix.mock.calls).toEqual([[2], [3]])
+    expect(afterPrefix.mock.calls).toEqual([[2, 1], [3, 2]])
   })
 
   it.each([0, -1, 3, 1.5, undefined])(

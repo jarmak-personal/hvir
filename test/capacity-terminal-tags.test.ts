@@ -69,7 +69,7 @@ describe('synthetic terminal compositor tags', () => {
     expect(capacityTerminalTagCellCount()).toBe(27)
     expect(
       createHash('sha256').update(capacityTerminalTaggedProducer()).digest('hex'),
-    ).toBe('d308e3789c22c31d6a151b63cd94e554a8023d0ed299caadf70938a66286c24a')
+    ).toBe('4ef30a3d4235281cb0c2ade013e636883bee7da860559f75d9ca4467347d0b51')
     expect(capacityTerminalTagCellCount('large-viewport')).toBe(35)
   })
 
@@ -139,6 +139,8 @@ describe('synthetic terminal compositor tags', () => {
           const cellWrites =
             writes.join('').split(String.fromCharCode(27) + '[48;2;').length - 1
           expect(cellWrites).toBe(capacityTerminalTagCellCount(profile))
+          input(Buffer.from('C'))
+          expect(writes.join('')).toContain('echo;2;2;' + columns + ';95')
         }
       }
     },

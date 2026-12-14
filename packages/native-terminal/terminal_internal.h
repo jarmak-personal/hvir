@@ -50,6 +50,8 @@ struct hvir_terminal_host {
   pthread_t caller;
   pthread_mutex_t events;
   pthread_cond_t changed;
+  void (*frame_ready_notify)(void *);
+  void *frame_ready_data;
   terminal_state *states;
   ghostty_app_t app;
   void *display;
@@ -108,6 +110,7 @@ struct hvir_terminal_host {
 };
 
 hvir_terminal_result hvir_internal_owner(hvir_terminal_host *);
+void hvir_internal_set_frame_ready(hvir_terminal_host *, void (*notify)(void *), void *data);
 terminal_state *hvir_internal_lookup(hvir_terminal_host *, uint64_t);
 hvir_terminal_result hvir_internal_state(hvir_terminal_host *, uint64_t, terminal_state **, bool);
 bool hvir_internal_input(void *, uint32_t, const uint8_t *, size_t);

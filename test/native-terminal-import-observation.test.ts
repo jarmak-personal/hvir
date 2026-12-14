@@ -5,7 +5,10 @@ import type {
 } from 'electron'
 import type { Receipt } from '../packages/native-terminal/resource'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createObservedNativeFrameImports } from '../src/main/smoke/native-terminal-import-diagnostic'
+import {
+  createObservedNativeFrameImports,
+  observeNativeSendTimeout,
+} from '../src/main/smoke/native-terminal-import-diagnostic'
 
 const TIMEOUT =
   'transfer shared texture timed out after 1000ms, ensure you have registered receiver at renderer process.'
@@ -120,6 +123,42 @@ afterEach(() => {
 })
 
 describe('native import diagnostic ownership evidence', () => {
+  it('records an actual send timeout against the matching frame and grant with tracing off', async () => {
+    vi.stubEnv('HVIR_NATIVE_IMPORT_DIAGNOSTICS', '')
+    const f = fixture()
+    const matching = observeNativeSendTimeout(f.target.frame, grant)
+    const foreign = observeNativeSendTimeout({} as WebFrameMain, grant)
+    const value = await f.owner.acquire(f.source, f.target)
+    const sendFailure = new Error(TIMEOUT)
+    f.textures.sendSharedTexture.mockRejectedValueOnce(sendFailure)
+    await expect(value.send()).rejects.toHaveProperty('cause', sendFailure)
+    await expect(value.released).rejects.toHaveProperty('cause', sendFailure)
+    expect(matching.observed()).toBe(true)
+    expect(foreign.observed()).toBe(false)
+    matching.dispose()
+    foreign.dispose()
+  })
+
+  it('observes a transfer already in flight when the receiver stalls', async () => {
+    const f = fixture()
+    let rejectTransfer!: (error: Error) => void
+    f.textures.sendSharedTexture.mockReturnValueOnce(
+      new Promise<void>((_, reject) => {
+        rejectTransfer = reject
+      }),
+    )
+    const value = await f.owner.acquire(f.source, f.target)
+    const sending = value.send()
+    expect(f.textures.sendSharedTexture).toHaveBeenCalledOnce()
+    const observer = observeNativeSendTimeout(f.target.frame, grant)
+    const failure = new Error(TIMEOUT)
+    rejectTransfer(failure)
+    await expect(sending).rejects.toHaveProperty('cause', failure)
+    await expect(value.released).rejects.toHaveProperty('cause', failure)
+    expect(observer.observed()).toBe(true)
+    observer.dispose()
+  })
+
   it('associates an earlier settled receive with its source and passes the actual imported object to Electron', async () => {
     const log = vi.mocked(console.log)
     const f = fixture()

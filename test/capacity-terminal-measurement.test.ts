@@ -42,6 +42,20 @@ const parsed = (value: unknown): Record<string, unknown> =>
   JSON.parse(JSON.stringify(value)) as Record<string, unknown>
 
 describe('fixture measurement process JSON boundary', () => {
+  it('keeps PTY receipt inside the measured key-to-frame interval', () => {
+    const { stateProof: _proof, ...observed } = sample('native')
+    const measure = (sourceReceivedAtMs: number) =>
+      capacityTerminalMeasurement({ ...observed, sourceReceivedAtMs }, 0)
+    expect(measure(105).terminalObservation?.sourceReceivedAtMs).toBe(105)
+    expect(validCapacityTerminalObservation(parsed(measure(105)), 'native', false)).toBe(
+      true,
+    )
+    for (const invalid of [99, 111])
+      expect(
+        validCapacityTerminalObservation(parsed(measure(invalid)), 'native', false),
+      ).toBe(false)
+  })
+
   it.each(['web', 'native'] as const)(
     'retains %s actual clocks, current grant and state witnesses through process JSON',
     (engine) => {

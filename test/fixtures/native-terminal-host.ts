@@ -51,7 +51,7 @@ export const completeNativeTerminalFeed: NativeTerminalHost['feed'] = (
   _instance,
   bytes,
   afterPrefix,
-) => afterPrefix(bytes.byteLength)
+) => afterPrefix(bytes.byteLength, 1)
 
 export function nativeTerminalHostFixture(exitEvidence?: (epoch: string) => boolean) {
   const sessions = new Map<string, NativeTerminalSession>()

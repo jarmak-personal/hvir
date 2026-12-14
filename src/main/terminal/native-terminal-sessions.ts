@@ -47,7 +47,7 @@ interface SessionHost {
     handle: string,
     instanceId: string,
     bytes: Uint8Array,
-    afterPrefix: (consumed: number) => Promise<void>,
+    afterPrefix: (consumed: number, streamSequence: number) => Promise<void>,
   ): Promise<void>
   drainReplies(handle: string, instanceId: string): Promise<Uint8Array>
   drainEffectsProducer(
@@ -98,6 +98,11 @@ export class NativeTerminalSessions {
       handle: string,
       batch: NativeTerminalEffectBatch,
     ) => void | Promise<void>,
+    private readonly onOutputParsed?: (
+      handle: string,
+      instanceId: string,
+      streamSequence: number,
+    ) => void,
   ) {}
 
   resolve(sessionId: string): NativeTerminalSession | undefined {
@@ -388,7 +393,8 @@ export class NativeTerminalSessions {
             record.handle!,
             record.session.instanceId,
             encoded.subarray(offset, offset + NATIVE_TERMINAL_LIMITS.feedChunkBytes),
-            (consumed) => this.outputPrefixApplied(record, producingSession, consumed),
+            (consumed, streamSequence) =>
+              this.outputPrefixApplied(record, producingSession, consumed, streamSequence),
           ),
         )
       }
@@ -404,9 +410,11 @@ export class NativeTerminalSessions {
     record: NativeSession,
     producingSession: NativeTerminalSession,
     consumed: number,
+    streamSequence: number,
   ): Promise<void> {
     this.assertCurrent(record)
     record.writer?.parsed(consumed)
+    this.onOutputParsed?.(record.handle!, producingSession.instanceId, streamSequence)
     await this.awaitFeedReplies(record)
     const replies = await this.retryUnsent(record, () =>
       this.host.drainReplies(record.handle!, record.session.instanceId),

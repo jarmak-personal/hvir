@@ -87,6 +87,9 @@ interface View {
   desired?: Layout & { serial: number; revision: number }
   grant?: NativeTerminalViewGrant
   active?: Promise<boolean>
+  pendingOutputSequence?: number
+  producerFramePending?: boolean
+  deliveredOutputSequence?: number
   updating?: Promise<NativeTerminalViewGrant | undefined>
   abort: AbortController
   unbindUnavailable?: () => void
@@ -121,6 +124,7 @@ export class NativeTerminalPresenter {
     private readonly imports: Pick<NativeTerminalFrameImports, 'acquire'>,
     private readonly linuxMode?: NativeTerminalExportMode,
     private readonly resumeView?: (viewId: string) => Promise<boolean>,
+    private readonly producerDriven = () => false,
   ) {}
   isInputCurrent(viewId: string): boolean {
     const view = this.views.get(viewId)
@@ -322,6 +326,8 @@ export class NativeTerminalPresenter {
     view.visible = layout.visible
     view.layout = { ...layout }
     view.desired = { ...layout, serial, revision: view.revision }
+    view.pendingOutputSequence = undefined
+    view.producerFramePending = undefined
     view.grant = undefined
     try {
       if (refit) view.target.publishGrant(undefined, refit)
@@ -346,6 +352,66 @@ export class NativeTerminalPresenter {
       .catch(() => undefined)
     return work
   }
+  /** A producer wakeup uses the same visible grant and physical release fence as renderer demand. */
+  outputParsed(handle: string, instanceId: string, streamSequence: number): void {
+    for (const view of this.views.values()) {
+      if (
+        view.handle !== handle ||
+        view.session.instanceId !== instanceId ||
+        !view.visible ||
+        !view.grant ||
+        view.pixelMode ||
+        streamSequence <=
+          Math.max(view.deliveredOutputSequence ?? 0, view.pendingOutputSequence ?? 0)
+      )
+        continue
+      const scheduled = view.pendingOutputSequence !== undefined
+      view.pendingOutputSequence = streamSequence
+      if (!scheduled && !view.active) queueMicrotask(() => this.presentPendingOutput(view))
+    }
+  }
+
+  private presentPendingOutput(view: View): void {
+    const pending = view.pendingOutputSequence
+    if (pending === undefined || view.active) return
+    view.pendingOutputSequence = undefined
+    if (
+      pending <= (view.deliveredOutputSequence ?? 0) ||
+      !view.visible ||
+      !view.grant ||
+      view.updating ||
+      view.pixelMode ||
+      this.views.get(view.id) !== view
+    )
+      return
+    try {
+      void this.demand(view.id).catch(() => undefined)
+    } catch {
+      // A revoked presentation target cannot fail authoritative PTY output.
+    }
+  }
+
+  /** A producer notification wakes current GPU attachment demand without granting ownership. */
+  producerFrameReady(): void {
+    for (const view of this.views.values()) {
+      if (!view.visible || !view.grant || view.pixelMode || view.updating) continue
+      view.producerFramePending = true
+      this.presentPendingProducerFrame(view)
+    }
+  }
+
+  private presentPendingProducerFrame(view: View): void {
+    if (!view.producerFramePending || view.active) return
+    view.producerFramePending = false
+    if (!view.visible || !view.grant || view.pixelMode || this.views.get(view.id) !== view)
+      return
+    try {
+      void this.demand(view.id).catch(() => undefined)
+    } catch {
+      // A presentation hint cannot revive a withdrawn target.
+    }
+  }
+
   demand(viewId: string): Promise<boolean> {
     const known = this.views.get(viewId)
     if (known && (known.failed || this.isBlocked(known))) return Promise.resolve(false)
@@ -358,11 +424,16 @@ export class NativeTerminalPresenter {
       performance.now() - view.lastPixels < limits.compatibilityIntervalMs
     )
       return Promise.resolve(false)
+    view.producerFramePending = false
     const work = this.present(view)
     view.active = work
     void work
       .finally(() => {
-        if (view.active === work) view.active = undefined
+        if (view.active === work) {
+          view.active = undefined
+          this.presentPendingOutput(view)
+          this.presentPendingProducerFrame(view)
+        }
       })
       .catch(() => undefined)
     return work
@@ -549,6 +620,10 @@ export class NativeTerminalPresenter {
           }
           imported.release()
           await imported.released
+          view.deliveredOutputSequence = Math.max(
+            view.deliveredOutputSequence ?? 0,
+            source.metadata.streamSequence,
+          )
           if (this.currentGrant(view, grant) && !this.isBlocked(view)) {
             view.producerFault = undefined
             this.status(view, 'native-gpu')
@@ -788,7 +863,14 @@ export class NativeTerminalPresenter {
     reason?: NativeTerminalPresentationStatus['reason'],
   ): void {
     if (!view.closed)
-      view.target.publishStatus({ viewId: view.id, mode, ...(reason ? { reason } : {}) })
+      view.target.publishStatus({
+        viewId: view.id,
+        mode,
+        ...(reason ? { reason } : {}),
+        ...(mode === 'native-gpu' && this.producerDriven()
+          ? { producerDriven: true as const }
+          : {}),
+      })
   }
   private visibleRefit(
     view: View,

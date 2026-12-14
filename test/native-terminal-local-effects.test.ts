@@ -55,10 +55,10 @@ describe('local physical exit versus retained effect authority', () => {
           _handle: string,
           _instance: string,
           bytes: Uint8Array,
-          afterPrefix: (consumed: number) => Promise<void>,
+          afterPrefix: (consumed: number, streamSequence: number) => Promise<void>,
         ) => {
           sequence++
-          return afterPrefix(bytes.byteLength)
+          return afterPrefix(bytes.byteLength, 1)
         },
       ),
       drainReplies: vi.fn(() => Promise.resolve(Uint8Array.of(27, 91, 48, 110))),

@@ -31,6 +31,7 @@ export type NativeTerminalPresentationMode =
 export interface NativeTerminalPresentationStatus {
   readonly viewId: string
   readonly mode: NativeTerminalPresentationMode
+  readonly producerDriven?: true
   readonly reason?:
     | 'import-unavailable'
     | 'renderer-lost'
@@ -76,6 +77,9 @@ export const NATIVE_TERMINAL_PRESENTATION = {
   statusChannel: 'native-terminal:presentation-status',
   acknowledgementChannel: 'native-terminal:presentation-ack',
   maximumViews: 32,
+  gpuFrameHintIntervalMs: 8,
+  gpuFrameHintWaitMs: 12,
+  gpuFallbackPollIntervalMs: 48,
   compatibilityIntervalMs: 67,
 } as const
 

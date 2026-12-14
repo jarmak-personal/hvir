@@ -26,6 +26,7 @@ interface AppliedGrid {
 }
 export interface CapacityTerminalObservation {
   startedAtMs: number
+  sourceReceivedAtMs?: number
   firstMatchingVisibleFrameAtMs: number
   stateCheckedAtMs: number
   captureRequestedAtMs: number
@@ -35,6 +36,7 @@ export interface CapacityTerminalObservation {
 }
 interface ObservedSample {
   startedAtMs: number
+  sourceReceivedAtMs?: number
   firstMatchingVisibleFrameAtMs: number
   stateCheckedAtMs: number
   captured: { requestedAtMs: number; completedAtMs: number }
@@ -67,6 +69,7 @@ export function capacityTerminalMeasurement(
     observedInputSequence: value.observedInputSequence,
     terminalObservation: {
       startedAtMs: value.startedAtMs,
+      sourceReceivedAtMs: value.sourceReceivedAtMs,
       firstMatchingVisibleFrameAtMs: value.firstMatchingVisibleFrameAtMs,
       stateCheckedAtMs: value.stateCheckedAtMs,
       captureRequestedAtMs: value.captured.requestedAtMs,
@@ -121,6 +124,10 @@ export function validCapacityTerminalObservation(
     !time(request) ||
     !time(end) ||
     start > first ||
+    (value.sourceReceivedAtMs !== undefined &&
+      (!time(value.sourceReceivedAtMs) ||
+        value.sourceReceivedAtMs < start ||
+        value.sourceReceivedAtMs > first)) ||
     first > end ||
     start > state ||
     state > request ||

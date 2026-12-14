@@ -337,6 +337,7 @@ declare const engine: {
     text: string,
     capacity: number,
   ): Result & { data?: Buffer }
+  subscribeFrameReady?(host: Host, callback: () => void): Result
   takeFrame(host: Host, id: bigint): Result & { frame?: Frame }
   releaseFrame(host: Host, id: bigint, lease: bigint): Result
   retireFrameBegin(host: Host, id: bigint, lease: bigint): Result & { request?: bigint }

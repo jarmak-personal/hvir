@@ -297,15 +297,21 @@ async function runCapacityLoad(
   await activateCapacityTerminal(win, 0)
   if (native) await native.hiddenSettles()
   else await verifyHiddenPresentationSettles(win)
+  const sessionsTerminal = supervisor.list()[0]!
   if (native) {
     console.log(
-      '[smoke:capacity:native-sessions] ' + JSON.stringify(await native.sessions()),
+      '[smoke:capacity:native-sessions] ' +
+        JSON.stringify(await native.sessions(sessionsTerminal.id)),
     )
     console.log(
       '[smoke:capacity:native-appearance] ' + JSON.stringify(await native.appearance()),
     )
   } else {
-    const sessionsCapacity = await verifyCapacitySessionsTerminalDetail(win, supervisor)
+    const sessionsCapacity = await verifyCapacitySessionsTerminalDetail(
+      win,
+      supervisor,
+      sessionsTerminal.id,
+    )
     console.log(
       `[smoke:capacity:contract] one Sessions surface among twelve live terminals OK ` +
         `(${sessionsCapacity.ghosttyInstances} constant Ghostty instances · ` +

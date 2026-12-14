@@ -257,6 +257,8 @@ static bool frame_ready(void *userdata, const hvir_ghostty_external_frame *nativ
     s->presentation_failure = 0;
     s->frame.lease = ++h->next_lease;
     s->frame_available = true;
+    if (h->frame_ready_notify)
+      h->frame_ready_notify(h->frame_ready_data);
   }
   pthread_cond_broadcast(&h->changed);
   pthread_mutex_unlock(&h->events);
@@ -890,6 +892,12 @@ hvir_terminal_result hvir_terminal_destroy(hvir_terminal_host *h, hvir_terminal_
   hvir_internal_clear_effects(s);
   free(s);
   return HVIR_OK;
+}
+void hvir_internal_set_frame_ready(hvir_terminal_host *h, void (*notify)(void *), void *data) {
+  pthread_mutex_lock(&h->events);
+  h->frame_ready_notify = notify;
+  h->frame_ready_data = data;
+  pthread_mutex_unlock(&h->events);
 }
 hvir_terminal_result hvir_terminal_close(hvir_terminal_host *h) {
   hvir_terminal_result r = hvir_internal_owner(h);

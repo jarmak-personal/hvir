@@ -55,8 +55,10 @@ export interface NativeTerminalInputCompletion {
   /** Proven-unsent transient admission; accepted input is never replayed. */
   readonly refused?: 'capacity'
 }
-/** Private utility/main result. Renderer completion never includes PTY bytes. */
+/** Private utility/main result. Applied mutation and PTY bytes stay on this boundary. */
 export interface NativeTerminalInputResult extends NativeTerminalInputCompletion {
+  /** The worker observed this operation's mutation applied with input still healthy. */
+  readonly appliedMutation?: number
   readonly bytes: Uint8Array
   readonly capacity: number
   readonly source: TerminalInputSource
@@ -258,6 +260,8 @@ export function validNativeTerminalInputResult(
     (result.source === 'user' || result.source === 'terminal-response') &&
     Number.isSafeInteger(result.requestedMutation) &&
     result.requestedMutation >= 0 &&
+    (result.appliedMutation === undefined ||
+      (result.requestedMutation > 0 && result.appliedMutation === result.requestedMutation)) &&
     (result.captured === undefined || typeof result.captured === 'boolean') &&
     ((result.hasSelection === undefined && result.selectionSerial === undefined) ||
       (typeof result.hasSelection === 'boolean' &&
