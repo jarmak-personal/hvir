@@ -309,6 +309,8 @@ export class NativeTerminalPane implements NativeTerminalPanePort {
           this.inputReady = false
           this.input.setReady(false)
           await this.applyAppearance()
+          // Detach owns teardown once the pane closes, even during an appearance wait.
+          if (this.disposed) return
           await this.port.update(id, geometry)
           if (!this.disposed && revision === this.inputRevision) {
             this.appearanceBlocksInput = false

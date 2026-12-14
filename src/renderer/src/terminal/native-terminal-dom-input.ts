@@ -53,6 +53,7 @@ export class NativeTerminalDomInput {
   private enabled = false
   private readOnly = false
   private ready = false
+  private hasBeenReady = false
   private disposed = false
   private focused = false
   private composing = false
@@ -70,7 +71,7 @@ export class NativeTerminalDomInput {
   private pointer?: number
   private captured?: number
   private gesture?: { button: number; x: number; y: number; modifiers: number }
-  private caretPending = false
+  private caretPending?: number
   private geometryRevision = 0
   private caretSerial = 0
   private layout?: ReadonlyMap<string, string>
@@ -135,6 +136,7 @@ export class NativeTerminalDomInput {
     if (!ready) this.geometryRevision++
     this.ready = ready
     if (ready) {
+      this.hasBeenReady = true
       void this.flush()
       if (this.focused) this.caret()
     }
@@ -202,10 +204,13 @@ export class NativeTerminalDomInput {
     this.pressed.clear()
     this.duplicateText = undefined
     this.clipboardGesture = false
-    if (this.composing) this.enqueue({ kind: 'preedit', text: null }, undefined, true)
+    // Before the first geometry acknowledgement, focus and preedit exist only
+    // in the queue cleared above. Later refits still need native cleanup.
+    if (this.hasBeenReady && this.composing)
+      this.enqueue({ kind: 'preedit', text: null }, undefined, true)
     this.composing = false
     this.deadKey = false
-    if (this.focused || ownsPointer)
+    if (this.hasBeenReady && (this.focused || ownsPointer))
       this.enqueue({ kind: 'focus', focused: false }, undefined, true)
     this.focused = false
     this.releaseCapture()
@@ -388,10 +393,12 @@ export class NativeTerminalDomInput {
     }
   }
   private caret(): void {
-    if (this.caretPending || !this.enabled) return
-    this.caretPending = true
+    const revision = this.revision
+    if (this.caretPending === revision || !this.enabled) return
+    this.caretPending = revision
     queueMicrotask(() => {
-      this.caretPending = false
+      if (revision !== this.revision) return
+      this.caretPending = undefined
       if (this.enabled && !this.disposed) this.enqueue({ kind: 'caret' })
     })
   }

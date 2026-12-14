@@ -533,6 +533,30 @@ describe('native retained pane adapter', () => {
     expect(textarea.readOnly).toBe(false)
   })
 
+  it('keeps input writable when focus leaves during initial harness attachment', async () => {
+    const f = fixture()
+    const attached = deferred<{ viewId: string }>()
+    f.port.attach.mockReturnValueOnce(attached.promise)
+    const binding = f.pane.bind('session')
+    f.pane.focus()
+    const textarea = f.element.querySelector('textarea')!
+    expect(document.activeElement).toBe(textarea)
+    textarea.blur()
+    await Promise.resolve()
+    expect(textarea.readOnly).toBe(false)
+    attached.resolve({ viewId: 'native-view' })
+    await binding
+    await vi.waitFor(() => expect(f.port.update).toHaveBeenCalled())
+    expect(f.port.input).not.toHaveBeenCalled()
+    f.pane.focus()
+    f.key('KeyA', 'a')
+    await vi.waitFor(() =>
+      expect(
+        f.port.input.mock.calls.find(([request]) => request.input.kind === 'key')?.[0],
+      ).toMatchObject({ viewId: 'native-view', input: { kind: 'key', text: 'a' } }),
+    )
+  })
+
   it('keeps a genuine focus failure in the current geometry fatal', async () => {
     const f = fixture()
     await f.ready()
@@ -663,6 +687,17 @@ describe('native retained pane adapter', () => {
     const paste = new Event('paste', { cancelable: true })
     f.element.dispatchEvent(paste)
     expect(f.port.clipboardPaste).not.toHaveBeenCalled()
+  })
+
+  it('withdraws eligibility without sending queued geometry after disposal', async () => {
+    const f = fixture()
+    await f.ready()
+    f.port.update.mockClear()
+    f.pane.setPresentation('hidden')
+    f.pane.dispose()
+    await vi.waitFor(() => expect(f.port.detach).toHaveBeenCalledOnce())
+    expect(f.api.setEligible).toHaveBeenLastCalledWith('native-view', false)
+    expect(f.port.update).not.toHaveBeenCalled()
   })
 
   it('keeps failed native input explicit and releases the view once on disposal', async () => {
