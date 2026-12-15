@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { digest, repository } from './artifacts.mts'
 import { execute } from './source.mts'
+import { nativeTerminalLinuxOptionsFromEnvironment } from '../../src/shared/native-terminal-linux.ts'
 
 interface ProbeLaunch {
   /** Fixture-only injection; the CLI always uses the installed Electron and fixed entry. */
@@ -311,7 +312,8 @@ export async function runNativeElectronProbe(
         proof,
         presentation === 'pixels' ||
           (process.platform === 'linux' &&
-            process.env['HVIR_NATIVE_TERMINAL_PRESENTATION'] === 'pixels')
+            nativeTerminalLinuxOptionsFromEnvironment(process.env, selectedOzone)
+              .presentationMode === 'pixels')
           ? 'pixels'
           : 'auto',
         process.platform,

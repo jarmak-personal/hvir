@@ -1,4 +1,4 @@
-import { LOCAL_HOST_ID, localPath, type HostPath } from './host-path'
+import { LOCAL_HOST_ID, localPath, type HostPath } from './host-path.ts'
 
 export type NativeTerminalExportMode = 'auto' | 'pixels'
 /** Trusted startup selection; a device cannot change within a native epoch. */
@@ -46,9 +46,15 @@ export function validNativeTerminalLinuxOptions(
  * This does not read ambient environment or grant renderer configuration authority. */
 export function nativeTerminalLinuxOptionsFromEnvironment(
   environment: Readonly<Record<string, string | undefined>>,
+  ozonePlatform = environment['HVIR_NATIVE_TERMINAL_OZONE'],
 ): NativeTerminalLinuxOptions {
   const device = environment['HVIR_NATIVE_TERMINAL_DEVICE'] ?? 'default'
-  const mode = environment['HVIR_NATIVE_TERMINAL_PRESENTATION'] ?? 'auto'
+  // Stock Electron can reject XWayland DMA-BUFs after import. Select bounded
+  // pixels before allocating a lease, keeping explicit diagnostics available.
+  const xwayland =
+    ozonePlatform === 'x11' && environment['XDG_SESSION_TYPE'] === 'wayland'
+  const mode =
+    environment['HVIR_NATIVE_TERMINAL_PRESENTATION'] ?? (xwayland ? 'pixels' : 'auto')
   if (!validNativeTerminalExportMode(mode))
     throw new Error('native-linux-presentation-invalid')
   if (device !== 'default' && !/^\/dev\/dri\/renderD[0-9]+$/.test(device))

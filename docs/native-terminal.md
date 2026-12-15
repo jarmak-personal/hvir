@@ -278,7 +278,6 @@ npm run native:bindings -- "$target" "$qualification_work/native/artifact" "$qua
 sha256sum "$qualification_work/native/artifact/manifest.json" "$qualification_work/native/artifact/ghostty-internal.so" packages/native-terminal/build/Release/bindings.json
 export HVIR_NATIVE_TERMINAL_LIBRARY="$qualification_work/native/artifact/ghostty-internal.so"
 export HVIR_NATIVE_TERMINAL_DEVICE="${HVIR_NATIVE_TERMINAL_DEVICE:-default}"
-export HVIR_NATIVE_TERMINAL_PRESENTATION="${HVIR_NATIVE_TERMINAL_PRESENTATION:-auto}"
 npm run smoke:native-terminal
 npm run dev
 ```
@@ -305,6 +304,11 @@ Retain manual user window-drag behavior separately.
 A recorded matching explicit switch plus successful window startup is labelled
 `successfulExplicitSelection` with a pinned-startup inference basis. It stays separate
 from `actualOzoneBackend:unknown`, because no public runtime backend getter is used.
+On a Wayland desktop (`XDG_SESSION_TYPE=wayland`), explicitly selecting X11 defaults
+to bounded native pixel export before the first frame. The pane displays “Compatibility
+rendering”. Set `HVIR_NATIVE_TERMINAL_PRESENTATION=auto` to diagnose DMA-BUF import
+on XWayland. Native Wayland and X11 desktop sessions retain automatic selection.
+
 Explicit X11 does not itself distinguish an X server from XWayland; neither a Wayland
 login environment nor `DISPLAY` substitutes for the selected backend. The old
 `ELECTRON_OZONE_PLATFORM_HINT` selector was removed in Electron38 and is not used.

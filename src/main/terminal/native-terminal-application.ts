@@ -74,7 +74,10 @@ export async function createNativeTerminalApplication(
     throw new Error('Native workbench development runtime requires macOS or Linux')
   const linux =
     process.platform === 'linux'
-      ? nativeTerminalLinuxOptionsFromEnvironment(process.env)
+      ? nativeTerminalLinuxOptionsFromEnvironment(
+          process.env,
+          app.commandLine.getSwitchValue('ozone-platform') || undefined,
+        )
       : undefined
   const { NativeTerminalProcess } = await import('./native-terminal-process')
   const processOwner = new NativeTerminalProcess(library, undefined, undefined, linux)

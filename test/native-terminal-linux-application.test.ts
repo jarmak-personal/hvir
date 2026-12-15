@@ -16,6 +16,7 @@ import { registerNativeTerminalPresentationIpc } from '../src/main/ipc/features/
 import { NATIVE_TERMINAL_PRESENTATION } from '../src/shared/native-terminal-presentation'
 
 const mocks = vi.hoisted(() => ({
+  ozone: vi.fn(() => ''),
   start: vi.fn(),
   dispose: vi.fn(),
   packaged: false,
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   ipcMain: {},
   app: {
+    commandLine: { getSwitchValue: mocks.ozone },
     get isPackaged() {
       return mocks.packaged
     },
@@ -217,6 +219,19 @@ describe('trusted native Linux application startup', () => {
       expect(observe).not.toHaveBeenCalled()
     },
   )
+  it('uses Electron’s X11 switch on a Wayland desktop before opening a native epoch', async () => {
+    vi.stubEnv('XDG_SESSION_TYPE', 'wayland')
+    vi.stubEnv('HVIR_NATIVE_TERMINAL_OZONE', 'wayland')
+    vi.stubEnv('HVIR_NATIVE_TERMINAL_PRESENTATION', undefined)
+    mocks.ozone.mockReturnValueOnce('x11')
+    const owner = await createNativeTerminalApplication(ptys(), () => true)
+    expect(mocks.ozone).toHaveBeenCalledWith('ozone-platform')
+    expect(mocks.start.mock.calls[0]?.[3]).toEqual({
+      device: { kind: 'default' },
+      presentationMode: 'pixels',
+    })
+    owner!.dispose()
+  })
   it('selects the local device and initial pixels before constructing a lazy native process', async () => {
     vi.stubEnv('HVIR_NATIVE_TERMINAL_DEVICE', '/dev/dri/renderD128')
     vi.stubEnv('HVIR_NATIVE_TERMINAL_PRESENTATION', 'pixels')
