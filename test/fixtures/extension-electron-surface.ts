@@ -103,6 +103,8 @@ export async function fixture(
     session,
     debugger: debuggerPort,
     isDestroyed: () => destroyed,
+    isCrashed: vi.fn(() => false),
+    mainFrame: { isDestroyed: vi.fn(() => false), detached: false, send: vi.fn() },
     getURL: () => (committed ? view.url : 'about:blank'),
     isLoading: () => loading,
     close: vi.fn(() => {

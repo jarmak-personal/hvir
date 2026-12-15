@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import type { Frame, Status } from '@hvir/native-terminal/engine'
+import { frame, status } from './fixtures/native-terminal-runtime'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runNativeTerminalHost } from '../src/workers/native-terminal-runtime'
 import type { NativeTerminalHostMessage } from '../src/shared/native-terminal'
@@ -56,58 +56,6 @@ async function complete(value: unknown, call = last()): Promise<void> {
   engine.emit('message', { id: call.id, value })
   await flush()
 }
-function status(): Status {
-  return {
-    ioAppliedSequence: 0n,
-    ioAppliedMutation: 0n,
-    inputFailure: 0,
-    appliedSequence: 0n,
-    replySequence: 0n,
-    queuedReplyBytes: 0,
-    failure: 0,
-    closing: false,
-    rendererHealth: 0,
-    presentationFailure: 0,
-    frameCopies: 0n,
-    geometryFailureSerial: 0n,
-    appliedAppearanceSerial: 0n,
-    appearanceFailureSerial: 0n,
-    geometry: {
-      serial: 1n,
-      columns: 80,
-      rows: 24,
-      width: 800,
-      height: 600,
-      cellWidth: 10,
-      cellHeight: 20,
-      contentWidth: 800,
-      contentHeight: 480,
-      paddingLeft: 0,
-      paddingTop: 0,
-      backingScale: 1,
-    },
-  }
-}
-function frame(): Frame {
-  return {
-    lease: 9007199254740993n,
-    snapshotMutation: 0n,
-    screen: 0,
-    streamSequence: 2n,
-    geometrySerial: 1n,
-    kind: 1,
-    width: 800,
-    height: 600,
-    fourcc: 1,
-    premultiplied: true,
-    colorSpace: 2,
-    origin: 1,
-    modifier: 0n,
-    planeCount: 0,
-    planes: [],
-    surface: Buffer.from([1, 2, 3, 4]),
-  }
-}
 async function create(): Promise<void> {
   port.send(1, { kind: 'create', width: 800, height: 600 })
   expect(last().operation).toBe('create')
@@ -147,6 +95,38 @@ afterEach(async () => {
 })
 
 describe('native utility owner', () => {
+  it('relays a bounded frame wakeup only from an engine that negotiated notifications', async () => {
+    engine.emit('message', { kind: 'frame-ready' })
+    expect(port.messages).toEqual([{ kind: 'ready', epoch: 'epoch', pid: process.pid }])
+
+    const notifyingEngine = new Engine()
+    const notifyingPort = new Port()
+    mocks.spawn.mockReturnValueOnce(notifyingEngine)
+    runNativeTerminalHost(notifyingPort, {
+      epoch: 'notifying',
+      library: '/trusted/libghostty',
+      resourceAddress: '/private/resource',
+      mainPid: 456,
+    })
+    notifyingEngine.emit('message', { kind: 'ready', frameNotifications: true })
+    expect(notifyingPort.messages[0]).toMatchObject({
+      kind: 'ready',
+      frameNotifications: true,
+    })
+
+    notifyingEngine.emit('message', { kind: 'frame-ready' })
+    notifyingEngine.emit('message', { kind: 'frame-ready' })
+    notifyingEngine.emit('message', { kind: 'frame-ready' })
+    expect(notifyingPort.messages.slice(1)).toEqual([
+      { kind: 'frame-ready', epoch: 'notifying' },
+    ])
+    await vi.advanceTimersByTimeAsync(8)
+    expect(notifyingPort.messages.slice(1)).toEqual([
+      { kind: 'frame-ready', epoch: 'notifying' },
+      { kind: 'frame-ready', epoch: 'notifying' },
+    ])
+  })
+
   it('keeps late selection cleanup owned through known-unsent BUSY before cancellation', async () => {
     await create()
     port.send(2, {
@@ -300,8 +280,8 @@ describe('native utility owner', () => {
 
     port.send(5, { kind: 'feed', state: '9', sequence: 1, bytes: Uint8Array.of(65) })
     expect(last()).toMatchObject({ operation: 'feed', args: ['9', 1, Uint8Array.of(65)] })
-    await complete({ result: 0 })
-    expect(port.result(5)).toMatchObject({ ok: true, value: { result: 0 } })
+    await complete({ result: 0, consumed: 1 })
+    expect(port.result(5)).toMatchObject({ ok: true, value: 1 })
     expect(exited).toBe(false)
     expect(engine.calls.filter((call) => call.operation === 'query')).toEqual([
       acquisition,
@@ -400,6 +380,54 @@ describe('native utility owner', () => {
       }),
     ).toThrow(UtilityExit)
   })
+  it.each([
+    { observed: 3n, failure: 0, expected: 3 },
+    { observed: 2n, failure: 0, expected: undefined },
+    { observed: 3n, failure: 1, expected: undefined },
+  ])('returns an applied key mutation only with matching producer proof ($observed,$failure)', async ({
+    observed,
+    failure,
+    expected,
+  }) => {
+    port.send(1, {
+      kind: 'input',
+      state: '7',
+      readOnly: false,
+      input: {
+        kind: 'key',
+        key: 0,
+        modifiers: 0,
+        consumedModifiers: 0,
+        action: 1,
+        text: 'a',
+        unshiftedCodepoint: 0,
+        composing: false,
+        optionAsAlt: false,
+      },
+    })
+    expect(last().operation).toBe('input')
+    await complete({
+      result: 0,
+      requestedMutation: 3n,
+      capacity: 1,
+      data: Uint8Array.of(97),
+      source: 'user',
+    })
+    expect(last()).toMatchObject({ operation: 'inspect', args: ['7'] })
+    expect(port.result(1)).toBeUndefined()
+    await complete({
+      result: 0,
+      status: { ...status(), ioAppliedMutation: observed, inputFailure: failure },
+    })
+    const result = port.result(1)
+    expect(result).toMatchObject({
+      ok: true,
+      value: { requestedMutation: 3, bytes: Uint8Array.of(97) },
+    })
+    if (result?.kind !== 'result' || !result.ok) throw new Error('Expected key result')
+    expect((result.value as { appliedMutation?: number }).appliedMutation).toEqual(expected)
+  })
+
   it('reports only premutation native capacity refusal as recoverable admission', async () => {
     port.send(1, {
       kind: 'input',
@@ -478,6 +506,50 @@ describe('native utility owner', () => {
     })
     expect(mocks.sendFrame).not.toHaveBeenCalled()
   })
+  it('derives copy geometry from the held frame and rejects a stale lease before dispatch', async () => {
+    await create()
+    port.send(2, { kind: 'frame', state: '7', ticket: 'ticket' })
+    const held = { ...frame(), kind: 3, width: 5120, height: 2880, surface: undefined }
+    await complete({ result: 0, frame: held })
+    const calls = engine.calls.length
+    port.send(3, { kind: 'pixels', state: '7', lease: '99' })
+    await flush()
+    expect(engine.calls).toHaveLength(calls)
+    expect(port.result(3)).toMatchObject({ ok: false })
+    port.send(4, { kind: 'pixels', state: '7', lease: held.lease.toString() })
+    expect(last()).toMatchObject({
+      operation: 'pixels',
+      args: ['7', held.lease.toString(), held.origin, 5120, 2880],
+    })
+    await complete({ result: 7 })
+    expect(port.result(4)).toMatchObject({ ok: false })
+    port.send(5, { kind: 'release', state: '7', lease: held.lease.toString() })
+    await complete({ result: 0 })
+    port.send(6, { kind: 'pixels', state: '7', lease: held.lease.toString() })
+    await flush()
+    expect(port.result(6)).toMatchObject({ ok: false })
+    expect(exited).toBe(false)
+  })
+  it.each(['valid', 'short', 'stride', 'shared'] as const)(
+    'validates %s copied image against its exact held layout',
+    async (kind) => {
+      await create()
+      port.send(2, { kind: 'frame', state: '7', ticket: 'ticket' })
+      const held = { ...frame(), kind: 3, width: 2, height: 2, surface: undefined }
+      await complete({ result: 0, frame: held })
+      port.send(3, { kind: 'pixels', state: '7', lease: held.lease.toString() })
+      const data =
+        kind === 'shared'
+          ? new Uint8Array(new SharedArrayBuffer(16))
+          : new Uint8Array(kind === 'short' ? 12 : 16)
+      await complete({ result: 0, data, stride: kind === 'stride' ? 4 : 8 })
+      expect(port.result(3)).toMatchObject({ ok: kind === 'valid' })
+      if (kind === 'valid')
+        expect(port.result(3)).toMatchObject({ value: { bytes: data, stride: 8 } })
+      expect(exited).toBe(false)
+    },
+  )
+
   it('reports exact modifier/plane facts without passing process-local descriptors to main', async () => {
     await create()
     port.send(2, { kind: 'frame', state: '7', ticket: 'ticket' })

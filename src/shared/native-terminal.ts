@@ -84,6 +84,7 @@ export interface NativeTerminalFrameInfo {
   readonly resource: NativeTerminalFrameResource
 }
 export interface NativeTerminalRendererInfo {
+  /** GL/EGL diagnostic strings are available; not universal presentation readiness. */
   readonly available: boolean
   readonly glVendor: string
   readonly glRenderer: string
@@ -185,6 +186,8 @@ export type NativeTerminalCommand =
   | { kind: 'frame'; state: string; ticket: string }
   | { kind: 'transfer'; state: string; lease: string; ticket: string }
   | { kind: 'release'; state: string; lease: string }
+  | { kind: 'retire-frame-begin'; state: string; lease: string }
+  | { kind: 'retire-frame-status'; state: string; lease: string; request: string }
 /** Count both producer and encoder payloads in the existing physical credits. */
 export function nativeTerminalCommandBytes(command: NativeTerminalCommand): number {
   if (command.kind === 'appearance')
@@ -206,7 +209,8 @@ export interface NativeTerminalRequest {
   readonly command: NativeTerminalCommand
 }
 export type NativeTerminalHostMessage =
-  | { kind: 'ready'; epoch: string; pid: number }
+  | { kind: 'ready'; epoch: string; pid: number; frameNotifications?: true }
+  | { kind: 'frame-ready'; epoch: string }
   | { kind: 'result'; epoch: string; id: number; ok: true; value: unknown }
   | { kind: 'result'; epoch: string; id: number; ok: false; error: string }
 export interface NativeTerminalWorkerOptions {

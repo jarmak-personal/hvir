@@ -6,9 +6,10 @@ import {
 } from '../shared/native-terminal-query-operations'
 import type { NativeQueryEngineResult } from './native-terminal-query'
 /** One real caller thread. This entry never imports Electron or project capabilities. */
-import { parentPort, workerData } from 'node:worker_threads'
+import { isMarkedAsUntransferable, parentPort, workerData } from 'node:worker_threads'
 import engine, { type Host } from '@hvir/native-terminal/engine'
 import { normalizeNativeTerminalPixels } from './native-terminal-pixels'
+import { nativeTerminalPackedPixelLayout } from '../shared/native-terminal-presentation'
 import {
   validNativeTerminalLinuxOptions,
   validNativeTerminalExportMode,
@@ -36,13 +37,21 @@ const opened = options.linux
   : engine.open(options.library)
 if (opened.result || !opened.host) throw new Error(`native-open:${opened.result}`)
 const host: Host = opened.host
-parentPort.postMessage({ kind: 'ready' })
+const frameNotifications =
+  options.linux?.presentationMode === 'auto' &&
+  engine.subscribeFrameReady?.(host, () => parentPort?.postMessage({ kind: 'frame-ready' }))
+    ?.result === 0
+parentPort.postMessage({
+  kind: 'ready',
+  ...(frameNotifications ? { frameNotifications: true } : {}),
+})
 parentPort.on(
   'message',
   (request: { id: number; operation: string; args: unknown[] }) => {
     try {
       const { operation, args } = request
       let value: unknown
+      let pixelsTransfer: ArrayBuffer | undefined
       switch (operation) {
         case 'query':
           value = invokeNativeQueryEngine(host, BigInt(String(args[0])), args[1])
@@ -96,10 +105,12 @@ parentPort.on(
             !validNativeTerminalSelectionContext(selectionContext)
           )
             throw new Error('native-selection-context-invalid')
+          const id = BigInt(String(args[0]))
+          let input: ReturnType<typeof engine.input>
           try {
-            value = engine.input(
+            input = engine.input(
               host,
-              BigInt(String(args[0])),
+              id,
               args[1] as Parameters<typeof engine.input>[2],
               args[2] === true,
               args[3] as Parameters<typeof engine.input>[4],
@@ -118,6 +129,20 @@ parentPort.on(
             )
               throw error
             value = { result: 7, requestedMutation: 0n, capacity: 0 }
+            break
+          }
+          value = input
+          const requested = input.requestedMutation
+          if (input.result === 0 && requested !== undefined && requested > 0n) {
+            const observed = engine.inspect(host, id)
+            const status = observed.status
+            // Reuse the same instance's applied fence when it is already available.
+            if (
+              observed.result === 0 &&
+              status?.inputFailure === 0 &&
+              status.ioAppliedMutation >= requested
+            )
+              value = { ...input, appliedMutation: requested }
           }
           break
         }
@@ -184,19 +209,33 @@ parentPort.on(
         case 'renderer-info':
           value = engine.rendererInfo(host, BigInt(String(args[0])))
           break
-        case 'pixels':
-          value = engine.copyFrame(
+        case 'pixels': {
+          const layout = nativeTerminalPackedPixelLayout(Number(args[3]), Number(args[4]))
+          if (!layout) throw new Error('native-pixel-format')
+          const copied = engine.copyFrame(
             host,
             BigInt(String(args[0])),
             BigInt(String(args[1])),
-            16 * 1024 * 1024,
+            layout.byteLength,
           )
-          {
-            const copied = value as { result: number; data?: Buffer; stride?: number }
-            if (!copied.result && copied.data && copied.stride)
-              normalizeNativeTerminalPixels(copied.data, copied.stride, Number(args[2]))
+          if (!copied.result) {
+            const data = copied.data
+            if (
+              !(data instanceof Uint8Array) ||
+              !(data.buffer instanceof ArrayBuffer) ||
+              isMarkedAsUntransferable(data.buffer) ||
+              data.byteOffset !== 0 ||
+              data.byteLength !== data.buffer.byteLength ||
+              data.byteLength !== layout.byteLength ||
+              copied.stride !== layout.stride
+            )
+              throw new Error('native-pixel-format')
+            normalizeNativeTerminalPixels(data, layout.stride, Number(args[2]))
+            pixelsTransfer = data.buffer
           }
+          value = copied
           break
+        }
         case 'inspect':
           value = engine.inspect(host, BigInt(String(args[0])))
           break
@@ -246,6 +285,23 @@ parentPort.on(
             BigInt(String(args[1])),
           )
           break
+        case 'retire-frame-begin':
+          value = engine.retireFrameBegin(
+            host,
+            BigInt(String(args[0])),
+            BigInt(String(args[1])),
+          )
+          break
+        case 'retire-frame-status': {
+          const retired = engine.retireFrameStatus(
+            host,
+            BigInt(String(args[0])),
+            BigInt(String(args[1])),
+            BigInt(String(args[2])),
+          )
+          value = { result: retired.result, retirementStatus: retired.status }
+          break
+        }
         case 'destroy':
           value = engine.destroy(host, BigInt(String(args[0])))
           break
@@ -255,7 +311,9 @@ parentPort.on(
         default:
           throw new Error('Unknown native terminal operation')
       }
-      parentPort?.postMessage({ id: request.id, value })
+      if (pixelsTransfer)
+        parentPort?.postMessage({ id: request.id, value }, [pixelsTransfer])
+      else parentPort?.postMessage({ id: request.id, value })
     } catch {
       // Allocation may fail after native mutation. Never pretend the job was unapplied.
       parentPort?.postMessage({ id: request.id, fatal: true })

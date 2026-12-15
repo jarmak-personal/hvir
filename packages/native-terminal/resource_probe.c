@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 #include "resource_edge.h"
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -194,12 +195,20 @@ int main(int argc,char **argv) {
   program=argv[0];
   if(argc==2 && !strcmp(argv[1],"--counts")) return counts();
   if((argc==5 || argc==6) && !strcmp(argv[1],"--send")) {
-    char *end; long pid=strtol(argv[3],&end,10);
-    if(!*argv[3] || *end || pid<=0 || pid>INT32_MAX || !argv[4][0] || strlen(argv[4])>128) return 64;
+    const unsigned char *digits=(const unsigned char *)argv[3];
+    while(isspace(*digits)) digits++;
+    if(*digits=='+') digits++;
+    int pid=0;
+    for(; *digits>='0' && *digits<='9'; digits++) {
+      const int digit=*digits-'0';
+      if(pid>(INT32_MAX-digit)/10) return 64;
+      pid=pid*10+digit;
+    }
+    if(*digits || pid<=0 || !argv[4][0] || strlen(argv[4])>128) return 64;
     const char *mode=argc==6?argv[5]:"normal";
     if(strcmp(mode,"normal") && strcmp(mode,"wrong-receiver") && strcmp(mode,"malformed-count") &&
        strcmp(mode,"extra-rights") && strcmp(mode,"truncated")) return 64;
-    return sender(argv[2],(int)pid,argv[4],mode);
+    return sender(argv[2],pid,argv[4],mode);
   }
   return 64;
 }

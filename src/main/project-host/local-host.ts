@@ -154,12 +154,13 @@ export class LocalHost implements ProjectHost {
     args: readonly string[],
     opts: ExecOptions = {},
   ): Promise<ExecResult> {
-    const environment = childEnvironment(opts.env, opts.unsetEnv)
     return new Promise<ExecResult>((resolve, reject) => {
       if (opts.signal?.aborted) {
         reject(execAbortError(opts.signal))
         return
       }
+      const environment =
+        opts.env || opts.unsetEnv?.length ? childEnvironment(opts.env, opts.unsetEnv) : undefined
       const child = spawn(command, [...args], {
         cwd: opts.cwd ? this.resolve(opts.cwd) : undefined,
         env: environment,

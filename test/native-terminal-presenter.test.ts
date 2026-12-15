@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { NativeTerminalStatus } from '../src/shared/native-terminal'
+import {
+  NativeTerminalAdmissionError,
+  type NativeTerminalStatus,
+} from '../src/shared/native-terminal'
 import {
   NativeTerminalGpuImportUnavailable,
   NativeTerminalImportQuarantined,
@@ -46,6 +49,74 @@ describe('main native presentation attachment', () => {
     ).toThrow('geometry-invalid')
     expect(f.host.resize).toHaveBeenCalledTimes(1)
     expect(f.target.publishGrant).toHaveBeenCalledTimes(grants)
+  })
+  it('accepts parser wakeups only for the visible attachment and current instance', async () => {
+    const f = fixture()
+    const id = await f.owner.attach('state', f.session, f.target)
+    f.owner.outputParsed('state', f.session.instanceId, 1)
+    await Promise.resolve()
+    expect(f.host.takeFrame).not.toHaveBeenCalled()
+
+    await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+    f.owner.outputParsed('foreign-state', f.session.instanceId, 1)
+    f.owner.outputParsed('state', 'foreign-instance', 1)
+    await Promise.resolve()
+    expect(f.host.takeFrame).not.toHaveBeenCalled()
+
+    f.owner.outputParsed('state', f.session.instanceId, 1)
+    const hidden = f.owner.update(id, {
+      width: 64,
+      height: 32,
+      backingScale: 1,
+      visible: false,
+    })
+    await hidden
+    expect(f.host.takeFrame).not.toHaveBeenCalled()
+  })
+
+  it('coalesces newer output behind the active frame and keeps the physical release fence', async () => {
+    const f = fixture()
+    const id = await f.owner.attach('state', f.session, f.target)
+    await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+    f.owner.outputParsed('state', f.session.instanceId, 1)
+    f.owner.outputParsed('state', f.session.instanceId, 1)
+    await vi.waitFor(() => expect(f.imported.send).toHaveBeenCalledOnce())
+    const active = f.owner.demand(id)
+
+    f.owner.outputParsed('state', f.session.instanceId, 2)
+    f.owner.outputParsed('state', f.session.instanceId, 3)
+    expect(f.host.takeFrame).toHaveBeenCalledOnce()
+    const nextSource = deferred<undefined>()
+    f.host.takeFrame.mockImplementationOnce(() => nextSource.promise)
+    f.consumed.resolve()
+    await active
+    await vi.waitFor(() => expect(f.host.takeFrame).toHaveBeenCalledTimes(2))
+    const followup = f.owner.demand(id)
+    nextSource.resolve(undefined)
+    await followup
+    expect(f.host.takeFrame).toHaveBeenCalledTimes(2)
+  })
+  it('coalesces notifications for the next producer frame until the old consumer releases', async () => {
+    const f = fixture()
+    const id = await f.owner.attach('state', f.session, f.target)
+    f.owner.producerFrameReady()
+    expect(f.host.takeFrame).not.toHaveBeenCalled()
+    await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+    f.owner.producerFrameReady()
+    const active = f.owner.demand(id)
+    await vi.waitFor(() => expect(f.imported.send).toHaveBeenCalledOnce())
+    f.owner.producerFrameReady()
+    f.owner.producerFrameReady()
+    const next = deferred<undefined>()
+    f.host.takeFrame.mockImplementationOnce(() => next.promise)
+    expect(f.host.takeFrame).toHaveBeenCalledOnce()
+    f.consumed.resolve()
+    await active
+    await vi.waitFor(() => expect(f.host.takeFrame).toHaveBeenCalledTimes(2))
+    const pending = f.owner.demand(id)
+    next.resolve(undefined)
+    await pending
+    expect(f.host.takeFrame).toHaveBeenCalledTimes(2)
   })
   it('holds one source lease through slow physical consumption and coalesces demands', async () => {
     const f = fixture(),
@@ -361,23 +432,41 @@ it('waits an old pending hide before renewing and showing a replacement attachme
     [2, true],
   ])
 })
-it('refuses over-budget compatibility before issuing a native pixel copy', async () => {
+it('copies compatibility pixels from valid large backing geometry', async () => {
   const f = fixture(),
     id = await f.owner.attach('state', f.session, f.target)
   await f.owner.update(id, { width: 3000, height: 2000, backingScale: 1, visible: true })
   f.imports.acquire.mockRejectedValue(
     new NativeTerminalGpuImportUnavailable(new Error('GPU unavailable')),
   )
-  await expect(f.owner.demand(id)).rejects.toThrow('native-pixel-bound')
-  expect(f.sources[0]!.copyPixels).not.toHaveBeenCalled()
+  await expect(f.owner.demand(id)).resolves.toBe(true)
+  expect(f.sources[0]!.copyPixels).toHaveBeenCalledOnce()
   expect(f.sources[0]!.release).toHaveBeenCalledOnce()
-  expect(f.target.sendPixels).not.toHaveBeenCalled()
-  expect(f.target.publishStatus).toHaveBeenLastCalledWith({
-    viewId: id,
-    mode: 'unavailable',
-    reason: 'pixel-bound',
+  expect(f.target.sendPixels.mock.calls[0]![0].bytes.byteLength).toBe(24000000)
+  expect(f.target.sendPixels.mock.calls[0]![0].stride).toBe(12000)
+})
+
+it('reserves upload capacity before copying and retries without poisoning the view', async () => {
+  const f = fixture(),
+    id = await f.owner.attach('state', f.session, f.target)
+  await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+  f.imports.acquire.mockRejectedValue(
+    new NativeTerminalGpuImportUnavailable(new Error('GPU unavailable')),
+  )
+  f.target.reservePixels.mockImplementationOnce(() => {
+    throw new NativeTerminalAdmissionError('native-pixel-upload-bound')
   })
   await expect(f.owner.demand(id)).resolves.toBe(false)
+  expect(f.sources[0]!.copyPixels).not.toHaveBeenCalled()
+  expect(f.sources[0]!.release).toHaveBeenCalledOnce()
+  expect(f.target.publishStatus).not.toHaveBeenCalledWith(
+    expect.objectContaining({ mode: 'unavailable' }),
+  )
+  await expect(f.owner.demand(id)).resolves.toBe(true)
+  expect(f.target.reservePixels.mock.invocationCallOrder[1]!).toBeLessThan(
+    f.sources[1]!.copyPixels.mock.invocationCallOrder[0]!,
+  )
+  expect(f.cancelPixels).toHaveBeenCalledOnce()
 })
 
 it.each([true, false])(
@@ -695,4 +784,115 @@ it('strongly revokes and occludes if publishing a refit hint throws before nativ
   expect(f.host.setVisible).toHaveBeenLastCalledWith('state', 1, 1, 1, false)
   expect(f.owner.isInputCurrent(id)).toBe(false)
   await f.owner.detach(id)
+})
+
+it('joins the old active task, retires its exact fault and draws before renewing input', async () => {
+  const f = fixture(),
+    retirement = deferred<boolean>()
+  const retire = vi.fn(() => retirement.promise)
+  const fault = new NativeTerminalImportQuarantined(new Error('send timeout'), retire)
+  const id = await f.owner.attach('state', f.session, f.target)
+  await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+  f.imports.acquire.mockRejectedValueOnce(fault)
+  await expect(f.owner.demand(id)).rejects.toBe(fault)
+  await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce())
+  expect(f.owner.isInputCurrent(id)).toBe(false)
+  retirement.resolve(true)
+  await vi.waitFor(() => expect(f.imported.send).toHaveBeenCalledOnce())
+  expect(f.owner.isInputCurrent(id)).toBe(false)
+  f.consumed.resolve()
+  await vi.waitFor(() => expect(f.owner.isInputCurrent(id)).toBe(true))
+  expect(f.target.publishStatus).toHaveBeenLastCalledWith({
+    viewId: id,
+    mode: 'native-gpu',
+  })
+  expect(f.sources.every((source) => !source.copyPixels.mock.calls.length)).toBe(true)
+})
+
+it.each(['hidden', 'detached', 'new-epoch'] as const)(
+  'does not resurrect %s presentation after retirement',
+  async (change) => {
+    const f = fixture(),
+      retirement = deferred<boolean>()
+    const fault = new NativeTerminalImportQuarantined(
+      new Error('send timeout'),
+      () => retirement.promise,
+    )
+    const id = await f.owner.attach('state', f.session, f.target)
+    await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+    f.imports.acquire.mockRejectedValueOnce(fault)
+    await expect(f.owner.demand(id)).rejects.toBe(fault)
+    if (change === 'hidden')
+      await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: false })
+    if (change === 'detached') await f.owner.detach(id)
+    if (change === 'new-epoch') f.live.epoch = '22222222-2222-4222-8222-222222222222'
+    const resizes = f.host.resize.mock.calls.length
+    retirement.resolve(true)
+    await new Promise<void>((resolve) => setTimeout(resolve, 25))
+    expect(f.host.resize).toHaveBeenCalledTimes(resizes)
+    expect(f.host.takeFrame).toHaveBeenCalledOnce()
+    if (change === 'hidden') {
+      await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+      f.consumed.resolve()
+      await f.owner.demand(id)
+      expect(f.owner.isInputCurrent(id)).toBe(true)
+    }
+  },
+)
+
+it('keeps a newer quarantine blocked when an older retirement completes', async () => {
+  const f = fixture(),
+    firstSend = deferred<typeof f.imported>(),
+    secondSend = deferred<typeof f.imported>()
+  const firstRetire = deferred<boolean>(),
+    secondRetire = deferred<boolean>()
+  const firstFault = new NativeTerminalImportQuarantined(
+    new Error('old send'),
+    () => firstRetire.promise,
+  )
+  const secondFault = new NativeTerminalImportQuarantined(
+    new Error('new send'),
+    () => secondRetire.promise,
+  )
+  f.imports.acquire
+    .mockReturnValueOnce(firstSend.promise)
+    .mockReturnValueOnce(secondSend.promise)
+  const old = await f.owner.attach('state', f.session, f.target)
+  await f.owner.update(old, { width: 64, height: 32, backingScale: 1, visible: true })
+  const first = f.owner.demand(old)
+  await vi.waitFor(() => expect(f.imports.acquire).toHaveBeenCalledOnce())
+  const current = await f.owner.attach('state', f.session, f.target)
+  await f.owner.update(current, { width: 64, height: 32, backingScale: 1, visible: true })
+  const second = f.owner.demand(current)
+  await vi.waitFor(() => expect(f.imports.acquire).toHaveBeenCalledTimes(2))
+  firstSend.reject(firstFault)
+  await first
+  secondSend.reject(secondFault)
+  await expect(second).rejects.toBe(secondFault)
+  firstRetire.resolve(true)
+  await new Promise<void>((resolve) => setTimeout(resolve, 25))
+  expect(f.owner.isInputCurrent(current)).toBe(false)
+  expect(f.host.takeFrame).toHaveBeenCalledTimes(2)
+  f.consumed.resolve()
+  secondRetire.resolve(true)
+  await vi.waitFor(() => expect(f.owner.isInputCurrent(current)).toBe(true))
+  expect(f.host.takeFrame).toHaveBeenCalledTimes(3)
+})
+
+it('retains unavailable presentation on an unknown writer fence', async () => {
+  const f = fixture(),
+    retirement = deferred<boolean>()
+  const fault = new NativeTerminalImportQuarantined(
+    new Error('send timeout'),
+    () => retirement.promise,
+  )
+  const id = await f.owner.attach('state', f.session, f.target)
+  await f.owner.update(id, { width: 64, height: 32, backingScale: 1, visible: true })
+  f.imports.acquire.mockRejectedValueOnce(fault)
+  await expect(f.owner.demand(id)).rejects.toBe(fault)
+  retirement.reject(new Error('retirement unknown'))
+  await new Promise<void>((resolve) => setTimeout(resolve, 25))
+  expect(f.owner.isInputCurrent(id)).toBe(false)
+  await expect(f.owner.demand(id)).resolves.toBe(false)
+  expect(f.host.takeFrame).toHaveBeenCalledOnce()
 })

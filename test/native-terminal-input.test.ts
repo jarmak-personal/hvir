@@ -203,22 +203,39 @@ describe('native input authority, completion and provider policy', () => {
     for (const receipt of receipts) receipt.resolve()
     await Promise.all(receipts.map((receipt) => receipt.promise))
   })
-  it('can encode after parsing but never appends user bytes ahead of the captured response prefix', async () => {
-    const f = fixture(),
-      { port } = f.context(),
-      replies = deferred<void>()
-    await f.owner.dispatch(port, { kind: 'focus', focused: true })
-    const context = {
-      ...port,
-      prefix: () => ({ parsed: () => Promise.resolve(), replies: () => replies.promise }),
-    }
-    const input = f.owner.dispatch(context, key())
-    await vi.waitFor(() => expect(f.host.input).toHaveBeenCalledTimes(2))
-    expect(port.writeUser).not.toHaveBeenCalled()
-    replies.resolve()
-    await input
-    expect(port.writeUser).toHaveBeenCalledOnce()
-  })
+  it.each([undefined, 1])(
+    'keeps the reply prefix ordered when the worker proves applied mutation %s',
+    async (appliedMutation) => {
+      const f = fixture(),
+        { port } = f.context(),
+        replies = deferred<void>(),
+        waitingForReplies = deferred<void>()
+      await f.owner.dispatch(port, { kind: 'focus', focused: true })
+      f.host.inspectProducer.mockClear()
+      const encode = f.host.input.getMockImplementation()!
+      f.host.input.mockImplementationOnce(async (...args) => ({
+        ...(await encode(...args)),
+        appliedMutation,
+      }))
+      const context = {
+        ...port,
+        prefix: () => ({
+          parsed: () => Promise.resolve(),
+          replies: () => {
+            waitingForReplies.resolve()
+            return replies.promise
+          },
+        }),
+      }
+      const input = f.owner.dispatch(context, key())
+      await waitingForReplies.promise
+      expect(f.host.inspectProducer).toHaveBeenCalledTimes(appliedMutation ? 0 : 1)
+      expect(port.writeUser).not.toHaveBeenCalled()
+      replies.resolve()
+      await expect(input).resolves.toEqual({ requestedMutation: 1 })
+      expect(port.writeUser).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(0, 128, 255))
+    },
+  )
   it('keeps composition clear focused and writes exact native bytes once per committed key', async () => {
     const f = fixture(),
       { port } = f.context()
