@@ -233,8 +233,10 @@ export async function verifyNativeTerminalPaste(
       await write(command)
       await wait(async () => (await read()).includes(marker), 'delivery')
     }
+    // Start the return sentinel on its own line regardless of the recorder's
+    // final cursor column. A failed recorder must never count as shell recovery.
     await write(
-      `node -e "eval(Buffer.from(process.argv[1],'base64').toString())" "$HVIR_PASTE_B64"; unset HVIR_PASTE_B64; stty echo; printf '${PREFIX}RETURNED__\\n'\r`,
+      `node -e "eval(Buffer.from(process.argv[1],'base64').toString())" "$HVIR_PASTE_B64"; hvir_paste_status=$?; unset HVIR_PASTE_B64; stty echo; [ "$hvir_paste_status" -eq 0 ] && printf '\\r\\n${PREFIX}''RETURNED__\\r\\n' || printf '\\r\\n${PREFIX}''FAILED__\\r\\n'; unset hvir_paste_status\r`,
     )
     await wait(async () => (await read()).includes(PREFIX + 'READY__'), 'recorder')
     for (const fixture of nativePasteExpectations()) {

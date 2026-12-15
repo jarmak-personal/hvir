@@ -824,12 +824,19 @@ export async function verifyNativeTerminalFailureLifetimes(
     if (!utilityPid || utilityPid <= 0 || utilityPid === process.pid)
       throw new Error('native-lifecycle-ambiguous-utility')
     await native.input(newView, owner, { kind: 'focus', focused: true })
-    const sent = observeNativeInputSend(capturedUtility.child, capturedUtility.epoch)
+    // Admission may need the worker to finish earlier commands. Suspend only
+    // at the physical paste send, before the worker can consume that request.
+    const sent = observeNativeInputSend(
+      capturedUtility.child,
+      capturedUtility.epoch,
+      () => {
+        process.kill(utilityPid, 'SIGSTOP')
+      },
+    )
     let pendingRejected = false
     let pending: Promise<unknown> | undefined
     let killFailure: unknown
     try {
-      process.kill(utilityPid, 'SIGSTOP')
       pending = native.input(newView, owner, {
         kind: 'paste',
         text: 'p'.repeat(33 * 1024 * 1024),
