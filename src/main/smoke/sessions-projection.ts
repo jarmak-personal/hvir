@@ -590,6 +590,8 @@ async function verifySessionsOverview(
                   if (workspaceTerminals.length < 1) {
                     return reject(new Error('live cards lacked an existing workspace terminal surface'));
                   }
+                  const liveHandle = live.dataset.hvirSmokeSession;
+                  if (!liveHandle) return reject(new Error('missing live session handle'));
                   button('Interact', live)?.click();
                   const attached = () => {
                     const detail = document.querySelector('.sessions-terminal-detail');
@@ -649,7 +651,7 @@ async function verifySessionsOverview(
                       }
                       const currentLive = [...returnedOverview.querySelectorAll('.session-card')]
                         .find((card) =>
-                          card.querySelector('.session-kind.shell') &&
+                          card.dataset.hvirSmokeSession === liveHandle &&
                           button('Interact', card)
                         );
                       if (!(currentLive instanceof HTMLElement)) {

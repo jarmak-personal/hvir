@@ -195,6 +195,17 @@ export async function verifyNativeTerminalQuery(
     await browser.wait(async () => (await status()) === '1 of 3', 'query-stream-first')
     await click('Next terminal match')
     await browser.wait(async () => (await status()) === '2 of 3', 'query-stream-second')
+    // Scrolled matches can share the same pixel position. Wait for the native
+    // frame containing the selection before taking the viewport baseline.
+    const selectedMutation = (await native.inspectRetained(managed.id, browser.owner))
+      .ioAppliedMutation
+    await browser.wait(
+      async () =>
+        ((await native.rendererInfo(managed.id, browser.owner)).lastFrame
+          ?.snapshotMutation ?? -1) >= selectedMutation,
+      'query-stream-frame',
+    )
+    await browser.ready()
     const streamingSelected = await selectedHighlight(win, managed.id, browser)
     const checkpoints = {
       acquiredMs: performance.now() - streamingStarted,

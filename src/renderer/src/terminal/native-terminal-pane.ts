@@ -240,7 +240,7 @@ export class NativeTerminalPane implements TerminalPane {
     const bounds = this.element.getBoundingClientRect()
     const backingScale = window.devicePixelRatio
     // Sessions borrows the surface only after the PTY starts. A hidden workspace
-    // has no layout yet. Seed the usual 80×24 at nominal 8×16 CSS cells until
+    // has no layout yet. Use a provisional 640×384 CSS pixel extent until
     // the first visible layout supplies measured dimensions to the same view.
     const hidden =
       this.presentation === 'hidden' && bounds.width === 0 && bounds.height === 0

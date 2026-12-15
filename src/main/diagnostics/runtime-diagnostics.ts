@@ -1,3 +1,4 @@
+import type { NativeStartupFacts } from './native-terminal-startup'
 import { join } from 'node:path'
 
 import {
@@ -90,6 +91,10 @@ export class RuntimeDiagnostics {
         occurredAt: accepted.occurredAt,
       }
     }
+  }
+
+  recordNativeStartupFailure(facts: NativeStartupFacts): void {
+    this.intake.record({ ...facts, kind: 'application-native-terminal-failed' })
   }
 
   recordPty(event: PtySupervisorDiagnostic): void {

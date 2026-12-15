@@ -48,10 +48,11 @@ describe('feature-owned IPC composition', () => {
       request: void
       response: WorkspaceProjectState
     }>()
-    expectTypeOf<IpcSendMap['pty:write']>().toEqualTypeOf<{
+    expectTypeOf<IpcSendMap['pty:kill']>().toEqualTypeOf<{
       readonly id: string
-      readonly data: string
     }>()
+    expect(SEND_CHANNELS).not.toContain('pty:write')
+    expect(SEND_CHANNELS).not.toContain('pty:resize')
     expectTypeOf<IpcEventMap['project:state']>().toEqualTypeOf<WorkspaceProjectState>()
     expectTypeOf<PreloadOnlyIpcInvokeChannel>().toEqualTypeOf<'fs:acquire-dropped-files'>()
     expectTypeOf<RendererIpcInvokeChannel>().toEqualTypeOf<
@@ -135,7 +136,7 @@ function compileTimeRejections(api: HvirApi) {
   // @ts-expect-error undeclared channels do not acquire authority
   void api.invoke('fixture:unknown', undefined)
   // @ts-expect-error payload mismatch is rejected through the composed feature map
-  api.send('pty:write', { id: 'terminal', data: 123 })
+  api.send('pty:kill', { id: 123 })
   // @ts-expect-error event callbacks receive their feature-owned payload
   api.on('pty:exit', (event: { exitCode: string }) => {
     void event
@@ -145,7 +146,7 @@ function compileTimeRejections(api: HvirApi) {
   // @ts-expect-error renderer admission manifests do not authorize caller mutation
   RENDERER_INVOKE_CHANNELS[0] = 'app:info'
   // @ts-expect-error read-only manifests do not authorize caller mutation
-  SEND_CHANNELS[0] = 'pty:write'
+  SEND_CHANNELS[0] = 'pty:kill'
   // @ts-expect-error read-only manifests do not authorize caller mutation
   EVENT_CHANNELS[0] = 'pty:exit'
   // @ts-expect-error preload-only classification remains read-only

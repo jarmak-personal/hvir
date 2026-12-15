@@ -3,7 +3,6 @@ import type { ReactElement } from 'react'
 import type {
   ComposerSubmitMode,
   HarnessTelemetry,
-  HarnessModifiedKeyProtocol,
   HarnessProfileId,
   HarnessProviderCapabilities,
   HostConnectionState,
@@ -50,8 +49,6 @@ interface TerminalViewProps {
   readonly presented: boolean
   readonly visible: boolean
   readonly active: boolean
-  readonly modifiedKeyProtocol: HarnessModifiedKeyProtocol
-  readonly metaEnterAliasesControl: boolean
   readonly themeOverride: TerminalThemeOverride
   readonly lightThemeId: string
   readonly darkThemeId: string

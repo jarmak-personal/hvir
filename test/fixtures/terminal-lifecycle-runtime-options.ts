@@ -25,8 +25,6 @@ export function terminalLifecycleRuntimeOptions() {
     active: true,
     presented: true,
     presentation: 'visible',
-    modifiedKeyProtocol: 'modify-other-keys',
-    metaEnterAliasesControl: true,
     composerSubmitMode: 'enter',
     lightThemeId: 'hvir-default-light',
     darkThemeId: 'hvir-default-dark',

@@ -700,8 +700,6 @@ function options(): TerminalRuntimeOptions {
     position: 0,
     active: true,
     presentation: 'visible',
-    modifiedKeyProtocol: 'modify-other-keys',
-    metaEnterAliasesControl: true,
     composerSubmitMode: 'enter',
     theme: terminalThemeForAppearance('dark'),
     typography: { fontFamily: 'ui-monospace, monospace', fontSize: 13 },

@@ -214,9 +214,20 @@ Bound dimensions, retained pixel buffers, copy scheduling and work; no routine r
 allowed in qualified GPU mode. Test slow receivers, unavailable import, loss, teardown, and
 their explicit responsiveness ceiling before M15 (#1122) recommends cutover.
 
+Retirement requires explicit acceptance of the XWayland compatibility policy in
+[#1154](https://github.com/jarmak-personal/hvir/issues/1154) and the recovery path for
+previously supported machines without a usable native renderer. A pixel result cannot
+satisfy a GPU requirement.
+
 Both presentation modes require a usable native renderer. When neither mode works,
 report the failure and use the [package rollback procedure](native-terminal-packaging.md).
 A session has one native state and one supervised PTY.
+
+A launch from Sessions can precede the first visible layout of its workspace pane.
+Only a hidden pane with both dimensions zero starts with a provisional 640 × 384 CSS
+pixel extent. Native typography determines the initial cell grid. When the pane becomes
+visible, the measured extent refits the same view and PTY. This exception does not
+qualify arbitrary headless or bulk restoration without a pane.
 
 On host loss, main revokes all host-state handles and attachments, cancels queries, rejects
 new native input/effects, and reports terminal unavailability. Existing PTYs remain owned by

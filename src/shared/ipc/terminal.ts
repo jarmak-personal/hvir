@@ -295,12 +295,6 @@ export const terminalIpc = {
       >(),
     'native-terminal:presentation-ack':
       payload<NativeTerminalPresentationAcknowledgement>(),
-    'pty:write': payload<{ readonly id: string; readonly data: string }>(),
-    'pty:resize': payload<{
-      readonly id: string
-      readonly cols: number
-      readonly rows: number
-    }>(),
     'pty:kill': payload<{ readonly id: string }>(),
     'terminal:paste-image': payload<{
       readonly id: string

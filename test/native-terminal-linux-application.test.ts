@@ -86,7 +86,7 @@ describe('trusted native Linux application startup', () => {
     scopes.activateOwner(7)
     const terminals = await installTerminalApplication(
       runtime,
-      { recordPty: () => undefined },
+      { recordPty: () => undefined, recordNativeStartupFailure: () => undefined },
       {
         recordIdentity: () => Promise.resolve(true),
         cancelIdentityRegistration: () => undefined,

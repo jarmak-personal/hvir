@@ -1,6 +1,5 @@
 import type {
   ComposerSubmitMode,
-  HarnessModifiedKeyProtocol,
   HarnessProfileId,
   HarnessProviderCapabilities,
   HarnessTelemetry,
@@ -40,8 +39,6 @@ export interface TerminalRuntimeOptions {
   readonly position: number
   readonly active: boolean
   readonly presentation: TerminalPresentation
-  readonly modifiedKeyProtocol: HarnessModifiedKeyProtocol
-  readonly metaEnterAliasesControl: boolean
   readonly composerSubmitMode: ComposerSubmitMode
   readonly theme: TerminalColorTheme
   readonly typography: TerminalTypography

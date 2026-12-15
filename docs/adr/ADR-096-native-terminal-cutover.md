@@ -15,6 +15,10 @@ Use libghostty for development and packaged terminals. Validate the bundled libr
 bindings before installed startup. Keep GPU and bounded pixel presentation on the same
 native state. A presentation change preserves the supervised PTY and its owner.
 
+This decision takes effect only after maintainers accept coverage for previously
+supported configurations, including XWayland, and recovery when neither native
+presentation mode is available. An unresolved gap blocks retirement.
+
 ## Consequences
 
 Both presentation routes require a working native renderer. Surface preparation failures

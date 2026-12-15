@@ -255,6 +255,9 @@ jobs:
       - name: Build native package
         run: ${{ matrix.build }}
 
+      - name: Relocate application implementation before installed acceptance
+        run: node scripts/native-terminal/relocate-package-inputs.mts "$RUNNER_TEMP/native-package-inputs-unavailable"
+
       - name: Install, update, launch, and remove native package
         run: xvfb-run -a npm run smoke:linux:installed
 
@@ -342,6 +345,9 @@ jobs:
           DEB_ARCH: ${{ matrix.deb_arch }}
           RELEASE_ARCH: ${{ matrix.release_arch }}
         run: node scripts/prepare-release-linux-package.mts "$RELEASE_ARCH" "$DEB_ARCH"
+
+      - name: Relocate application implementation before installed acceptance
+        run: node scripts/native-terminal/relocate-package-inputs.mts "$RUNNER_TEMP/native-package-inputs-unavailable"
 
       - name: Install, update, launch, and remove native package
         run: xvfb-run -a npm run smoke:linux:installed

@@ -406,8 +406,6 @@ function runtimeOptions(root: HostPath, sessionId: string): TerminalRuntimeOptio
     position: 0,
     active: true,
     presentation: 'visible',
-    modifiedKeyProtocol: 'none',
-    metaEnterAliasesControl: false,
     composerSubmitMode: 'enter',
     theme: terminalThemeForAppearance('dark'),
     typography: { fontFamily: 'monospace', fontSize: 13 },
