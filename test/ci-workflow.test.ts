@@ -62,7 +62,7 @@ const releaseValidatorCheckout = [
 
 const ordinaryJobs = [
   ['verify', 'Verification (Linux)', 'npm run verify'],
-  ['electron-smoke', 'Electron smoke (Linux)', 'ulimit -c 0 && xvfb-run -a npm run smoke'],
+  ['electron-smoke', 'Electron smoke (Linux)', 'xvfb-run -a npm run smoke'],
   [
     'macos-electron-smoke',
     'Electron correctness (macOS arm64; temporary reduced gate)',
@@ -94,7 +94,9 @@ describe('CI workflow', () => {
     const steps = workflow.jobs['electron-smoke']!.steps.map((step) => step.run ?? '')
     const profile = steps.findIndex((step) => step.includes('sudo apparmor_parser -r'))
     expect(profile).toBeGreaterThan(steps.indexOf('npm run native:prepare'))
-    expect(profile).toBeLessThan(steps.indexOf('ulimit -c 0 && xvfb-run -a npm run smoke'))
+    expect(profile).toBeLessThan(
+      steps.findIndex((step) => step.includes('xvfb-run -a npm run smoke')),
+    )
     expect(steps[profile]).toContain('apparmor_restrict_unprivileged_userns')
     expect(steps[profile]).toContain(
       'electron="$GITHUB_WORKSPACE/node_modules/electron/dist/electron"',
@@ -125,8 +127,8 @@ describe('CI workflow', () => {
       expect(checkout).toBeDefined()
       expect(checkout?.with?.ref).toBeUndefined()
       if (command) {
-        expect(job.steps).toEqual(
-          expect.arrayContaining([expect.objectContaining({ run: command })]),
+        expect(job.steps.map((step) => step.run?.trimEnd().split('\n').at(-1))).toContain(
+          command,
         )
       }
     }

@@ -137,8 +137,16 @@ jobs:
       - name: Run production Electron workflow
         env:
           HVIR_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/hvir-smoke-artifacts/production
-        # The suite deliberately crashes sandboxed guests and renderers.
-        run: ulimit -c 0 && xvfb-run -a npm run smoke
+        run: |
+          # Piped core handlers ignore RLIMIT_CORE and can hold deliberately
+          # crashed renderers open. Restore the hosted VM setting on exit.
+          ulimit -c 0
+          pattern=$(cat /proc/sys/kernel/core_pattern)
+          if [[ "$pattern" == '|'* ]]; then
+            trap 'printf "%s\n" "$pattern" | sudo tee /proc/sys/kernel/core_pattern >/dev/null' EXIT
+            echo core | sudo tee /proc/sys/kernel/core_pattern >/dev/null
+          fi
+          xvfb-run -a npm run smoke
 
       - name: Run development renderer Performance Timeline containment
         env:

@@ -406,9 +406,10 @@ async function ensureSessionsLiveTerminal(
   win: BrowserWindow,
   supervisor: PtySupervisor,
 ): Promise<string> {
+  const before = supervisor.list().length
   const status = (await win.webContents.executeJavaScript(`
     new Promise((resolve, reject) => {
-      let menuOpened = false;
+      let launch = 'idle';
       const deadline = Date.now() + 15_000;
       const poll = () => {
         const live = [...document.querySelectorAll('.terminal-surface')].find((surface) =>
@@ -425,15 +426,15 @@ async function ensureSessionsLiveTerminal(
         }
         const failure = document.querySelector('.terminal-recovery-status')?.textContent?.trim();
         const add = document.querySelector('button[aria-label="New terminal"]');
-        if (!menuOpened && add instanceof HTMLButtonElement && !add.disabled) {
+        if (launch === 'idle' && add instanceof HTMLButtonElement && !add.disabled) {
           add.click();
-          menuOpened = true;
+          launch = 'menu';
         }
         const shell = [...document.querySelectorAll('.terminal-new-menu button')]
           .find((button) => button.querySelector('strong')?.textContent?.trim() === 'Shell');
-        if (menuOpened && shell instanceof HTMLButtonElement) {
+        if (launch === 'menu' && shell instanceof HTMLButtonElement && !shell.disabled) {
+          launch = 'requested';
           shell.click();
-          menuOpened = false;
         } else if (failure && !document.querySelector('.terminal-new-menu')) {
           return reject(new Error('Sessions live terminal failed: ' + failure));
         }
@@ -442,7 +443,9 @@ async function ensureSessionsLiveTerminal(
       poll();
     });
   `)) as string
-  if (supervisor.list().length < 1 || !status.startsWith('pid ')) {
+  const after = supervisor.list().length
+  if (after > before + 1) throw new Error('Sessions launched duplicate PTYs')
+  if (after < 1 || !status.startsWith('pid ')) {
     throw new Error(`Sessions overview lacked one supervised live PTY (${status})`)
   }
   return `live PTY ${status}`
