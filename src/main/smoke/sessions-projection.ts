@@ -811,13 +811,13 @@ async function verifySessionsDetailInputAndResize(
         detail.style.justifySelf = 'start';
       })()
     `)
-    const fitted = await waitForSessionsDetailFit(native, terminal, initial)
     const resized = await waitForSessionsDetailPtyFit(
       supervisor,
       terminal,
       () => output,
       () => exited,
-      fitted,
+      native,
+      initial,
     )
     supervisor.write(
       terminal.id,
@@ -924,26 +924,6 @@ async function waitForTerminalSize(
   return { rows: Number(match![1]), cols: Number(match![2]) }
 }
 
-async function waitForSessionsDetailFit(
-  native: NativeTerminalApplication,
-  terminal: NonNullable<ReturnType<PtySupervisor['get']>>,
-  initial: { readonly rows: number; readonly cols: number },
-): Promise<{ readonly rows: number; readonly cols: number }> {
-  const deadline = Date.now() + 5_000
-  while (Date.now() <= deadline) {
-    const { geometry } = await native.inspectRetained(terminal.id, {
-      id: terminal.ownerId,
-      generation: terminal.ownerGeneration,
-    })
-    const dimensions = { rows: geometry.rows, cols: geometry.columns }
-    if (dimensions.rows !== initial.rows || dimensions.cols !== initial.cols) {
-      return dimensions
-    }
-    await delay(25)
-  }
-  throw new Error('Sessions detail terminal did not refit after its geometry changed')
-}
-
 async function waitForSessionsDetailPtyFit(
   supervisor: PtySupervisor,
   terminal: {
@@ -953,11 +933,23 @@ async function waitForSessionsDetailPtyFit(
   },
   output: () => string,
   exited: () => boolean,
-  expected: { readonly rows: number; readonly cols: number },
+  native: NativeTerminalApplication,
+  initial: { readonly rows: number; readonly cols: number },
 ): Promise<{ readonly rows: number; readonly cols: number }> {
   const deadline = Date.now() + 5_000
   let attempt = 0
+  let last = 'no narrower native grid'
   while (Date.now() <= deadline) {
+    // Restoring the short window can still deliver a height-only fit. Only the
+    // explicit 430px detail width should shrink the grid horizontally.
+    const { geometry } = await native.inspectRetained(terminal.id, {
+      id: terminal.ownerId,
+      generation: terminal.ownerGeneration,
+    })
+    if (geometry.columns >= initial.cols) {
+      await delay(25)
+      continue
+    }
     const marker = `sessions-detail-size-b-${attempt++}`
     supervisor.write(
       terminal.id,
@@ -966,13 +958,14 @@ async function waitForSessionsDetailPtyFit(
       terminal.ownerGeneration,
     )
     const dimensions = await waitForTerminalSize(output, exited, marker)
-    if (dimensions.rows === expected.rows && dimensions.cols === expected.cols) {
+    last = `native ${geometry.rows}x${geometry.columns}, PTY ${dimensions.rows}x${dimensions.cols}`
+    if (dimensions.rows === geometry.rows && dimensions.cols === geometry.columns) {
       return dimensions
     }
     await delay(25)
   }
   throw new Error(
-    `Sessions detail resize did not reach the exact PTY (${expected.rows}x${expected.cols})`,
+    `Sessions detail resize did not reach the exact PTY (${last})`,
   )
 }
 
