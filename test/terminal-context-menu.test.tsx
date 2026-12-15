@@ -10,7 +10,7 @@ import {
   TerminalContextMenuOwner,
   type TerminalContextMenuTarget,
 } from '../src/renderer/src/terminal/terminal-context-menu-target'
-import type { TerminalPane } from '../src/renderer/src/terminal/terminal-pane'
+import { terminalPane } from './fixtures/terminal-pane'
 import { TerminalRuntimeInteractions } from '../src/renderer/src/terminal/terminal-runtime-interactions'
 import { useTerminalContextMenu } from '../src/renderer/src/terminal/use-terminal-context-menu'
 import type { TerminalForkAvailability } from '../src/renderer/src/terminal/terminal-fork-policy'
@@ -627,56 +627,15 @@ function targetFixture(selection: string) {
 function paneFixture() {
   const clear = vi.fn()
   const reset = vi.fn()
-  const listen = () => () => undefined
-  const pane: TerminalPane = {
-    mount: vi.fn(),
-    reparent: vi.fn(),
-    dispose: vi.fn(),
-    write: vi.fn(),
-    resize: vi.fn(),
-    setTheme: vi.fn(),
-    setTypography: vi.fn(),
-    setCursorDefaults: vi.fn(),
-    setLigatures: vi.fn(),
-    setPresentation: vi.fn(),
-    redraw: vi.fn(),
-    resolveEventProvenance: vi.fn(() => undefined),
-    activeEventScreen: vi.fn(() => 'normal' as const),
-    revealEventLocation: vi.fn(() => false),
-    searchRetainedBuffer: vi.fn(() =>
-      Promise.resolve({
-        query: '',
-        caseSensitive: false,
-        matches: [],
-        pending: false,
-        invalidated: false,
-        onUpdate: () => () => undefined,
-        resolve: () => undefined,
-        clearReveal: vi.fn(),
-        reveal: () => false,
-        extract: () => undefined,
-        dispose: () => undefined,
-      }),
-    ),
-    cancelRetainedBufferSearch: vi.fn(),
-    captureRetainedBufferBoundary: vi.fn(() => undefined),
-    extractRetainedBufferRange: vi.fn(() => Promise.resolve('')),
-    cancelRetainedBufferExtraction: vi.fn(),
-    hasSelection: vi.fn(() => false),
-    getSelection: vi.fn(() => ''),
-    paste: vi.fn(),
-    selectAll: vi.fn(),
-    clear,
-    reset,
-    focus: vi.fn(),
-    events: {
-      onData: listen,
-      onClipboardPaste: listen,
-      onEvent: listen,
-      onResize: listen,
-      onLink: listen,
+  const pane = terminalPane({
+    selection: {
+      status: () => Promise.resolve({ hasSelection: false }),
+      read: () => Promise.resolve(undefined),
+      selectAll: vi.fn(),
+      clear,
+      reset,
     },
-  }
+  })
   return { pane, clear, reset }
 }
 

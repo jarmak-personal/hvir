@@ -214,11 +214,9 @@ Bound dimensions, retained pixel buffers, copy scheduling and work; no routine r
 allowed in qualified GPU mode. Test slow receivers, unavailable import, loss, teardown, and
 their explicit responsiveness ceiling before M15 (#1122) recommends cutover.
 
-Pixel compatibility still requires a usable native renderer. For a previously supported
-configuration with neither usable native presentation path, select the retained web engine
-before spawn. This is an explicit retirement blocker for M16 (#1123), not an implicit support
-drop or permission to leave two engines running against one PTY. M15 cannot recommend complete
-web removal until native coverage or a separately accepted support decision resolves it.
+Both presentation modes require a usable native renderer. When neither mode works,
+report the failure and use the [package rollback procedure](native-terminal-packaging.md).
+A session has one native state and one supervised PTY.
 
 On host loss, main revokes all host-state handles and attachments, cancels queries, rejects
 new native input/effects, and reports terminal unavailability. Existing PTYs remain owned by
@@ -248,8 +246,7 @@ reports any failed stage without terminal contents, private paths, or credential
 Ordinary branch testing uses the [native development setup](native-terminal-development.md):
 `npm ci` prepares the pinned native library and bindings; `npm run dev` validates and
 selects them automatically. That guide is the authoritative Ubuntu setup, launch and
-credential-free runtime qualification path. `npm run dev:legacy` explicitly selects the
-web engine. Existing build/inspection commands remain available to dependency owners.
+credential-free runtime qualification path.
 
 An explicit `HVIR_NATIVE_TERMINAL_LIBRARY=/absolute/trusted/library` retains the existing
 contributor override. On Linux the library is `ghostty-internal.so`; on macOS it is
@@ -285,6 +282,11 @@ Retain manual user window-drag behavior separately.
 A recorded matching explicit switch plus successful window startup is labelled
 `successfulExplicitSelection` with a pinned-startup inference basis. It stays separate
 from `actualOzoneBackend:unknown`, because no public runtime backend getter is used.
+On a Wayland desktop (`XDG_SESSION_TYPE=wayland`), explicitly selecting X11 defaults
+to bounded native pixel export before the first frame. The pane displays “Compatibility
+rendering”. Set `HVIR_NATIVE_TERMINAL_PRESENTATION=auto` to diagnose DMA-BUF import
+on XWayland. Native Wayland and X11 desktop sessions retain automatic selection.
+
 Explicit X11 does not itself distinguish an X server from XWayland; neither a Wayland
 login environment nor `DISPLAY` substitutes for the selected backend. The old
 `ELECTRON_OZONE_PLATFORM_HINT` selector was removed in Electron38 and is not used.
@@ -319,13 +321,7 @@ remain explicit gates. Test manual scroll/typing/window resize on the launched o
 pane, then repeat with `HVIR_NATIVE_TERMINAL_PRESENTATION=pixels` for compatibility.
 
 The artifact must come from the maintained native build owner; development provenance
-remains explicit. Packaged applications ignore this development selector. An absent
-selector uses the existing web pane; a selected native failure never silently starts
-another parser or shell. Main rejects an omitted initial viewport before dispatch when
-native is selected; a renderer cannot downgrade that engine selection. The preview requires
-a mounted, measurable pane. Background/no-pane starts and zero-size deferred/bulk restoration
-are not yet qualified native capabilities; M13 must qualify their admission/materialization
-behavior. Do not invent dimensions to make them appear supported. Catalog discovery itself
+remains explicit. Packaged applications ignore this development selector. Main requires an initial viewport for each materialized session. Catalog discovery itself
 continues to allocate no native state.
 
 The supervisor reserves the existing immutable PTY instance before native preparation.

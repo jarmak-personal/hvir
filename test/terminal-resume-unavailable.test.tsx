@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 
-import { webInvoke } from './fixtures/ghostty-lifecycle-runtime-options'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,10 +8,7 @@ import { TerminalRail } from '../src/renderer/src/terminal/TerminalRail'
 import type { TerminalRuntimeOptions } from '../src/renderer/src/terminal/terminal-runtime-options'
 import { terminalThemeForAppearance } from '../src/renderer/src/terminal/terminal-palette'
 import { TerminalRuntimeRegistry } from '../src/renderer/src/terminal/terminal-runtime-registry'
-import type {
-  TerminalEvent,
-  TerminalPane,
-} from '../src/renderer/src/terminal/terminal-pane'
+import type { TerminalEvent } from '../src/renderer/src/terminal/terminal-pane'
 import type { TerminalSession } from '../src/renderer/src/terminal/terminal-workspace-model'
 import {
   asHarnessProfileId,
@@ -27,99 +23,43 @@ const paneState = vi.hoisted(() => ({
   instances: [] as Array<{
     readonly emitTitle: (title: string) => void
     readonly emitEvent: (event: TerminalEvent) => void
-    readonly emitClipboardPaste: (fallbackData: string) => void
     readonly focus: ReturnType<typeof vi.fn>
     readonly reparent: ReturnType<typeof vi.fn>
     readonly setPresentation: ReturnType<typeof vi.fn>
   }>,
 }))
 
-vi.mock('../src/renderer/src/terminal/ghostty-terminal-pane', () => ({
-  createGhosttyTerminalPane: vi.fn(() => {
-    let eventListener: ((event: TerminalEvent) => void) | undefined
-    let clipboardPasteListener: ((fallbackData: string) => void) | undefined
-    let surface: HTMLDivElement | undefined
-    const focus = vi.fn()
-    const reparent = vi.fn((container: HTMLElement) => {
-      if (surface) container.append(surface)
-    })
-    const setPresentation = vi.fn()
-    const pane = {
-      mount: vi.fn((container: HTMLElement) => {
-        surface = document.createElement('div')
-        surface.className = 'terminal-engine-host'
-        container.append(surface)
-      }),
-      reparent,
-      dispose: vi.fn(() => {
-        surface?.remove()
-        surface = undefined
-      }),
-      write: vi.fn(),
-      resize: vi.fn(),
-      setTheme: vi.fn(),
-      setTypography: vi.fn(),
-      setCursorDefaults: vi.fn(),
-      setLigatures: vi.fn(),
-      setPresentation,
-      redraw: vi.fn(),
-      resolveEventProvenance: vi.fn(() => undefined),
-      activeEventScreen: vi.fn(() => 'normal' as const),
-      revealEventLocation: vi.fn(() => false),
-      searchRetainedBuffer: vi.fn(() =>
-        Promise.resolve({
-          query: '',
-          caseSensitive: false,
-          matches: [],
-          pending: false,
-          invalidated: false,
-          onUpdate: () => () => undefined,
-          resolve: () => undefined,
-          clearReveal: vi.fn(),
-          reveal: () => false,
-          extract: () => undefined,
-          dispose: () => undefined,
-        }),
-      ),
-      cancelRetainedBufferSearch: vi.fn(),
-      captureRetainedBufferBoundary: vi.fn(() => undefined),
-      extractRetainedBufferRange: vi.fn(() => Promise.resolve('')),
-      cancelRetainedBufferExtraction: vi.fn(),
-      hasSelection: vi.fn(() => false),
-      getSelection: vi.fn(() => ''),
-      paste: vi.fn(),
-      selectAll: vi.fn(),
-      clear: vi.fn(),
-      reset: vi.fn(),
-      focus,
-      events: {
-        onData: vi.fn(() => () => undefined),
-        onClipboardPaste: vi.fn((listener: (fallbackData: string) => void) => {
-          clipboardPasteListener = listener
-          return () => undefined
-        }),
-        onEvent: vi.fn((listener: (event: TerminalEvent) => void) => {
+vi.mock('../src/renderer/src/terminal/terminal-pane-factory', async () => {
+  const { terminalPane } = await import('./fixtures/terminal-pane')
+  const { retainedFixture } = await import('./fixtures/terminal-retained-query')
+  return {
+    createTerminalRuntimePane() {
+      let eventListener: ((event: TerminalEvent) => void) | undefined
+      const focus = vi.fn(),
+        setPresentation = vi.fn()
+      const pane = terminalPane({
+        retained: retainedFixture(vi.fn()),
+        focus,
+        setPresentation,
+        onEffect(listener) {
           eventListener = listener
           return () => {
-            if (eventListener === listener) eventListener = undefined
+            eventListener = undefined
           }
-        }),
-        onResize: vi.fn(() => () => undefined),
-        onLink: vi.fn(() => () => undefined),
-      },
-    } satisfies TerminalPane
-    paneState.instances.push({
-      emitTitle: (title) => eventListener?.({ type: 'title', title }),
-      emitEvent: (event) => eventListener?.(event),
-      emitClipboardPaste: (fallbackData) => clipboardPasteListener?.(fallbackData),
-      focus,
-      reparent,
-      setPresentation,
-    })
-    return Promise.resolve(pane)
-  }),
-}))
-
+        },
+      })
+      const reparent = vi.fn(pane.reparent)
+      paneState.instances.push({
+        emitTitle: (title) => eventListener?.({ type: 'title', title }),
+        emitEvent: (event) => eventListener?.(event),
+        focus,
+        setPresentation,
+        reparent,
+      })
+      return { ...pane, reparent }
+    },
+  }
+})
 describe('terminal resume unavailable state', () => {
   let invoke: ReturnType<
     typeof vi.fn<(channel: string, request: unknown) => Promise<unknown>>
@@ -139,7 +79,7 @@ describe('terminal resume unavailable state', () => {
     Object.defineProperty(window, 'hvir', {
       configurable: true,
       value: {
-        invoke: webInvoke(invoke),
+        invoke,
         send,
         on: vi.fn(() => () => undefined),
       },
@@ -188,32 +128,6 @@ describe('terminal resume unavailable state', () => {
     expect(invoke).toHaveBeenLastCalledWith(
       'pty:start',
       expect.objectContaining({ resume: false, harnessSessionId: undefined }),
-    )
-  })
-
-  it('round-trips an explicit clipboard gesture and preserves the native fallback key', async () => {
-    invoke.mockResolvedValue(startedResponse())
-    const runtimeOptions = {
-      ...options(),
-      harnessSessionId: undefined,
-      resumeOnStart: false,
-    }
-    const runtime = registry.acquire(runtimeOptions)
-    const container = document.createElement('div')
-    document.body.append(container)
-    runtime.attach(container)
-    await vi.waitFor(() => expect(runtimeOptions.onStarted).toHaveBeenCalledOnce())
-    expect(invoke).toHaveBeenCalledOnce()
-
-    paneState.instances[0]?.emitClipboardPaste('\x16')
-
-    expect(send).toHaveBeenCalledWith('terminal:paste-image', {
-      id: 'terminal-1',
-      fallbackData: '\x16',
-    })
-    expect(send).not.toHaveBeenCalledWith(
-      'pty:write',
-      expect.objectContaining({ data: '\x16' }),
     )
   })
 
@@ -444,6 +358,7 @@ describe('terminal resume unavailable state', () => {
 
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2))
     expect(invoke).toHaveBeenLastCalledWith('pty:start', {
+      nativeViewport: { width: 640, height: 400, backingScale: 1 },
       sessionId: 'd33b09dd-bf6a-4fab-b198-446017d5f8c9',
       replacesSessionId: 'terminal-1',
       profileId: runtimeOptions.profileId,

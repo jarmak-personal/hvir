@@ -72,6 +72,24 @@ const ordinaryJobs = [
 ] as const
 
 describe('CI workflow', () => {
+  it('prepares native artifacts between dependency installation and unpackaged smoke', () => {
+    for (const id of ['electron-smoke', 'macos-electron-smoke']) {
+      const steps = workflow.jobs[id]!.steps.map((step) => step.run)
+      const prepare = steps.indexOf('npm run native:prepare')
+      expect(steps.indexOf('npm ci')).toBeGreaterThanOrEqual(0)
+      expect(prepare).toBeGreaterThan(steps.indexOf('npm ci'))
+      expect(
+        steps.findIndex((command) => command?.includes('npm run smoke')),
+      ).toBeGreaterThan(prepare)
+    }
+    expect(workflow.jobs['electron-smoke']).toMatchObject({
+      env: {
+        HVIR_NATIVE_TERMINAL_OZONE: 'x11',
+        HVIR_NATIVE_TERMINAL_PRESENTATION: 'pixels',
+      },
+    })
+  })
+
   it('runs only for pull-request candidates on main and epic branches', () => {
     expect(workflowSource).toMatch(/^on:\n {2}pull_request:\n/m)
     expect(workflowSource).toContain("      - 'epic/**'")

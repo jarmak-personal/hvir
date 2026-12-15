@@ -8,7 +8,7 @@ describe('capacity reflow measurement lifecycle', () => {
   it('completes a finite geometry sequence and restores the original window', async () => {
     vi.useFakeTimers()
     const window = fakeWindow()
-    const measured = measureCapacityReflow(window.port)
+    const measured = measureCapacityReflow(window.port, window.read)
     await vi.runAllTimersAsync()
     const report = await measured
     expect(report.samplesMs).toHaveLength(12)
@@ -21,9 +21,9 @@ describe('capacity reflow measurement lifecycle', () => {
     vi.useFakeTimers()
     const window = fakeWindow()
     window.read.mockImplementation(() => new Promise(() => undefined))
-    const failure = expect(measureCapacityReflow(window.port)).rejects.toThrow(
-      'renderer did not respond',
-    )
+    const failure = expect(
+      measureCapacityReflow(window.port, window.read),
+    ).rejects.toThrow('renderer did not respond')
     await vi.advanceTimersByTimeAsync(5000)
     await failure
     expect(window.size()).toEqual([1100, 800])
@@ -34,7 +34,9 @@ describe('capacity reflow measurement lifecycle', () => {
     vi.useFakeTimers()
     const window = fakeWindow()
     window.read.mockRejectedValueOnce(new Error('renderer destroyed'))
-    await expect(measureCapacityReflow(window.port)).rejects.toThrow('renderer destroyed')
+    await expect(measureCapacityReflow(window.port, window.read)).rejects.toThrow(
+      'renderer destroyed',
+    )
     expect(vi.getTimerCount()).toBe(0)
   })
 })
@@ -46,7 +48,6 @@ function fakeWindow() {
     read,
     size: () => size,
     port: {
-      webContents: { executeJavaScript: read },
       getContentSize: () => [...size],
       setContentSize: (width: number, height: number) => {
         size = [width, height]

@@ -48,9 +48,7 @@ import { NativeTerminalPresentationTargets } from './native-terminal-presentatio
 import { NativeTerminalSelection } from './native-terminal-selection'
 import { nativeTerminalLibraryForStartup } from './native-terminal-package'
 
-/** Development and bundled candidate opt-ins belong to trusted main startup.
- * Keeping the concrete process import conditional also keeps native addons out of
- * ordinary startup when contributor bindings have not been built. */
+/** Resolve the trusted runtime before loading either native addon. */
 export async function createNativeTerminalApplication(
   ptys: PtySupervisor,
   isCurrent: (owner: RendererOwner) => boolean,
@@ -59,14 +57,16 @@ export async function createNativeTerminalApplication(
     ...args: ConstructorParameters<typeof NativeTerminalFrameImports>
   ): Pick<NativeTerminalFrameImports, 'acquire'> =>
     new NativeTerminalFrameImports(...args),
-): Promise<NativeTerminalApplication | undefined> {
+): Promise<NativeTerminalApplication> {
   const library = await nativeTerminalLibraryForStartup(app.isPackaged)
-  if (!library) return
   if (process.platform !== 'darwin' && process.platform !== 'linux')
     throw new Error('Native workbench development runtime requires macOS or Linux')
   const linux =
     process.platform === 'linux'
-      ? nativeTerminalLinuxOptionsFromEnvironment(process.env)
+      ? nativeTerminalLinuxOptionsFromEnvironment(
+          process.env,
+          app.commandLine.getSwitchValue('ozone-platform') || undefined,
+        )
       : undefined
   const { NativeTerminalProcess } = await import('./native-terminal-process')
   const processOwner = new NativeTerminalProcess(

@@ -324,7 +324,6 @@ describe('macOS native package contract', () => {
     expect(Object.keys(workflowCall.inputs)).toEqual([
       'source_sha',
       'allow_merged_source',
-      'native_terminal',
     ])
     expect(workflowCall.inputs).toMatchObject({
       source_sha: { required: true, type: 'string' },
@@ -333,7 +332,6 @@ describe('macOS native package contract', () => {
         default: false,
         type: 'boolean',
       },
-      native_terminal: { required: false, default: false, type: 'boolean' },
     })
     expect(Object.keys(workflowCall.secrets)).toEqual([
       'MACOS_APPLICATION_CERTIFICATE',

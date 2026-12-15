@@ -45,36 +45,7 @@ export async function verifyTerminalReconnectRemount(options: {
       terminal.ownerId,
       "printf '\\033[41m\\033[2J\\033[H\\033[0m'; sleep 1\n",
     )
-    await win.webContents.executeJavaScript(`
-      new Promise((resolve, reject) => {
-        let lastState = 'canvas missing';
-        const poll = () => {
-          const canvas = document.querySelector('.terminal-container canvas');
-          const context = canvas?.getContext('2d');
-          if (canvas && context) {
-            const pixel = context.getImageData(
-              Math.floor(canvas.width / 2),
-              Math.floor(canvas.height / 2),
-              1,
-              1
-            ).data;
-            const surface = canvas.closest('.terminal-surface');
-            const presentation = canvas.closest('.terminal-engine-host')
-              ?.__hvirTerminalPerformance;
-            const rect = canvas.getBoundingClientRect();
-            lastState = 'canvas=' + canvas.width + 'x' + canvas.height +
-              ' rect=' + rect.width + 'x' + rect.height +
-              ' visibility=' + getComputedStyle(surface).visibility +
-              ' pixel=' + [...pixel].join(',') +
-              ' presentation=' + JSON.stringify(presentation);
-            if (pixel[0] > 120 && pixel[1] < 140) return resolve(true);
-          }
-
-          setTimeout(poll, 25);
-        };
-        poll();
-      })
-    `)
+    await waitForTerminalBackground(win, 'red')
   } catch (error) {
     console.error(
       `[smoke] PTY probe: ${JSON.stringify({
@@ -131,20 +102,7 @@ export async function verifyTerminalReconnectRemount(options: {
           window.__hvirSmokeTerminalHost?.isConnected &&
           status.startsWith('New shell · pid ')
         ) {
-          const context = canvas.getContext('2d');
-          const pixel = context?.getImageData(
-            Math.floor(canvas.width / 2),
-            Math.floor(canvas.height / 2),
-            1,
-            1
-          ).data;
-          lastState = 'status=' + status +
-            ' hostRetained=' + (host === window.__hvirSmokeTerminalHost) +
-            ' hostConnected=' + Boolean(window.__hvirSmokeTerminalHost?.isConnected) +
-            ' pixel=' + (pixel ? [...pixel].join(',') : 'missing');
-          if (pixel && pixel[0] < 50 && pixel[1] < 50 && pixel[2] < 60) {
-            return resolve(status);
-          }
+          return resolve(status);
         }
 
         setTimeout(poll, 25);
@@ -153,5 +111,36 @@ export async function verifyTerminalReconnectRemount(options: {
     })
   `)
   if (typeof status !== 'string') throw new Error('terminal reconnect returned no status')
+  await waitForTerminalBackground(win, 'dark')
   return status
+}
+
+// A native WebGL surface must be sampled after composition. Reading its canvas
+// as 2D would fail and cannot establish what the user actually sees.
+export async function waitForTerminalBackground(
+  win: BrowserWindow,
+  expected: 'red' | 'dark',
+): Promise<void> {
+  for (;;) {
+    const bounds = (await win.webContents.executeJavaScript(`(()=>{
+ const canvas=document.querySelector('.terminal-surface.active canvas')
+ const rect=canvas?.getBoundingClientRect()
+ if(!rect?.width||!rect.height)return
+ return {x:Math.floor(rect.x+rect.width/2),y:Math.floor(rect.y+rect.height/2),width:2,height:2}
+ })()`)) as Electron.Rectangle | undefined
+    if (bounds) {
+      const image = await win.webContents.capturePage(bounds)
+      const [blue, green, red] = image.toBitmap()
+      if (
+        red !== undefined &&
+        green !== undefined &&
+        blue !== undefined &&
+        (expected === 'red'
+          ? red > 120 && green < 160 && red > blue * 1.3
+          : red < 50 && green < 50 && blue < 60)
+      )
+        return
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 25))
+  }
 }

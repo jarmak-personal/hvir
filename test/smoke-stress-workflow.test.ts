@@ -74,9 +74,12 @@ describe('Electron smoke stress workflow', () => {
     const runSteps = parsed.jobs.stress.steps.filter((step) => step.run)
     expect(runSteps).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({ run: 'npm run native:prepare' }),
         expect.objectContaining({
           if: "runner.os == 'Linux'",
           env: {
+            HVIR_NATIVE_TERMINAL_OZONE: 'x11',
+            HVIR_NATIVE_TERMINAL_PRESENTATION: 'pixels',
             HVIR_SMOKE_ARTIFACT_DIR: '${{ runner.temp }}/hvir-smoke-artifacts',
           },
           run: 'xvfb-run -a npm run smoke:scenario',

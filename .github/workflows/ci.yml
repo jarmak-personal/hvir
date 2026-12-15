@@ -94,7 +94,10 @@ jobs:
     needs: release-version-integrity
     if: always() && needs.release-version-integrity.result == 'skipped'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 60
+    env:
+      HVIR_NATIVE_TERMINAL_OZONE: x11
+      HVIR_NATIVE_TERMINAL_PRESENTATION: pixels
 
     steps:
       - name: Check out repository
@@ -106,8 +109,14 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Install native renderer prerequisites
+        run: sudo apt-get update && sudo apt-get install --yes pkg-config libegl-dev libgl1-mesa-dri xvfb
+
       - name: Install dependencies
         run: npm ci
+
+      - name: Prepare native Ghostty for Electron smoke
+        run: npm run native:prepare
 
       - name: Run production Electron workflow
         env:
@@ -138,7 +147,7 @@ jobs:
     needs: release-version-integrity
     if: always() && needs.release-version-integrity.result == 'skipped'
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository
@@ -152,6 +161,14 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Require macOS shader compiler
+        run: |
+          if ! xcrun metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcrun metal --version
+
+      - name: Prepare native Ghostty for Electron smoke
+        run: npm run native:prepare
 
       - name: Run focused unpackaged Electron scenarios
         env:

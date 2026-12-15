@@ -3,7 +3,7 @@ import { NativeTerminalPaneEffects } from '../src/renderer/src/terminal/native-t
 import { describe, expect, it, vi } from 'vitest'
 import { TerminalRuntimeInteractions } from '../src/renderer/src/terminal/terminal-runtime-interactions'
 import type {
-  NativeTerminalPanePort,
+  TerminalPane,
   TerminalEventLocation,
 } from '../src/renderer/src/terminal/terminal-pane'
 import type {
@@ -34,8 +34,7 @@ function fixture() {
     readRange: () => Promise.resolve(''),
     cancelExtraction: vi.fn(),
   }
-  const pane: NativeTerminalPanePort = {
-    engine: 'native',
+  const pane: TerminalPane = {
     setAppearance: vi.fn(),
     retained: capability,
     selection: {
@@ -63,7 +62,7 @@ function fixture() {
     vi.fn(),
   )
   interactions.updateAvailability(true)
-  interactions.bindSelection(pane, 'pty')
+  interactions.bind(pane, 'pty')
   return {
     pane,
     capability,

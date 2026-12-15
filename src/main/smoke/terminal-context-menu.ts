@@ -96,14 +96,14 @@ export async function verifyTerminalContextMenu(
             ) {
               return fail('pointer terminal menu escaped viewport bounds');
             }
-            engine.focus();
+            textarea.focus({ preventScroll: true });
             const pointerEscape = new KeyboardEvent('keydown', {
               key: 'Escape',
               code: 'Escape',
               bubbles: true,
               cancelable: true
             });
-            engine.dispatchEvent(pointerEscape);
+            textarea.dispatchEvent(pointerEscape);
             if (!pointerEscape.defaultPrevented) {
               return fail('pointer-menu Escape was not captured before terminal input');
             }
@@ -115,7 +115,7 @@ export async function verifyTerminalContextMenu(
                 }
                 selectAll.click();
                 waitForDismissal(() => {
-                  engine.focus();
+                  textarea.focus({ preventScroll: true });
                   const shiftF10 = new KeyboardEvent('keydown', {
                     key: 'F10',
                     code: 'F10',
@@ -123,12 +123,17 @@ export async function verifyTerminalContextMenu(
                     bubbles: true,
                     cancelable: true
                   });
-                  engine.dispatchEvent(shiftF10);
+                  textarea.dispatchEvent(shiftF10);
                   if (!shiftF10.defaultPrevented) {
                     return fail('Shift+F10 was not captured before terminal input');
                   }
-                  waitForMenu(() => {
+                  waitForMenu(function checkCopy() {
                     const copy = findAction('Copy Selection');
+                    // Keyboard menus focus their container until the native
+                    // selection request resolves and focuses an action.
+                    if (document.activeElement === copy?.closest('.terminal-context-menu')) {
+                      return setTimeout(checkCopy, 20);
+                    }
                     if (
                       !(copy instanceof HTMLButtonElement) ||
                       copy.disabled ||
@@ -143,14 +148,14 @@ export async function verifyTerminalContextMenu(
                     }
                     copy.click();
                     waitForDismissal(() => {
-                      engine.focus();
+                      textarea.focus({ preventScroll: true });
                       const contextKey = new KeyboardEvent('keydown', {
                         key: 'ContextMenu',
                         code: 'ContextMenu',
                         bubbles: true,
                         cancelable: true
                       });
-                      engine.dispatchEvent(contextKey);
+                      textarea.dispatchEvent(contextKey);
                       if (!contextKey.defaultPrevented) {
                         return fail('Context Menu key was not captured before terminal input');
                       }

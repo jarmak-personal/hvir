@@ -1,22 +1,30 @@
 import type { CapacityTerminalTag } from './capacity-terminal-tags'
-import type { CapacityTerminalComparisonMeasurement } from './capacity-terminal-comparison'
+export interface CapacityTerminalMeasurement {
+  readonly sequence: number
+  readonly durationMs: number
+  readonly expectedTag: string
+  readonly observedTag: string
+  readonly expectedGeometry: string
+  readonly observedGeometry: string
+  readonly expectedInputSequence: number
+  readonly observedInputSequence: number
+  readonly terminalObservation?: CapacityTerminalObservation
+}
 
-export type CapacityTerminalScrollProof =
-  | { engine: 'web'; viewportY: number; expectedViewportY: number }
-  | {
-      engine: 'native'
-      sequence: number
-      requestedMutation: number
-      ioAppliedMutation: number
-      frameSnapshotMutation: number
-      viewId: string
-      nativeEpoch: string
-      attachment: number
-      geometrySerial: number
-      frameGeometrySerial: number
-    }
+export interface CapacityTerminalScrollProof {
+  engine: 'native'
+  sequence: number
+  requestedMutation: number
+  ioAppliedMutation: number
+  frameSnapshotMutation: number
+  viewId: string
+  nativeEpoch: string
+  attachment: number
+  geometrySerial: number
+  frameGeometrySerial: number
+}
 interface AppliedGrid {
-  engine: 'web' | 'native'
+  engine: 'native'
   columns: number
   rows: number
   viewId?: string
@@ -53,7 +61,7 @@ interface ObservedSample {
 export function capacityTerminalMeasurement(
   value: ObservedSample,
   sequence: number,
-): CapacityTerminalComparisonMeasurement {
+): CapacityTerminalMeasurement {
   const tag = (value: CapacityTerminalTag) =>
     [value.row, value.sequence, value.columns, value.rows].join(':')
   const grid = (value: { columns: number; rows: number }) =>
@@ -106,7 +114,7 @@ export function validCapacityTerminalObservation(
   engine: unknown,
   scroll: boolean,
 ): boolean {
-  if (engine !== 'web' && engine !== 'native') return false
+  if (engine !== 'native') return false
   const value = measurement.terminalObservation
   if (!record(value) || !record(value.layout)) return false
   const layout = value.layout
@@ -140,22 +148,15 @@ export function validCapacityTerminalObservation(
   )
     return false
   if (
-    engine === 'native' &&
-    (!opaque(layout.viewId) ||
-      !opaque(layout.nativeEpoch) ||
-      !serial(layout.attachment) ||
-      !serial(layout.geometrySerial))
+    !opaque(layout.viewId) ||
+    !opaque(layout.nativeEpoch) ||
+    !serial(layout.attachment) ||
+    !serial(layout.geometrySerial)
   )
     return false
   if (!scroll) return value.stateProof === undefined
   const proof = value.stateProof
   if (!record(proof) || proof.engine !== engine) return false
-  if (engine === 'web')
-    return (
-      time(proof.viewportY) &&
-      Number.isSafeInteger(proof.viewportY) &&
-      proof.viewportY === proof.expectedViewportY
-    )
   return (
     proof.sequence === measurement.observedInputSequence &&
     serial(proof.sequence) &&

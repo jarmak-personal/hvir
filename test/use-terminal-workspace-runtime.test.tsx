@@ -12,13 +12,13 @@ import {
   localPath,
   type ProjectState,
 } from '../src/shared'
-import { ghosttyLifecycleRuntimeOptions } from './fixtures/ghostty-lifecycle-runtime-options'
-import { ghosttyState } from './fixtures/ghostty-terminal-pane-mock'
+import { terminalLifecycleRuntimeOptions } from './fixtures/terminal-lifecycle-runtime-options'
+import { paneState } from './fixtures/terminal-pane'
 
-vi.mock('ghostty-web', async () => {
-  const { ghosttyWebMock } = await import('./fixtures/ghostty-terminal-pane-mock')
-  return ghosttyWebMock
-})
+vi.mock(
+  '../src/renderer/src/terminal/terminal-pane-factory',
+  () => import('./fixtures/terminal-pane'),
+)
 
 const workspaceRoot = localPath('/repo')
 const projectState: ProjectState = {
@@ -94,7 +94,7 @@ describe('useTerminalWorkspaceRuntime', () => {
         on: vi.fn(() => () => undefined),
       },
     })
-    ghosttyState.instances.splice(0)
+    paneState.instances.splice(0)
     host = document.createElement('div')
     document.body.append(host)
     reactRoot = createRoot(host)
@@ -141,7 +141,7 @@ describe('useTerminalWorkspaceRuntime', () => {
     const workspace = project.workspaces[0]!
     const terminal = current
       .moveProps(project, workspace)
-      .runtimes.acquire(ghosttyLifecycleRuntimeOptions())
+      .runtimes.acquire(terminalLifecycleRuntimeOptions())
     const workspaceSurface = document.createElement('div')
     document.body.append(workspaceSurface)
     terminal.attach(workspaceSurface)
@@ -170,7 +170,7 @@ describe('useTerminalWorkspaceRuntime', () => {
 
     window.dispatchEvent(new Event('pagehide'))
     expect(send.mock.calls.some(([channel]) => channel === 'pty:kill')).toBe(false)
-    expect(ghosttyState.instances[0]?.disposed).toBe(true)
+    expect(paneState.instances[0]?.disposed).toBe(true)
     expect(current.sessionsSurface.acquire(request)).toEqual({
       outcome: 'unavailable',
       reason: 'runtime-not-ready',

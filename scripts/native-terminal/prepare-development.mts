@@ -29,9 +29,7 @@ async function prepare(): Promise<void> {
     target = developmentTarget()
   } catch (error) {
     if (args[0] !== '--install') throw error
-    console.log(
-      'Native development setup: unsupported host; web development remains available through npm run dev:legacy.',
-    )
+    console.log('Native development setup: unsupported host.')
     return
   }
   const base = join(repository, developmentRoot)

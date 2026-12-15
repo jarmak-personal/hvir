@@ -12,8 +12,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  /* ghostty-web focuses this adapter-owned host for keyboard input. Hide the
-     browser caret; the terminal cursor is painted independently on the canvas. */
+  /* The terminal paints its own cursor. */
   caret-color: transparent;
 }
 

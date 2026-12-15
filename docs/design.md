@@ -872,6 +872,7 @@ with operation-scoped authority and no additional confirmation.
 ### [ADR-086 — Native terminal state and independent presentation](adr/ADR-086-native-terminal-state-and-presentation.md)
 
 > Lifecycle: Partially superseded
+> Superseded by: [ADR-096](adr/ADR-096-native-terminal-cutover.md) | partial | Retention of the web engine as a compatibility route.
 > Superseded by: [ADR-087](adr/ADR-087-indeterminate-native-presentation-quarantine.md) | partial | Native presentation failure recovery and resource lifetime after indeterminate texture import or delivery.
 > Supersedes: [ADR-003](adr/ADR-003-swappable-terminal-pane.md) | partial | ghostty-web and xterm.js engine selection, stable Linux embedding prerequisite, and the single TerminalPane interface as the required native boundary.
 > Supersedes: [ADR-014](adr/ADR-014-modular-monolith-ownership.md) | partial | TerminalPane facade stability and process placement for native terminal state and presentation.
@@ -965,10 +966,19 @@ highlights across screen transitions; the existing controller restarts current s
 
 ### [ADR-095 — Native terminal development setup](adr/ADR-095-native-terminal-development-setup.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-096](adr/ADR-096-native-terminal-cutover.md) | partial | Legacy development command and packaged engine selection.
 
 Contributor installation prepares pinned native dependencies; the development launcher validates
 and selects them without changing packaged cutover or runtime ownership.
+
+### [ADR-096 — Native terminal as the sole engine](adr/ADR-096-native-terminal-cutover.md)
+
+> Lifecycle: Active
+> Supersedes: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Retention of the web engine as a compatibility route.
+> Supersedes: [ADR-095](adr/ADR-095-native-terminal-development-setup.md) | partial | Legacy development command and packaged engine selection.
+
+Use one native terminal engine with verified package assets and package-level rollback.
 
 ## 5. Architecture
 
@@ -1010,7 +1020,7 @@ through typed IPC and never access the filesystem directly.
 | HTML render | webview / iframe (sandboxed) | **security req:** no node integration, strict CSP, block navigation |
 | File tree | custom tree + chokidar watcher | watcher off-thread; open tabs live-reload on external change |
 | Git engine | system `git` binary (simple-git / thin wrapper) | ADR-005; off-thread |
-| Terminals | ghostty-web → libghostty | ADR-003, swappable |
+| Terminals | libghostty | ADR-086, ADR-096 |
 | PTY | node-pty behind the **PTY supervisor** | spawned off-renderer; ADR-006 |
 | Harness integration | main-owned **harness provider registry** + launch profiles | ADR-006/012 |
 | Session recovery | exact harness resume via the active provider | ADR-006/012 |
@@ -1034,31 +1044,13 @@ through typed IPC and never access the filesystem directly.
 
 ---
 
-## 6. Native terminal migration
+## 6. Native terminal
 
-The shipped terminal currently uses the maintained `ghostty-web` fork. Its native GPU
-replacement is selected by [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md),
-with separate state and presentation ports, one shared utility host, external PTY transport,
-and platform resource adapters. The existing synchronous `TerminalPane` interface and every
-other terminal-related ADR mechanism may change where the native design benefits.
-
-Stable libghostty-vt 1.x covers the C terminal API. The full native renderer and private
-embedding facade remain pinned patch-maintenance responsibilities. Use one authoritative
-terminal state, not a second public-VT parser beside the renderer. Metal/IOSurface and
-EGL/DMA-BUF need actual cross-process lifetime and platform proof. Linux GPU readiness is
-unresolved; a build or a CPU fallback is not that proof.
-
-The [native contract](native-terminal.md) assigns ownership, disposal, handle-transfer and
-lost-state behavior. The [compatibility inventory](native-terminal-compatibility.md) reviews
-terminal-applicable ADRs and fixes behavior and measurement requirements. Preserve familiar
-workflows, exact host/session authority, responsiveness and resource safety because they
-serve users. Historical interfaces do not make an implementation mandatory.
-
-Native work remains development opt-in until full-workbench and installed-package acceptance.
-Keep necessary web compatibility until the native paths cover supported configurations or
-an explicit support decision resolves retirement. No live engine switch or bounded-replay
-reconstruction is selected. Implementation and acceptance remain in the epic, child issues
-and PRs; these documents state decisions, not delivery status.
+The [native contract](native-terminal.md) assigns state and presentation to the shared
+utility host and platform adapters. The PTY supervisor owns transport. The terminal
+uses Metal/IOSurface or EGL/DMA-BUF, with bounded pixel presentation for compatibility.
+The [build guide](native-terminal-build.md) covers the pinned embedding facade and patches.
+See [package verification and rollback](native-terminal-packaging.md) for installation.
 
 ---
 

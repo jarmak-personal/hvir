@@ -80,7 +80,6 @@ import { verifyWorkspaceRemoteWorkflow } from './workspace-remote'
 import { workspaceCloseSmokeCommands } from './workspace-close'
 import {
   joinHostPath,
-  localPath,
   type Disposer,
   type EchoWorkerProtocol,
   type GitWorkerProtocol,
@@ -468,6 +467,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     }
     if (mode === 'sessions-projection') {
       const result = await verifySessionsProjectionScenario({
+        native: native.ipc.nativeTerminals,
         win,
         initialOwner: rendererResources.currentOwner(win.webContents.id),
         resources: rendererResources,
@@ -487,9 +487,6 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         supervisor,
         host,
         provider: sessionsPresentationSmokeProvider,
-        captureDirectory: process.env.HVIR_SESSIONS_CAPTURE_DIR
-          ? localPath(process.env.HVIR_SESSIONS_CAPTURE_DIR)
-          : undefined,
       })
       console.log(`[smoke] Sessions projection OK (${result})`)
       console.log('HVIR_SMOKE_OK')
@@ -651,6 +648,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         supervisor,
         recordSmokeCheckpoint,
         smokeRoot,
+        native.ipc.nativeTerminals,
       )
       console.log(`[smoke] terminal presentation lifecycle OK (${presentation})`)
       console.log('HVIR_SMOKE_OK')

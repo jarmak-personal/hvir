@@ -2,12 +2,15 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type {
   TerminalPane,
-  TerminalRuntimePane,
   TerminalRetainedQuery,
-  TerminalRetainedBufferRange,
-  TerminalRetainedBufferSearch,
 } from '../src/renderer/src/terminal/terminal-pane'
-import { legacyTerminalRetainedQuery } from '../src/renderer/src/terminal/terminal-retained-query'
+import { terminalPane } from './fixtures/terminal-pane'
+import {
+  retainedFixture,
+  type SearchBuffer,
+  type TerminalRetainedBufferRange,
+  type TerminalRetainedBufferSearch,
+} from './fixtures/terminal-retained-query'
 import { TerminalSearchController } from '../src/renderer/src/terminal/terminal-search-controller'
 
 describe('terminal search controller', () => {
@@ -15,7 +18,7 @@ describe('terminal search controller', () => {
     const first = range(4, 2, 4, 6)
     const wrappedUnicode = range(8, 79, 9, 3)
     const search = vi
-      .fn<TerminalPane['searchRetainedBuffer']>()
+      .fn<SearchBuffer>()
       .mockResolvedValueOnce(
         result(
           'build',
@@ -106,7 +109,7 @@ describe('terminal search controller', () => {
     controller.bind({
       ...pane,
       retained: {
-        ...legacyTerminalRetainedQuery(pane),
+        ...pane.retained!,
         search: () => Promise.resolve(indexed),
       },
     })
@@ -138,13 +141,13 @@ describe('terminal search controller', () => {
       resolve: (value: TerminalRetainedBufferSearch) => void
       signal?: AbortSignal
     }> = []
-    const search = vi.fn<TerminalPane['searchRetainedBuffer']>(
+    const search = vi.fn<SearchBuffer>(
       (_query, options) =>
         new Promise((resolve) => pending.push({ resolve, signal: options.signal })),
     )
     const pane = paneFixture(search)
-    const cancelSearch = vi.spyOn(pane, 'cancelRetainedBufferSearch')
-    const cancelExtraction = vi.spyOn(pane, 'cancelRetainedBufferExtraction')
+    const cancelSearch = vi.spyOn(pane.retained!, 'cancelSearch')
+    const cancelExtraction = vi.spyOn(pane.retained!, 'cancelExtraction')
     const controller = new TerminalSearchController(vi.fn(), vi.fn())
     controller.bind(pane)
     controller.open()
@@ -187,7 +190,7 @@ describe('terminal search controller', () => {
         [second, 'second'],
       ]),
     )
-    const search = vi.fn<TerminalPane['searchRetainedBuffer']>().mockResolvedValue(live)
+    const search = vi.fn<SearchBuffer>().mockResolvedValue(live)
     const controller = new TerminalSearchController(vi.fn(), vi.fn())
     controller.bind(paneFixture(search))
     controller.open()
@@ -196,8 +199,7 @@ describe('terminal search controller', () => {
     await controller.navigate('next')
     expect(await controller.currentMatchText()).toBe('second')
     const revealed = live.reveal.mock.calls.length
-    live.update([first, second, third], true)
-    for (let index = 0; index < 200; index++) controller.retainedBufferChanged()
+    for (let index = 0; index < 200; index++) live.update([first, second, third], true)
     expect(controller.snapshot()).toMatchObject({
       pending: true,
       matchCount: 3,
@@ -219,9 +221,9 @@ describe('terminal search controller', () => {
     expect(live.listenerCount()).toBe(0)
   })
 
-  it('keeps pending scans alive through continuous writes', async () => {
+  it('keeps a pending scan alive when the same query is requested repeatedly', async () => {
     let complete: ((value: TerminalRetainedBufferSearch) => void) | undefined
-    const search = vi.fn<TerminalPane['searchRetainedBuffer']>(
+    const search = vi.fn<SearchBuffer>(
       () =>
         new Promise((resolve) => {
           complete = resolve
@@ -231,7 +233,7 @@ describe('terminal search controller', () => {
     controller.bind(paneFixture(search))
     controller.open()
     controller.setQuery('hit')
-    for (let i = 0; i < 200; i++) controller.retainedBufferChanged()
+    for (let i = 0; i < 200; i++) controller.setQuery('hit')
     expect(search).toHaveBeenCalledOnce()
     expect(search.mock.calls[0]?.[1].signal?.aborted).toBe(false)
     complete?.(result('hit', false, [range(2, 0, 2, 3)]))
@@ -270,7 +272,7 @@ describe('terminal search controller', () => {
     const old = liveResult([range(1, 0, 1, 3)])
     const fresh = liveResult([range(1, 0, 1, 3)])
     const search = vi
-      .fn<TerminalPane['searchRetainedBuffer']>()
+      .fn<SearchBuffer>()
       .mockResolvedValueOnce(old)
       .mockResolvedValueOnce(fresh)
     const controller = new TerminalSearchController(vi.fn(), vi.fn())
@@ -301,7 +303,7 @@ describe('terminal search controller', () => {
     const old = liveResult([])
     const fresh = liveResult([range(1, 0, 1, 3)])
     const search = vi
-      .fn<TerminalPane['searchRetainedBuffer']>()
+      .fn<SearchBuffer>()
       .mockResolvedValueOnce(old)
       .mockResolvedValueOnce(fresh)
     const controller = new TerminalSearchController(vi.fn(), vi.fn())
@@ -323,7 +325,7 @@ describe('terminal search controller', () => {
     async (direction) => {
       const matches = [range(1, 0, 1, 3), range(2, 0, 2, 3), range(3, 0, 3, 3)]
       const live = liveResult(matches, new Map([[matches[1]!, 'second']]))
-      const search = vi.fn<TerminalPane['searchRetainedBuffer']>().mockResolvedValue(live)
+      const search = vi.fn<SearchBuffer>().mockResolvedValue(live)
       const controller = new TerminalSearchController(vi.fn(), vi.fn())
       controller.bind(paneFixture(search))
       controller.open()
@@ -364,7 +366,7 @@ describe('terminal search controller', () => {
     const match = range(3, 0, 3, 4)
     const live = liveResult([match])
     live.reveal.mockReturnValue(false)
-    const search = vi.fn<TerminalPane['searchRetainedBuffer']>().mockResolvedValue(live)
+    const search = vi.fn<SearchBuffer>().mockResolvedValue(live)
     const controller = new TerminalSearchController(vi.fn(), vi.fn())
     controller.bind(paneFixture(search))
     controller.open()
@@ -376,7 +378,7 @@ describe('terminal search controller', () => {
       unavailable: false,
     })
     live.reveal.mockReturnValue(true)
-    controller.retainedBufferChanged()
+    live.update([match], false)
     expect(search).toHaveBeenCalledOnce()
     await controller.navigate('next')
     expect(controller.snapshot().matchIndex).toBe(0)
@@ -410,7 +412,7 @@ describe('terminal search controller', () => {
     controller.bind({
       ...pane,
       retained: {
-        ...legacyTerminalRetainedQuery(pane),
+        ...pane.retained!,
         search: () => Promise.resolve(result),
       },
     })
@@ -445,7 +447,7 @@ describe('terminal search controller', () => {
 
   it('cancels an exact semantic-region extraction when search closes', () => {
     let extractionSignal: AbortSignal | undefined
-    const extractRegion = vi.fn((_pane: TerminalRuntimePane, signal: AbortSignal) => {
+    const extractRegion = vi.fn((_pane: TerminalPane, signal: AbortSignal) => {
       extractionSignal = signal
       return new Promise<string>(() => undefined)
     })
@@ -500,47 +502,9 @@ function result(
   }
 }
 
-function paneFixture(
-  searchRetainedBuffer: TerminalPane['searchRetainedBuffer'],
-): TerminalPane {
-  const listen = () => () => undefined
-  return {
-    mount: vi.fn(),
-    reparent: vi.fn(),
-    dispose: vi.fn(),
-    write: vi.fn(),
-    resize: vi.fn(),
-    setTheme: vi.fn(),
-    setTypography: vi.fn(),
-    setCursorDefaults: vi.fn(),
-    setLigatures: vi.fn(),
-    setPresentation: vi.fn(),
-    redraw: vi.fn(),
-    resolveEventProvenance: vi.fn(() => undefined),
-    activeEventScreen: vi.fn(() => 'normal' as const),
-    revealEventLocation: vi.fn(() => false),
-    searchRetainedBuffer,
-    cancelRetainedBufferSearch: vi.fn(),
-    captureRetainedBufferBoundary: vi.fn(() => undefined),
-    extractRetainedBufferRange: vi.fn(() => Promise.resolve('')),
-    cancelRetainedBufferExtraction: vi.fn(),
-    hasSelection: vi.fn(() => false),
-    getSelection: vi.fn(() => ''),
-    paste: vi.fn(),
-    selectAll: vi.fn(),
-    clear: vi.fn(),
-    reset: vi.fn(),
-    focus: vi.fn(),
-    events: {
-      onData: listen,
-      onClipboardPaste: listen,
-      onEvent: listen,
-      onResize: listen,
-      onLink: listen,
-    },
-  }
+function paneFixture(search: SearchBuffer): TerminalPane {
+  return terminalPane({ retained: retainedFixture(search) })
 }
-
 function liveResult(
   initial: readonly TerminalRetainedBufferRange[],
   text = new Map<TerminalRetainedBufferRange, string>(),

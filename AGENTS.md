@@ -98,7 +98,7 @@ report an environment blocker instead of spending CI minutes on a known-bad bran
 - **Render layer:** React
 - **Code viewer:** CodeMirror 6 + Shiki (Monaco fallback)
 - **Git engine:** system `git` binary, off-thread (ADR-005)
-- **Terminals:** ghostty-web → libghostty (swappable)
+- **Terminals:** libghostty behind the terminal pane boundary
 - **Harness integration:** main-owned provider registry + launch profiles (ADR-006/012)
 - **Session recovery:** exact provider-owned harness resume, no daemon (ADR-006/012)
 - **Workspaces:** project (registered) → worktrees (discovered) (ADR-008)

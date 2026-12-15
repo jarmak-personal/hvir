@@ -214,11 +214,16 @@ describe('prepared native development runtime', () => {
   it('only supports the pinned build targets', () => {
     expect(developmentTarget('darwin', 'arm64')).toBe('macos-arm64')
     expect(developmentTarget('linux', 'x64')).toBe('linux-x64')
-    expect(() => developmentTarget('win32', 'x64')).toThrow('dev:legacy')
+    expect(() => developmentTarget('win32', 'x64')).toThrow('unsupported target')
   })
 })
 
 describe('native development desktop launch', () => {
+  it('uses the prepared runtime launcher for preview', () => {
+    expect(
+      developmentLaunchArguments([], { npm_lifecycle_event: 'preview' }, 'darwin'),
+    ).toEqual(['preview'])
+  })
   it('preserves Electron argument forwarding', () => {
     const env = { XDG_SESSION_TYPE: 'wayland' }
     const args = developmentLaunchArguments(

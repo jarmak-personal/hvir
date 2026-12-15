@@ -73,8 +73,8 @@ The one recoverable import failure is the pinned Electron rejection
 `Failed to import shared texture: GPU is not available`, which occurs before
 `CreateSharedImage`. After releasing that unsent receive reference, the presenter
 can select native pixels on the same parser and PTY. Other thrown imports are not
-assumed safe. No usable native renderer still requires the retained legacy path
-or an explicitly accepted support decision.
+assumed safe. If neither native presentation route works, report the failing stage and
+follow the [package rollback instructions](native-terminal-packaging.md).
 
 ## Production presentation owners
 

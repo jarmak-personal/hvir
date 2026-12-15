@@ -1,21 +1,5 @@
 import type { StartPtyRequest, StartPtyResponse } from '../../../shared'
 import type { TerminalRuntimeOptions } from './terminal-runtime-options'
-import { isNativeTerminalPane, type TerminalRuntimePane } from './terminal-pane'
-import type { TerminalRuntimeInteractions } from './terminal-runtime-interactions'
-
-/** Select the actual started-pane capability; the runtime retains all async
- * generation and live-instance checks around this operation. */
-export async function bindStartedTerminalPane(
-  pane: TerminalRuntimePane,
-  ptyId: string,
-  interactions: Pick<TerminalRuntimeInteractions, 'bind' | 'bindSelection'>,
-): Promise<void> {
-  if (isNativeTerminalPane(pane)) {
-    await pane.bind(ptyId)
-    interactions.bindSelection(pane, ptyId)
-  } else interactions.bind(pane, ptyId)
-}
-
 export function publishTerminalIdentity(
   options: Pick<TerminalRuntimeOptions, 'onIdentity'>,
   harnessSessionId: string | undefined,
@@ -73,16 +57,15 @@ export function terminalStartRequest(
   options: TerminalRuntimeOptions,
   sessionId: string,
   replacement: TerminalReplacement | undefined,
-  size: Readonly<{ cols: number; rows: number }>,
+  nativeViewport: NonNullable<StartPtyRequest['nativeViewport']>,
   title: string,
   resume: boolean,
   firstStart = true,
-  nativeViewport?: StartPtyRequest['nativeViewport'],
 ): StartPtyRequest {
   const fork = !replacement && !resume ? options.forkRequest : undefined
   return {
     sessionId,
-    ...(nativeViewport ? { nativeViewport } : {}),
+    nativeViewport,
     ...(firstStart && !replacement && !resume && !fork
       ? {
           commandTicket: options.commandTicket,
@@ -94,7 +77,8 @@ export function terminalStartRequest(
     launchRevision: options.launchRevision,
     workspaceRoot: options.workspaceRoot,
     cwd: options.cwd,
-    ...size,
+    cols: 80,
+    rows: 24,
     title,
     position: options.position,
     active: options.active,

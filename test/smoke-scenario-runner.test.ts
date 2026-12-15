@@ -795,7 +795,7 @@ describe('Electron smoke command contracts', () => {
     expect(recovery).toBeGreaterThan(resetLoadFixtures)
     expect(capacityScenario).toContain('const CPU_SAMPLE_COUNT = 3')
     expect(capacityScenario).toContain('const TERMINAL_READINESS_SAMPLE_COUNT = 10')
-    expect(capacityScenario).toContain('[smoke:capacity:contracts]')
+    expect(capacityScenario).toContain('[smoke:capacity:native-contracts]')
     expect(capacityScenario).toContain('[smoke:performance:evidence]')
     expect(capacityScenario).toContain(
       'controlled capacity performance gate requires a clean checkout',
@@ -827,7 +827,9 @@ describe('Electron smoke command contracts', () => {
     expect(layoutFocusScenario).toContain(
       "input.__hvirTerminalDelivery?.presentation === 'visible'",
     )
-    expect(layoutFocusScenario).toContain('!engine.__hvirTerminalPerformance?.paused')
+    expect(layoutFocusScenario).toContain(
+      'engine.__hvirNativeTerminalAppearance?.applied',
+    )
     expect(layoutFocusScenario).toContain('!document.hasFocus()')
     expect(layoutFocusScenario).toContain('input.focus()')
     expect(layoutFocusScenario).not.toContain('app.focus(')
@@ -857,10 +859,7 @@ describe('Electron smoke command contracts', () => {
       'synchronized-output',
       'hidden-reveal',
       'focus',
-      'cursor-cadence',
       'input',
-      'cursor-style',
-      'ligatures',
       'context-menu',
       'typography',
       'theme-gallery',

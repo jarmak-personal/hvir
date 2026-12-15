@@ -182,9 +182,17 @@ jobs:
     with:
       source_sha: ${{ needs.prepare.outputs.sha }}
 
+  native-terminal:
+    name: Build exact-source terminal SDK and bindings
+    needs: prepare
+    if: needs.prepare.outputs.ready == 'true'
+    uses: ./.github/workflows/native-terminal.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.sha }}
+
   build-linux:
     name: Build and accept Linux package (${{ matrix.name }})
-    needs: [prepare, agent-clients]
+    needs: [prepare, agent-clients, native-terminal]
     if: needs.prepare.outputs.ready == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -204,6 +212,7 @@ jobs:
             release_arch: arm64
     env:
       HVIR_LINUX_PACKAGE_ACCEPTANCE: '1'
+      HVIR_NATIVE_PACKAGE_ACCEPTANCE: '1'
 
     steps:
       - name: Check out exact release source
@@ -228,6 +237,21 @@ jobs:
       - name: Validate and assemble bundled client set
         run: node scripts/assemble-agent-clients.mts
 
+      - name: Download exact terminal SDK and bindings
+        uses: actions/download-artifact@v8
+        with:
+          pattern: native-terminal-*linux-${{ matrix.release_arch }}
+          path: out/native-download
+          merge-multiple: true
+      - name: Assemble native terminal payload
+        env:
+          TARGET: linux-${{ matrix.release_arch }}
+        run: |
+          mkdir out/native-sdk
+          tar -xf "out/native-download/native-terminal-$TARGET.tar.gz" -C out/native-sdk
+          mkdir -p packages/native-terminal/build
+          tar -xf "out/native-download/native-terminal-bindings-$TARGET.tar.gz" -C packages/native-terminal/build Release
+          node scripts/native-terminal/package.mts "$TARGET" out/native-sdk/artifact out/native-terminal
       - name: Build native package
         run: ${{ matrix.build }}
 
@@ -290,6 +314,7 @@ jobs:
             release_arch: arm64
     env:
       HVIR_LINUX_PACKAGE_ACCEPTANCE: '1'
+      HVIR_NATIVE_PACKAGE_ACCEPTANCE: '1'
 
     steps:
       - name: Check out exact release source
@@ -393,12 +418,12 @@ jobs:
           sudo -u hvir-acceptance env \
             HOME=/home/hvir-acceptance \
             HVIR_LINUX_PACKAGE_ACCEPTANCE=1 \
-            PATH=/usr/local/bin:/usr/bin:/bin \
+            HVIR_NATIVE_PACKAGE_ACCEPTANCE=1 PATH=/usr/local/bin:/usr/bin:/bin \
             xvfb-run -a npm run smoke:linux:installed -- --software-rendering
 
   build-macos:
     name: Build and accept macOS arm64
-    needs: [prepare, agent-clients]
+    needs: [prepare, agent-clients, native-terminal]
     if: needs.prepare.outputs.ready == 'true'
     uses: ./.github/workflows/macos-package-release.yml
     with:

@@ -5,7 +5,7 @@ import { focusSmokeWindow } from './window-focus'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
 
 interface ObservationGeometry {
-  engine: 'web' | 'native'
+  engine: 'native'
   x: number
   y: number
   width: number
@@ -17,31 +17,27 @@ interface ObservationGeometry {
   scale: number
 }
 
-/** Diagnostic only: real VT colors reach the same BrowserWindow compositor in
- * either engine. No ACK/rAF qualifies a color; no bitmap/transcript is retained. */
+/** Diagnostic only: real VT colors reach the BrowserWindow compositor. No ACK/rAF qualifies a color; no bitmap/transcript is retained. */
 export async function diagnoseCapacityFrameObservation(
   win: BrowserWindow,
   supervisor: PtySupervisor,
-  native?: NativeTerminalApplication,
+  native: NativeTerminalApplication,
 ): Promise<void> {
   await addCapacityTerminals(win, 1)
   await focusSmokeWindow(win)
   const terminal = supervisor.list()[0]
   if (!terminal || supervisor.list().length !== 1)
     throw new Error('capacity-observation-terminal-count')
-  const nativeSession = native?.sessions.get(terminal.id)
-  const requestedEngine = process.env['HVIR_NATIVE_TERMINAL_LIBRARY'] ? 'native' : 'web'
+  const nativeSession = native.sessions.get(terminal.id)
+  const requestedEngine = 'native'
   if (
-    requestedEngine === 'native' &&
-    (!nativeSession ||
-      nativeSession.unavailable ||
-      nativeSession.session.instanceId !== terminal.instanceId)
+    !nativeSession ||
+    nativeSession.unavailable ||
+    nativeSession.session.instanceId !== terminal.instanceId
   )
     throw new Error('capacity-observation-native-instance-mismatch')
   const baseline = await measureFrameGaps(win)
   const geometry = await readGeometry(win)
-  if (geometry.engine !== requestedEngine)
-    throw new Error('capacity-observation-engine-mismatch')
   const captureDurationsMs: number[] = []
   const observationDurationsMs: number[] = []
   const captureRequests: number[] = []
@@ -162,7 +158,8 @@ async function readGeometry(win: BrowserWindow): Promise<ObservationGeometry> {
     const canvas=surface?.querySelector('.terminal-engine-host canvas');
     if (!(canvas instanceof HTMLCanvasElement)) throw new Error('capacity-observation-canvas');
     const b=canvas.getBoundingClientRect();
-    return {engine:surface.querySelector('.native-terminal-pane')?'native':'web',
+    if(!surface.querySelector('.native-terminal-pane'))throw new Error('capacity-observation-surface');
+    return {engine:'native',
       x:Math.ceil(b.x)+4,y:Math.ceil(b.y)+4,width:32,height:4,
       canvasWidth:canvas.width,canvasHeight:canvas.height,
       cssWidth:b.width,cssHeight:b.height,scale:devicePixelRatio};

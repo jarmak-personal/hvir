@@ -1,4 +1,4 @@
-import { isNativeTerminalPane, type TerminalRuntimePane } from './terminal-pane'
+import type { TerminalPane } from './terminal-pane'
 import { terminalColorThemeEquals, TERMINAL_COLOR_KEYS } from './terminal-palette'
 import type { NativeTerminalAppearance } from '../../../shared/native-terminal-appearance'
 import type { TerminalRuntimeOptions } from './terminal-runtime-options'
@@ -11,29 +11,22 @@ export function runtimeCanInteract(
 
 /** Synchronize the latest presentation options after asynchronous pane construction. */
 export function synchronizePanePresentationOptions(
-  pane: TerminalRuntimePane,
+  pane: TerminalPane,
   options: TerminalRuntimeOptions,
 ): void {
-  if (isNativeTerminalPane(pane)) {
-    pane.setAppearance(nativePaneAppearance(options))
-    return
-  }
-  pane.setTheme(options.theme)
-  pane.setTypography(options.typography)
-  pane.setCursorDefaults(options.cursorDefaults)
-  pane.setLigatures(options.ligatures)
+  pane.setAppearance(nativePaneAppearance(options))
 }
 
 /** Apply mutable presentation settings without replacing the pane or its native state. */
 export function applyLivePaneOptions(
-  pane: TerminalRuntimePane | undefined,
+  pane: TerminalPane | undefined,
   previous: TerminalRuntimeOptions,
   next: TerminalRuntimeOptions,
-): boolean {
+): void {
   const typographyChanged =
     next.typography.fontFamily !== previous.typography.fontFamily ||
     next.typography.fontSize !== previous.typography.fontSize
-  if (pane && isNativeTerminalPane(pane)) {
+  if (pane) {
     if (
       typographyChanged ||
       !terminalColorThemeEquals(next.theme, previous.theme) ||
@@ -42,18 +35,7 @@ export function applyLivePaneOptions(
       next.ligatures !== previous.ligatures
     )
       pane.setAppearance(nativePaneAppearance(next))
-    return false // Native completion owns its refit and query invalidation.
   }
-  if (typographyChanged) pane?.setTypography(next.typography)
-  if (!terminalColorThemeEquals(next.theme, previous.theme)) pane?.setTheme(next.theme)
-  if (
-    next.cursorDefaults.shape !== previous.cursorDefaults.shape ||
-    next.cursorDefaults.blink !== previous.cursorDefaults.blink
-  ) {
-    pane?.setCursorDefaults(next.cursorDefaults)
-  }
-  if (next.ligatures !== previous.ligatures) pane?.setLigatures(next.ligatures)
-  return typographyChanged
 }
 
 /** Map the existing palette/settings once; native receives no free-form config. */

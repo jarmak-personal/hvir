@@ -91,7 +91,7 @@ extracted manually into the checkout or `node_modules`.
 
 The preflight checks native input bytes, the installed Electron version, SDK integrity,
 binding provenance and binary hashes before launch. Missing, stale, or incompatible
-assets stop launch with a repair instruction; they do not silently select ghostty-web.
+assets stop launch with a repair instruction.
 To repair setup without reinstalling all npm dependencies:
 
 ```bash
@@ -102,9 +102,6 @@ An interrupted setup may leave `packages/native-terminal/build/development/prepa
 It contains an owner PID for inspection. Only remove that directory after confirming no earlier setup/compiler is still running,
 then rerun preparation. Concurrent installs in the same checkout are not supported.
 
-`npm run dev:legacy` explicitly launches the web engine for diagnosis. Existing smoke,
-paired-comparison and packaged/release selection remain separately owned. Automatic
-native selection here changes the development launcher only, not release cutover.
 CI dependency installs (`CI=true`) skip automatic native compilation and print that
 choice; dedicated native jobs still build and qualify their own artifacts. An explicit
 `npm run native:prepare` builds even in CI. No runtime/acceptance gate is disabled.
@@ -125,23 +122,14 @@ done
 ```
 
 For automation, quit the dev app first: the checks rebuild its output directory.
-Look up the actual monitor refresh rate in Ubuntu **Settings → Displays**, then run
-(with your rate in place of `144`):
+Run the workbench smoke tests and controlled capacity checks with the prepared library.
 
 ```bash
 set -o pipefail
-npm run native:qualify -- --refresh-hz 144 2>&1 | tee "$HOME/hvir-native-qualification.log"
+npm run native:qualify 2>&1 | tee "$HOME/hvir-native-qualification.log"
 ```
 
-If Electron reports a zero refresh rate on native Wayland, install `wayland-utils`.
-The paired benchmark uses `wayland-info` to record the current mode of a single
-output. It checks the output dimensions against the Electron display and verifies
-its refresh rate against `--refresh-hz`.
-
-This reuses the prepared native library and runs the existing baseline smoke, native
-workbench smoke, separately labeled baseline/native controlled capacity, and eight-process
-paired comparison owners. Static source verification remains on the contributor machine/CI. It needs no account credentials. The runner prints a unique results
-directory outside the checkout; preserve it and the log, including failed results.
+The runner prints a results directory outside the checkout. Preserve it and the log.
 Keep the desktop otherwise idle and use a consistent monitor configuration for timings.
 
 Authenticated repository-governance checks remain separately required on the contributor

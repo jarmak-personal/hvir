@@ -29,11 +29,12 @@ export async function installTerminalApplication(
   const native = await createNativeTerminalApplication(ptySupervisor, (owner) =>
     scopes.isCurrent(owner),
   )
-  const nativeTerminals =
-    native && runtime.own('Native terminals', native, (owner) => owner.dispose())
+  const nativeTerminals = runtime.own('Native terminals', native, (owner) =>
+    owner.dispose(),
+  )
   return {
     ptySupervisor,
     nativeTerminals,
-    nativeTerminalPresentation: nativeTerminals?.targets,
+    nativeTerminalPresentation: nativeTerminals.targets,
   }
 }

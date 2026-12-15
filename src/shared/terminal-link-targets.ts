@@ -101,8 +101,7 @@ export function isFileUri(target: string): boolean {
   return target.startsWith('file://')
 }
 
-// Match both forms so this provider overrides ghostty-web's global window.open
-// handler for schemed loopback URLs as well as detecting scheme-less output.
+// Recognize loopback targets with or without a URL scheme.
 const WEB_HOST_TOKEN =
   /(?:^|[\s<>"'`|([{])((?:http:\/\/(?:[^\s<>"'`|/@]+(?::[^\s<>"'`|/@]*)?@)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\[::\])(?::\d{1,6})?|(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\[::\]):\d{1,6})(?:[/?#][^\s<>"'`|]*)?)/gi
 const WEB_TRAILING_PUNCTUATION = /[.,;!?)\]}]+$/
@@ -171,10 +170,7 @@ function isPlainPathCandidate(path: string): boolean {
 }
 
 /**
- * Plain URL provider and default target policy adapted from ghostty-web
- * hvir-v0.4.0-20 (g18fc0d2bddb0), dist/ghostty-web.js:2199-2210,2342-2401.
- * https://github.com/jarmak-personal/ghostty-web/releases/download/hvir-v0.4.0-20/ghostty-web-0.4.0-hvir-g18fc0d2bddb0.tgz
- * Source SHA256: d22e9af08b6c40600ddb8903aebbcba5101476e1c820123572e84bf2e1792d8b
+ * URL detection adapted from Coder. See THIRD_PARTY_NOTICES.md for provenance.
  *
  * MIT License
  *

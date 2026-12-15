@@ -20,13 +20,13 @@ export interface CapacityReflowReport {
  */
 export async function measureCapacityReflow(
   win: BrowserWindow,
-  readAppliedColumns?: () => Promise<number>,
+  readAppliedColumns: () => Promise<number>,
 ): Promise<CapacityReflowReport> {
   const samplesMs: number[] = []
   const columns: number[] = []
   const original = win.getContentSize()
   try {
-    const columnsNow = () => readColumns(win, readAppliedColumns)
+    const columnsNow = () => readColumns(readAppliedColumns)
     let previous = await columnsNow()
     for (let index = 0; index < 12; index++) {
       // Start with the wide geometry: preparation starts at the narrow geometry.
@@ -61,19 +61,11 @@ export async function measureCapacityReflow(
   }
 }
 
-async function readColumns(
-  win: BrowserWindow,
-  readAppliedColumns?: () => Promise<number>,
-): Promise<number> {
+async function readColumns(readAppliedColumns: () => Promise<number>): Promise<number> {
   let timeout: ReturnType<typeof setTimeout> | undefined
   try {
     const columns: unknown = await Promise.race([
-      readAppliedColumns
-        ? readAppliedColumns()
-        : win.webContents.executeJavaScript(`
-        document.querySelector('.terminal-surface.active .terminal-engine-host')
-          ?.__hvirTerminalPerformance?.cols
-      `),
+      readAppliedColumns(),
       new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(
           () => reject(new Error('capacity reflow renderer did not respond')),

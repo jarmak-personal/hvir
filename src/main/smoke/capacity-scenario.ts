@@ -15,10 +15,7 @@ import {
   capacityLargeViewportSelected,
   qualifyCapacityNativeLargeViewport,
 } from './capacity-native-large-viewport'
-import {
-  diagnoseCapacityNativePairedProcess,
-  runCapacityTerminalComparisonScenario,
-} from './capacity-terminal-scenario'
+import { diagnoseCapacityNativePairedProcess } from './capacity-terminal-scenario'
 
 /** Select the existing canonical workload with an explicitly software Electron compositor. */
 export function capacityCompatibilityCanonicalSelected(
@@ -53,7 +50,7 @@ export async function verifyCapacityScenario(
   liveReloadPath: HostPath,
   providerId: HarnessProviderId,
   sessions: Awaited<ReturnType<typeof createSmokeTerminalSessionStore>>,
-  native?: NativeTerminalApplication,
+  native: NativeTerminalApplication,
 ): Promise<void> {
   if (capacityLargeViewportSelected(process.env, process.platform)) {
     await qualifyCapacityNativeLargeViewport(
@@ -71,65 +68,53 @@ export async function verifyCapacityScenario(
     process.platform,
     process.argv,
   )
-  if (compatibility && !native)
-    throw new Error('capacity-compatibility-canonical-native-required')
-  const comparison = await runCapacityTerminalComparisonScenario(
-    win,
-    supervisor,
-    host,
-    liveReloadPath,
-    native,
-  )
-  if (!comparison) {
-    const observation = process.env['HVIR_CAPACITY_OBSERVATION']
-    if (observation !== undefined && !compatibility) {
-      if (
-        ![
-          'diagnostic',
-          'tagged-diagnostic',
-          'sequence-diagnostic',
-          'native-paired-diagnostic',
-          'native-effects-diagnostic',
-        ].includes(observation) ||
-        process.env['HVIR_CAPACITY_PERFORMANCE_GATE'] !== undefined
-      )
-        throw new Error('capacity-observation-requires-separate-diagnostic-run')
-    }
-    if (observation === 'native-effects-diagnostic' && !native?.effects)
-      throw new Error('capacity-native-effects-diagnostic-requires-native')
+  if (Object.keys(process.env).some((key) => key.startsWith('HVIR_CAPACITY_COMPARISON_')))
+    throw new Error('capacity-comparison-retired')
+  const observation = process.env['HVIR_CAPACITY_OBSERVATION']
+  if (observation !== undefined && !compatibility) {
     if (
-      observation !== undefined &&
-      observation !== 'native-effects-diagnostic' &&
-      !compatibility
-    ) {
-      if (observation === 'native-paired-diagnostic')
-        await diagnoseCapacityNativePairedProcess(
-          win,
-          supervisor,
-          host,
-          liveReloadPath,
-          native,
-        )
-      else if (
-        observation === 'tagged-diagnostic' ||
-        observation === 'sequence-diagnostic'
+      ![
+        'diagnostic',
+        'tagged-diagnostic',
+        'sequence-diagnostic',
+        'native-paired-diagnostic',
+        'native-effects-diagnostic',
+      ].includes(observation) ||
+      process.env['HVIR_CAPACITY_PERFORMANCE_GATE'] !== undefined
+    )
+      throw new Error('capacity-observation-requires-separate-diagnostic-run')
+  }
+  if (observation === 'native-effects-diagnostic' && !native.effects)
+    throw new Error('capacity-native-effects-diagnostic-requires-native')
+  if (
+    observation !== undefined &&
+    observation !== 'native-effects-diagnostic' &&
+    !compatibility
+  ) {
+    if (observation === 'native-paired-diagnostic')
+      await diagnoseCapacityNativePairedProcess(
+        win,
+        supervisor,
+        host,
+        liveReloadPath,
+        native,
       )
-        await diagnoseCapacityTerminalTags(
-          win,
-          supervisor,
-          host,
-          liveReloadPath,
-          native,
-          observation === 'sequence-diagnostic',
-        )
-      else await diagnoseCapacityFrameObservation(win, supervisor, native)
-    } else {
-      await runCapacityLoadSmoke(win, supervisor, host, liveReloadPath, native)
-      sessions.set(capacityRecoverySessions(supervisor, providerId))
-      // End load fixtures before the separately owned synthetic recovery contract.
-      supervisor.disposeSessions()
-      await runCapacityRecoverySmoke(win, supervisor)
-    }
+    else if (observation === 'tagged-diagnostic' || observation === 'sequence-diagnostic')
+      await diagnoseCapacityTerminalTags(
+        win,
+        supervisor,
+        host,
+        liveReloadPath,
+        native,
+        observation === 'sequence-diagnostic',
+      )
+    else await diagnoseCapacityFrameObservation(win, supervisor, native)
+  } else {
+    await runCapacityLoadSmoke(win, supervisor, host, liveReloadPath, native)
+    sessions.set(capacityRecoverySessions(supervisor, providerId))
+    // End load fixtures before the separately owned synthetic recovery contract.
+    supervisor.disposeSessions()
+    await runCapacityRecoverySmoke(win, supervisor)
   }
   console.log('HVIR_SMOKE_OK')
 }

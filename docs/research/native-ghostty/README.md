@@ -19,17 +19,15 @@ From this worktree, with locked dependencies installed:
 # Persistent native demo, using a bridge already compiled by build.sh:
 node scripts/native-ghostty-qualification/run.mjs demo native /absolute/path/to/bridge.node
 
-# The same replay-only demo with the exact installed ghostty-web:
-node scripts/native-ghostty-qualification/run.mjs demo web
 ```
 
-Both seed 3,000 synthetic agent/git/build/test lines and start with output paused. Wheel or
+The demo seeds 3,000 synthetic agent/git/build/test lines and starts with output paused. Wheel or
 trackpad-scroll over the terminal; use Top/Bottom, PageUp/PageDown, Home/End, width toggle, or
 start/pause output. There is no interactive shell or hvir session attached. The window stays
 open until closed; it no longer quits after 13 seconds. The shared desktop smoke lock remains
 held until close, so close the demo before running desktop acceptance checks.
 
-Both use Menlo 14, 100×30 cells and a fixed 2× native scale. To match the browser canvas on the
+The demo uses Menlo 14, 100×30 cells and a fixed 2× native scale. To match the browser canvas on the
 recorded host, native Ghostty uses explicit `adjust-cell-width = 1` and
 `adjust-cell-height = -3` physical-pixel overrides; web uses `smoothScrollDuration: 0`.
 These are experiment settings, not unmodified Ghostty or hvir defaults. The recorded canvases

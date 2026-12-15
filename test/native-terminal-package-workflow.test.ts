@@ -74,10 +74,9 @@ describe('exact native candidate package workflow', () => {
     expect(steps.findIndex((step) => step.name?.startsWith('Move every'))).toBeLessThan(
       steps.findIndex((step) => step.name?.startsWith('Accept installed Linux')),
     )
-    expect(
-      steps.find((step) => step.name?.startsWith('Build candidate'))?.env
-        ?.HVIR_PACKAGE_NATIVE_TERMINAL,
-    ).toBe('1')
+    expect(commands.indexOf('package.mts')).toBeLessThan(
+      commands.indexOf('npm run pack:mac:arm64'),
+    )
     expect(
       steps.find((step) => step.name?.startsWith('Accept installed Linux'))?.env
         ?.HVIR_NATIVE_PACKAGE_ACCEPTANCE,
@@ -111,13 +110,16 @@ describe('exact native candidate package workflow', () => {
   })
   it('keeps candidate qualification unsigned and reserves the protected signing owner for releases', () => {
     expect(nativeSource).not.toContain('sign_candidate')
-    expect(packagesSource).not.toMatch(/sign_candidate|signed-macos|macos-package-release/)
+    expect(packagesSource).not.toMatch(
+      /sign_candidate|signed-macos|macos-package-release/,
+    )
     for (const job of [...Object.values(native.jobs), ...Object.values(packages.jobs)])
       expect(job.uses).not.toBe('./.github/workflows/macos-package-release.yml')
     expect(native.jobs.packages).not.toHaveProperty('secrets')
     expect(parse(nativeSource)).toMatchObject({
       concurrency: {
-        group: 'native-terminal-${{ github.event.pull_request.number || github.ref }}',
+        group:
+          'native-terminal-${{ inputs.source_sha || github.event.pull_request.number || github.ref }}',
         'cancel-in-progress': true,
       },
     })
@@ -149,20 +151,17 @@ describe('formal release signed-source intent', () => {
     ['true', 'tag', 'a'.repeat(40), 1],
     ['true', 'branch', 'short', 1],
     ['true', 'branch', 'g'.repeat(40), 1],
-  ])(
-    'merged=%s ref=%s source=%s yields %i',
-    (merged, ref, source, expected) => {
-      const result = spawnSync('bash', ['-se'], {
-        input: sourceGuard,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          ALLOW_MERGED_SOURCE: String(merged),
-          REF_TYPE: String(ref),
-          SOURCE_SHA: String(source),
-        },
-      })
-      expect(result.status, result.stderr || result.stdout).toBe(expected)
-    },
-  )
+  ])('merged=%s ref=%s source=%s yields %i', (merged, ref, source, expected) => {
+    const result = spawnSync('bash', ['-se'], {
+      input: sourceGuard,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ALLOW_MERGED_SOURCE: String(merged),
+        REF_TYPE: String(ref),
+        SOURCE_SHA: String(source),
+      },
+    })
+    expect(result.status, result.stderr || result.stdout).toBe(expected)
+  })
 })

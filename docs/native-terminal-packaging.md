@@ -1,8 +1,6 @@
-# Native terminal candidate packages
+# Native terminal packages
 
-Native terminal candidates use the existing `.deb` and Apple-silicon `.pkg` package
-owners. They do not publish a release or change the default terminal. The normal web
-terminal remains the rollback choice until the separately accepted cutover.
+Linux and Apple silicon packages require the libghostty runtime and matching bindings.
 
 The native dependency workflow builds the exact candidate's SDK and Node-API bindings
 on matching native hosts. Candidate packaging validates both receipts against the
@@ -10,8 +8,12 @@ clean checked-out source before staging a payload:
 
 ```sh
 node scripts/native-terminal/package.mts linux-x64 /trusted/exact-sdk/artifact out/native-terminal
-HVIR_PACKAGE_NATIVE_TERMINAL=1 npm run pack:linux:x64
+npm run pack:linux:x64
 ```
+
+Stage the same payload before running `npm run build:dir` or the signed macOS SSH
+acceptance command. For an unpackaged preview, run `npm run build` then
+`npm run preview` with the development runtime prepared by `npm ci`.
 
 The equivalent targets are `linux-arm64` and `macos-arm64`. The SDK must be a trusted
 exact-source workflow artifact; a self-reported manifest does not establish authorship.
@@ -35,13 +37,8 @@ EGL dispatch and a functioning graphics driver remain system
 requirements. Package acceptance preserves the glibc 2.35 and GCC-12-era libstdc++ floors,
 native package-manager ownership, and production Chromium sandbox rules.
 
-An ordinary package without the native candidate opt-in refuses built native addons
-as well as a staged native payload. Contributor bindings cannot silently enter a
-package without its corresponding verified native manifest.
-
 ## Loading and formal-release signing
 
-An installed candidate opts into native terminals with `HVIR_NATIVE_TERMINAL=1`.
 Main resolves only its own `Resources/native-terminal` library and the two fixed
 ASAR-unpacked addon paths. It checks manifest target, native versions, embedding ABI,
 bounded regular files and final SHA-256 hashes before importing the native process
@@ -51,8 +48,7 @@ select installed code.
 
 Missing, corrupt, unsupported or mismatched components fail startup with a bounded
 `native-package-*` stage before native process construction or terminal preparation.
-That failure does not switch engines within a live session. Remove the candidate
-opt-in and relaunch to select the existing web terminal, or reinstall the previous
+To roll back, quit hvir and reinstall the previous
 verified package through the ordinary package manager. Settings, project registration
 and provider-owned session recovery keep their existing formats and ownership.
 

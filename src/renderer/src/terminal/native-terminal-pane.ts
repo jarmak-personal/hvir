@@ -35,7 +35,7 @@ import {
   NativeTerminalSurface,
   type NativeTerminalSurfacePort,
 } from './native-terminal-surface'
-import type { NativeTerminalPanePort, TerminalPresentation } from './terminal-pane'
+import type { TerminalPane, TerminalPresentation } from './terminal-pane'
 
 interface NativePanePort extends NativeTerminalSurfacePort {
   appearance(viewId: string, appearance: NativeTerminalAppearance): Promise<boolean>
@@ -75,8 +75,7 @@ interface NativePanePort extends NativeTerminalSurfacePort {
 }
 
 /** Retains one DOM/presentation surface without a renderer parser or output mirror. */
-export class NativeTerminalPane implements NativeTerminalPanePort {
-  readonly engine = 'native' as const
+export class NativeTerminalPane implements TerminalPane {
   private readonly element = document.createElement('div')
   private readonly notice = document.createElement('div')
   private readonly inputListeners = new Set<(text: string) => void>()
@@ -134,22 +133,20 @@ export class NativeTerminalPane implements NativeTerminalPanePort {
       Object.defineProperty(this.element, '__hvirNativeTerminalAppearance', {
         get: () =>
           this.appearance && {
-            fontSize: this.appearance.fontSize,
-            fontFamily: this.appearance.fontFamily,
-            ligatures: this.appearance.ligatures,
+            ...this.appearance,
+            visible: this.presentation === 'visible',
+            inputReady: this.inputReady,
+            viewId: this.viewId,
             applied:
               !this.appearanceBlocksInput && !this.appearanceWork && this.inputReady,
           },
       })
     this.element.setAttribute('role', 'textbox')
-    this.element.setAttribute('aria-label', 'Native terminal development preview')
+    this.element.setAttribute('aria-label', 'Terminal')
     this.element.setAttribute('aria-multiline', 'true')
     this.notice.style.cssText =
       'position:absolute;top:2px;left:4px;right:4px;z-index:2;font-size:10px;pointer-events:none'
     this.notice.setAttribute('role', 'status')
-    this.notice.textContent = this.retained
-      ? ''
-      : 'Native preview: search and semantic navigation are unfinished.'
     this.element.appendChild(this.notice)
     this.selectionOwner = new NativeTerminalSelection({
       view: () =>

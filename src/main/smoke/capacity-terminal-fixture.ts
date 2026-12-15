@@ -38,14 +38,12 @@ export async function createCapacityTerminalFixture(
   supervisor: PtySupervisor,
   host: ProjectHost,
   existingFixture: HostPath,
-  native?: NativeTerminalApplication,
+  native: NativeTerminalApplication,
   options?: { readonly profile?: 'large-viewport'; readonly pairedRows?: number },
 ) {
-  if (options?.profile && !native)
-    throw new Error('capacity-content-wheel-requires-native')
   const profile = options?.profile
   const source = observeCapacityTerminalSource()
-  const wheel = native && observeCapacityNativeWheel(native)
+  const wheel = observeCapacityNativeWheel(native)
   const producer = joinHostPath(
     dirnameHostPath(existingFixture),
     '.hvir-capacity-terminal-producer.cjs',
@@ -268,8 +266,7 @@ export async function createCapacityTerminalFixture(
             const p=${JSON.stringify(points)};
             const nav=document.querySelector('.terminal-surface.active .terminal-semantic-navigation');
             const b=nav?.getBoundingClientRect();
-            return {webViewport:document.querySelector('.terminal-surface.active .terminal-engine-host')?.__hvirTerminalViewport??null,
-              wheelTrace:window.__hvirCapacityWheelObservation?.trace?window.__hvirCapacityWheelObservation.events:undefined,
+            return {wheelTrace:window.__hvirCapacityWheelObservation?.trace?window.__hvirCapacityWheelObservation.events:undefined,
               semanticNavigation: b?{x:b.x,y:b.y,width:b.width,height:b.height,
               visibility:getComputedStyle(nav).visibility,display:getComputedStyle(nav).display}:null,
               cells:Array.from({length:p.count},(_,index)=>{const x=p.x+(index+0.5)*p.cellWidth;
@@ -364,13 +361,10 @@ export async function createCapacityTerminalFixture(
       if (previous === scrollOffset) throw new Error('capacity-tagged-scroll-no-change')
       const expected = tagForRow(current.row - layout.rows + 1 - scrollOffset)
       const expectedInputSequence = ++scrollInputSequence
-      if (
-        native &&
-        (!layout.viewId || !layout.nativeEpoch || layout.attachment === undefined)
-      )
+      if (!layout.viewId || !layout.nativeEpoch || layout.attachment === undefined)
         throw new Error('capacity-tagged-wheel-grant-missing')
       const arm = wheel?.arm({
-        viewId: layout.viewId!,
+        viewId: layout.viewId,
         owner: { id: terminal.ownerId, generation: terminal.ownerGeneration },
       })
       const startedAtMs = performance.now()
@@ -385,25 +379,15 @@ export async function createCapacityTerminalFixture(
         if(!(engine instanceof HTMLElement))throw new Error('capacity-tagged-scroll-control');
         const b=engine.getBoundingClientRect();
         const state=window.__hvirCapacityWheelObservation;
-        const before=state.trace?engine.__hvirTerminalViewport?.viewportY:undefined;
         engine.dispatchEvent(new WheelEvent('wheel',{deltaMode:${options ? 0 : 2},deltaY:${deltaY},
           clientX:b.x+b.width/2,clientY:b.y+b.height/2,bubbles:true,cancelable:true}));
         if(state.trace){if(state.events.length>=32)throw new Error('capacity-scroll-trace-bound');
-          state.events.push({sequence:state.sequence,before,afterDispatch:engine.__hvirTerminalViewport?.viewportY,atEpochMs:performance.timeOrigin+performance.now()});}
+          state.events.push({sequence:state.sequence,atEpochMs:performance.timeOrigin+performance.now()});}
         return true;
       })()`)
         // Historical content keeps its original emission geometry. The current
         // viewport is independently pinned to the latest actual PTY observation.
         const observed = await observe(expected, 'top', current, async (applied) => {
-          if (!native) {
-            return applied.webViewportY === scrollOffset
-              ? {
-                  engine: 'web',
-                  viewportY: applied.webViewportY,
-                  expectedViewportY: scrollOffset,
-                }
-              : undefined
-          }
           if (
             applied.viewId !== layout.viewId ||
             applied.nativeEpoch !== layout.nativeEpoch ||
@@ -445,7 +429,7 @@ export async function createCapacityTerminalFixture(
         const state=window.__hvirCapacityWheelObservation;
         const engine=document.querySelector('.terminal-surface.active .terminal-engine-host');
         return {sequence:state.sequence,...(state.trace?{viewport:{
-          events:state.events,atMatchingCapture:engine?.__hvirTerminalViewport?.viewportY,
+          events:state.events,
           atEpochMs:performance.timeOrigin+performance.now()}}:{})};
       })()`)) as { sequence: number; viewport?: unknown }
         const observedInputSequence = inputState.sequence
@@ -458,7 +442,7 @@ export async function createCapacityTerminalFixture(
           observedInputSequence,
           ...(inputState.viewport === undefined
             ? {}
-            : { webViewportState: inputState.viewport }),
+            : { wheelTrace: inputState.viewport }),
         }
       } finally {
         arm?.close()
@@ -504,7 +488,7 @@ export async function diagnoseCapacityTerminalTags(
   supervisor: PtySupervisor,
   host: ProjectHost,
   fixture: HostPath,
-  native?: NativeTerminalApplication,
+  native: NativeTerminalApplication,
   sequenceDiagnostic = false,
 ): Promise<void> {
   const active = await createCapacityTerminalFixture(
@@ -543,11 +527,9 @@ export async function diagnoseCapacityTerminalTags(
   try {
     await placement('initial', active.initialFrame)
     if (sequenceDiagnostic) {
-      if (native) {
-        await measureAdditionalTerminalReadiness(win, supervisor, 'baseline', 1)
-        await activateCapacityTerminal(win, 0)
-        await active.appliedLayout()
-      }
+      await measureAdditionalTerminalReadiness(win, supervisor, 'baseline', 1)
+      await activateCapacityTerminal(win, 0)
+      await active.appliedLayout()
       {
         await win.webContents.executeJavaScript(
           'window.__hvirCapacityWheelObservation.trace=true;true',

@@ -13,9 +13,7 @@ export function developmentTarget(
 ): string {
   const target = `${platform === 'darwin' ? 'macos' : platform}-${arch}`
   if (!pin.targets[target])
-    throw new Error(
-      `native-development: unsupported target ${target}. Use npm run dev:legacy for the web engine.`,
-    )
+    throw new Error(`native-development: unsupported target ${target}.`)
   return target
 }
 

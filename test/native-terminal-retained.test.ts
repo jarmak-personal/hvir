@@ -1,4 +1,4 @@
-import type { NativeTerminalPanePort } from '../src/renderer/src/terminal/terminal-pane'
+import type { TerminalPane } from '../src/renderer/src/terminal/terminal-pane'
 import { TerminalSearchController } from '../src/renderer/src/terminal/terminal-search-controller'
 import { describe, expect, it, vi } from 'vitest'
 import { NativeTerminalRetained } from '../src/renderer/src/terminal/native-terminal-retained'
@@ -62,8 +62,7 @@ function fixture() {
       return stop
     },
   })
-  const pane: NativeTerminalPanePort = {
-    engine: 'native',
+  const pane: TerminalPane = {
     setAppearance: vi.fn(),
     retained: owner,
     selection: {

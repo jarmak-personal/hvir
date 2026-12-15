@@ -9,25 +9,18 @@ import {
 import { TerminalRuntime } from '../src/renderer/src/terminal/terminal-runtime'
 import { TerminalEventRouter } from '../src/renderer/src/terminal/terminal-event-router'
 import { createTerminalRuntimePane } from '../src/renderer/src/terminal/terminal-pane-factory'
-import { ghosttyLifecycleRuntimeOptions } from './fixtures/ghostty-lifecycle-runtime-options'
+import { terminalLifecycleRuntimeOptions } from './fixtures/terminal-lifecycle-runtime-options'
 
-const legacy = vi.hoisted(() => ({
-  create: vi.fn(() => Promise.resolve({ legacy: true })),
-}))
-vi.mock('../src/renderer/src/terminal/ghostty-terminal-pane', () => ({
-  createGhosttyTerminalPane: legacy.create,
-}))
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const dispose of cleanup.splice(0)) await dispose()
   document.body.replaceChildren()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
-  legacy.create.mockClear()
 })
 function fixture() {
   const listeners = new Map<string, (payload: unknown) => void>()
-  const options = ghosttyLifecycleRuntimeOptions()
+  const options = terminalLifecycleRuntimeOptions()
   const frames = new Map<number, FrameRequestCallback>()
   let nextFrame = 0
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
@@ -40,7 +33,6 @@ function fixture() {
   )
   vi.spyOn(window, 'devicePixelRatio', 'get').mockReturnValue(2)
   const invoke = vi.fn((channel: string, _payload: unknown): Promise<unknown> => {
-    if (channel === 'native-terminal:enabled') return Promise.resolve(true)
     if (channel === 'pty:start')
       return Promise.resolve({
         outcome: 'started',
@@ -106,16 +98,11 @@ function fixture() {
 }
 
 describe('native workbench runtime selection', () => {
-  it('keeps legacy selection the default and propagates selection failures', async () => {
+  it('creates the pane without querying a renderer preference', async () => {
     const f = fixture()
-    f.invoke.mockResolvedValueOnce(false)
-    expect(await createTerminalRuntimePane(f.options)).toEqual({ legacy: true })
-    expect(legacy.create).toHaveBeenCalledTimes(1)
-    f.invoke.mockRejectedValueOnce(new Error('selection unavailable'))
-    await expect(createTerminalRuntimePane(f.options)).rejects.toThrow(
-      'selection unavailable',
-    )
-    expect(legacy.create).toHaveBeenCalledTimes(1)
+    const pane = await createTerminalRuntimePane()
+    expect(f.invoke).not.toHaveBeenCalled()
+    pane.dispose()
   })
 
   it('starts once with physical geometry, binds after launch and never mirrors native output into a web parser', async () => {
@@ -131,7 +118,6 @@ describe('native workbench runtime selection', () => {
     expect(channels.indexOf('native-terminal:attach')).toBeGreaterThan(
       channels.indexOf('pty:start'),
     )
-    expect(legacy.create).not.toHaveBeenCalled()
     f.listeners.get('pty:data')?.({
       id: 'terminal-1',
       data: 'native output remains main-owned',
@@ -258,7 +244,6 @@ describe('native workbench runtime selection', () => {
       expect(f.runtime.snapshot().status).toContain('native presentation unavailable'),
     )
     expect(f.runtime.snapshot().exited).toBe(false)
-    expect(legacy.create).not.toHaveBeenCalled()
     expect(f.send).not.toHaveBeenCalledWith('pty:kill', expect.anything())
     f.runtime.dispose()
     expect(f.send).toHaveBeenCalledWith('pty:kill', { id: 'terminal-1' })

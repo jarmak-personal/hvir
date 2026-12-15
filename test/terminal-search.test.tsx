@@ -5,12 +5,14 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TerminalSearch } from '../src/renderer/src/terminal/TerminalSearch'
-import type {
-  TerminalPane,
-  TerminalRetainedBufferRange,
-  TerminalRetainedBufferSearch,
-} from '../src/renderer/src/terminal/terminal-pane'
-import { legacyTerminalRetainedQuery } from '../src/renderer/src/terminal/terminal-retained-query'
+import type { TerminalPane } from '../src/renderer/src/terminal/terminal-pane'
+import { terminalPane } from './fixtures/terminal-pane'
+import {
+  retainedFixture,
+  type SearchBuffer,
+  type TerminalRetainedBufferRange,
+  type TerminalRetainedBufferSearch,
+} from './fixtures/terminal-retained-query'
 import { TerminalSearchController } from '../src/renderer/src/terminal/terminal-search-controller'
 
 let host: HTMLDivElement
@@ -114,7 +116,7 @@ describe('terminal search surface', () => {
     'never commits delayed match text after %s revokes the copy intent',
     async (change) => {
       const pane = paneFixture(range(1, 0, 1, 3), 'hit')
-      const capability = legacyTerminalRetainedQuery(pane)
+      const capability = pane.retained!
       const result = await capability.search('hit', { caseSensitive: false })
       let finish!: (text: string | undefined) => void
       const read = vi.spyOn(result, 'read').mockImplementation(
@@ -361,59 +363,25 @@ function paneFixture(
   onUpdate: TerminalRetainedBufferSearch['onUpdate'] = () => () => undefined,
   matches: () => readonly TerminalRetainedBufferRange[] = () => [match],
 ): TerminalPane {
-  const listen = () => () => undefined
-  return {
-    mount: vi.fn(),
-    reparent: vi.fn(),
-    dispose: vi.fn(),
-    write: vi.fn(),
-    resize: vi.fn(),
-    setTheme: vi.fn(),
-    setTypography: vi.fn(),
-    setCursorDefaults: vi.fn(),
-    setLigatures: vi.fn(),
-    setPresentation: vi.fn(),
-    redraw: vi.fn(),
-    resolveEventProvenance: vi.fn(() => undefined),
-    activeEventScreen: vi.fn(() => 'normal' as const),
-    revealEventLocation: vi.fn(() => true),
-    searchRetainedBuffer: vi.fn<TerminalPane['searchRetainedBuffer']>((query, options) =>
-      Promise.resolve({
-        query,
-        caseSensitive: options.caseSensitive,
-        get matches() {
-          return matches()
-        },
-        get pending() {
-          return pending()
-        },
-        invalidated: false,
-        onUpdate,
-        resolve: (range) => (retained() && range === match ? match : undefined),
-        clearReveal: vi.fn(),
-        reveal: (candidate: TerminalRetainedBufferRange) => candidate === match,
-        extract: (candidate: TerminalRetainedBufferRange) =>
-          candidate === match ? text : undefined,
-        dispose: vi.fn(),
-      }),
-    ),
-    cancelRetainedBufferSearch: vi.fn(),
-    captureRetainedBufferBoundary: vi.fn(() => undefined),
-    extractRetainedBufferRange: vi.fn(() => Promise.resolve('')),
-    cancelRetainedBufferExtraction: vi.fn(),
-    hasSelection: vi.fn(() => false),
-    getSelection: vi.fn(() => ''),
-    paste: vi.fn(),
-    selectAll: vi.fn(),
-    clear: vi.fn(),
-    reset: vi.fn(),
-    focus: vi.fn(),
-    events: {
-      onData: listen,
-      onClipboardPaste: listen,
-      onEvent: listen,
-      onResize: listen,
-      onLink: listen,
-    },
-  }
+  const search = vi.fn<SearchBuffer>((query, options) =>
+    Promise.resolve({
+      query,
+      caseSensitive: options.caseSensitive,
+      get matches() {
+        return matches()
+      },
+      get pending() {
+        return pending()
+      },
+      invalidated: false,
+      onUpdate,
+      resolve: (range) => (retained() && range === match ? match : undefined),
+      clearReveal: vi.fn(),
+      reveal: (candidate: TerminalRetainedBufferRange) => candidate === match,
+      extract: (candidate: TerminalRetainedBufferRange) =>
+        candidate === match ? text : undefined,
+      dispose: vi.fn(),
+    }),
+  )
+  return terminalPane({ retained: retainedFixture(search) })
 }

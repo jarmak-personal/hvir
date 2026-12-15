@@ -147,6 +147,7 @@ export default tseslint.config(
       'dist/**',
       'node_modules/**',
       'coverage/**',
+      'packages/native-terminal/build/development/attempt-*/native/**',
       'packages/skillager-extension/skillager.js',
       'packages/skillager-extension/updater.js',
       'packages/skillager-extension/operations.js',
@@ -700,7 +701,6 @@ export default tseslint.config(
   {
     files: [
       'scripts/run-smoke-scenarios.mts',
-      'scripts/run-capacity-terminal-comparison.mts',
       'scripts/smoke-run-lock.mts',
       'scripts/architecture-hotspots.mts',
       'scripts/architecture-policy.mts',
@@ -745,13 +745,7 @@ export default tseslint.config(
       'scripts/prepare-extension-ui.mts',
       'scripts/prepare-extension-transport.mts',
       'scripts/prepare-skillager-extension.mts',
-      'scripts/check-terminal-runtime.mts',
       'scripts/agent-work-checkpoint-store.mts',
-      'scripts/ghostty-web-update/candidate-bundle.mts',
-      'scripts/ghostty-web-update/cli.mts',
-      'scripts/ghostty-web-update/github-delivery.mts',
-      'scripts/ghostty-web-update/github-release-source.mts',
-      'scripts/ghostty-web-update/repository-candidate.mts',
       'scripts/project-management/native-issue-worktrees.ts',
     ],
     rules: {

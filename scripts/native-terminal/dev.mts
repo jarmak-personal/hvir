@@ -32,23 +32,19 @@ export function developmentLaunchArguments(
     if (index < 0) forwarded.push(`--ozone-platform=${ozone}`)
     environment.HVIR_NATIVE_TERMINAL_OZONE = ozone
   }
-  return ['dev', ...forwarded]
+  const command = environment.npm_lifecycle_event === 'preview' ? 'preview' : 'dev'
+  return [command, ...forwarded]
 }
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2)
-  const legacy = args[0] === '--legacy'
-  if (legacy) args.shift()
   const environment = { ...process.env }
-  if (legacy) delete environment.HVIR_NATIVE_TERMINAL_LIBRARY
-  else if (environment.HVIR_NATIVE_TERMINAL_LIBRARY === undefined)
+  if (environment.HVIR_NATIVE_TERMINAL_LIBRARY === undefined)
     environment.HVIR_NATIVE_TERMINAL_LIBRARY = (
       await readDevelopmentRuntime(repository)
     ).library
-  if (!legacy && !environment.HVIR_NATIVE_TERMINAL_LIBRARY)
-    throw new Error(
-      'Native library selection is empty. Run npm run native:prepare or use npm run dev:legacy.',
-    )
+  if (!environment.HVIR_NATIVE_TERMINAL_LIBRARY)
+    throw new Error('Native library selection is empty. Run npm run native:prepare.')
   const cli = join(
     dirname(fileURLToPath(import.meta.resolve('electron-vite/package.json'))),
     'bin/electron-vite.js',

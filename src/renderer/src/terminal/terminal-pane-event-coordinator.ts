@@ -1,9 +1,4 @@
-import {
-  isNativeTerminalPane,
-  type TerminalEvent,
-  type TerminalRuntimePane,
-} from './terminal-pane'
-import { legacyTerminalRetainedQuery } from './terminal-retained-query'
+import type { TerminalEvent, TerminalPane } from './terminal-pane'
 import {
   MAX_TERMINAL_SEMANTIC_REGIONS,
   TerminalSemanticRegions,
@@ -101,15 +96,13 @@ export class TerminalPaneEventCoordinator {
 
   async navigate(
     direction: TerminalSemanticRegionDirection,
-    pane: TerminalRuntimePane,
+    pane: TerminalPane,
   ): Promise<void> {
     this.navigationAbort?.abort()
     const controller = new AbortController()
     this.navigationAbort = controller
     this.navigationCandidate = undefined
-    const capability =
-      pane.retained ??
-      (!isNativeTerminalPane(pane) ? legacyTerminalRetainedQuery(pane) : undefined)
+    const capability = pane.retained
     if (!capability) return
     try {
       const screen = await capability.activeScreen(controller.signal)
@@ -140,13 +133,8 @@ export class TerminalPaneEventCoordinator {
     }
   }
 
-  async extractCurrentRegion(
-    pane: TerminalRuntimePane,
-    signal: AbortSignal,
-  ): Promise<string> {
-    const capability =
-      pane.retained ??
-      (!isNativeTerminalPane(pane) ? legacyTerminalRetainedQuery(pane) : undefined)
+  async extractCurrentRegion(pane: TerminalPane, signal: AbortSignal): Promise<string> {
+    const capability = pane.retained
     if (!capability) throw new Error('Terminal retained queries are unavailable')
     const screen = await capability.activeScreen(signal)
     const range = this.regions.currentCopyRange(screen)

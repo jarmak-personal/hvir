@@ -1,9 +1,8 @@
 // @vitest-environment happy-dom
 
-import { webInvoke } from './fixtures/ghostty-lifecycle-runtime-options'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { TerminalEvent as GhosttyTerminalEvent } from 'ghostty-web'
+import type { TerminalEvent } from '../src/renderer/src/terminal/terminal-pane'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TerminalRuntimeRegistry } from '../src/renderer/src/terminal/terminal-runtime-registry'
@@ -12,148 +11,59 @@ import { asHarnessProfileId, localPath } from '../src/shared'
 
 const terminalState = vi.hoisted(() => ({
   instances: [] as Array<{
-    emit(event: GhosttyTerminalEvent): void
+    emit(event: TerminalEvent): void
     resolved: Set<number>
     screen: 'normal' | 'alternate'
-    scrollback: number
-    scrolls: number[]
+    revealedRows: number[]
     disposed: boolean
   }>,
 }))
 
-vi.mock('ghostty-web', async () => {
-  class MockTerminal {
-    readonly options: Record<string, unknown>
-    readonly buffer = { active: { getLine: () => undefined } }
-    readonly wasmTerm: { isAlternateScreen: () => boolean }
-    cols = 80
-    rows = 24
-    element?: HTMLElement
-    renderer?: {
-      clear(): void
-      getCanvas(): HTMLCanvasElement
-      getMetrics(): { width: number; height: number }
-      setTheme(): void
-      setCursorDefaults(): void
-    }
-    private listener: (event: GhosttyTerminalEvent) => void = () => undefined
-    private canvas?: HTMLCanvasElement
-    private readonly state: (typeof terminalState.instances)[number]
-
-    constructor(options: Record<string, unknown>) {
-      this.options = options
-      this.state = {
-        emit: (event) => this.listener(event),
+vi.mock('../src/renderer/src/terminal/terminal-pane-factory', async () => {
+  const { terminalPane } = await import('./fixtures/terminal-pane')
+  return {
+    createTerminalRuntimePane() {
+      const state: (typeof terminalState.instances)[number] = {
+        emit: () => {},
         resolved: new Set(),
         screen: 'normal',
-        scrollback: 50,
-        scrolls: [],
+        revealedRows: [],
         disposed: false,
       }
-      this.wasmTerm = {
-        isAlternateScreen: () => this.state.screen === 'alternate',
-      }
-      terminalState.instances.push(this.state)
-    }
-
-    attachCustomKeyEventHandler(): void {}
-    private readonly addons: Array<{ dispose(): void }> = []
-    loadAddon(addon: { activate(terminal: unknown): void; dispose(): void }): void {
-      this.addons.push(addon)
-      addon.activate(this)
-    }
-    attachCustomWheelEventHandler(): void {}
-    registerLinkProvider(): void {}
-    onDataWithSource(): { dispose(): void } {
-      return { dispose: () => undefined }
-    }
-    onResize(): { dispose(): void } {
-      return { dispose: () => undefined }
-    }
-    onScroll(): { dispose(): void } {
-      return { dispose: () => undefined }
-    }
-    onTerminalEvent(listener: (event: GhosttyTerminalEvent) => void): {
-      dispose(): void
-    } {
-      this.listener = listener
-      return { dispose: () => (this.listener = () => undefined) }
-    }
-    open(element: HTMLElement): void {
-      this.element = element
-      element.tabIndex = 0
-      this.canvas = document.createElement('canvas')
-      element.append(this.canvas)
-      this.renderer = {
-        clear: () => undefined,
-        getCanvas: () => this.canvas!,
-        getMetrics: () => ({ width: 8, height: 16 }),
-        setTheme: () => undefined,
-        setCursorDefaults: () => undefined,
-      }
-    }
-    write(): void {}
-    resize(cols: number, rows: number): void {
-      this.cols = cols
-      this.rows = rows
-    }
-    getViewportY(): number {
-      return 0
-    }
-    getScrollbackLength(): number {
-      return this.state.screen === 'alternate' ? 0 : this.state.scrollback
-    }
-    scrollToLine(line: number): void {
-      this.state.scrolls.push(line)
-    }
-    requestRender(): void {}
-    setRenderPaused(): void {}
-    resetCursorBlink(): void {}
-    cancelRetainedBufferSearch(): void {}
-    cancelRetainedBufferExtraction(): void {}
-    getRenderStats() {
+      terminalState.instances.push(state)
+      const pane = terminalPane({
+        onEffect(listener) {
+          state.emit = listener
+          return () => {
+            state.emit = () => {}
+          }
+        },
+        retained: {
+          activeScreen: () => Promise.resolve(state.screen),
+          resolveBoundary: (p) =>
+            Promise.resolve(state.resolved.has(p.id) ? p : undefined),
+          revealBoundary: (p) => {
+            if (!state.resolved.has(p.id) || p.screen !== state.screen)
+              return Promise.resolve(false)
+            state.revealedRows.push(p.row)
+            return Promise.resolve(true)
+          },
+          cancelSearch: vi.fn(),
+          search: vi.fn(),
+          readRange: vi.fn(),
+          cancelExtraction: vi.fn(),
+        },
+      })
       return {
-        parsedWrites: 0,
-        renderRequests: 0,
-        renderFrames: 0,
-        fullRenderFrames: 0,
-        paused: false,
-        pendingFrame: false,
-        cursorVisible: true,
+        ...pane,
+        dispose() {
+          pane.dispose()
+          state.disposed = true
+        },
       }
-    }
-    resolveEventProvenance(provenance: {
-      id: number
-      screen: 'normal' | 'alternate'
-      row: number
-    }) {
-      return this.state.resolved.has(provenance.id)
-        ? { screen: provenance.screen, row: provenance.row }
-        : null
-    }
-    activeEventScreen(): 'normal' | 'alternate' {
-      return this.state.screen
-    }
-    focus(): void {
-      this.element?.focus()
-    }
-    dispose(): void {
-      for (const addon of this.addons) addon.dispose()
-      this.state.disposed = true
-      this.canvas?.remove()
-      this.element = undefined
-      this.renderer = undefined
-    }
-  }
-
-  return {
-    init: vi.fn(() => Promise.resolve()),
-    Terminal: MockTerminal,
-    FitAddon: (await vi.importActual<typeof import('ghostty-web')>('ghostty-web'))
-      .FitAddon,
+    },
   }
 })
-
 describe('semantic transcript navigation', () => {
   beforeEach(() => {
     terminalState.instances.splice(0)
@@ -178,7 +88,7 @@ describe('semantic transcript navigation', () => {
     const invoke = vi.fn(() => Promise.resolve(started()))
     Object.defineProperty(window, 'hvir', {
       configurable: true,
-      value: { invoke: webInvoke(invoke), send, on: vi.fn(() => () => undefined) },
+      value: { invoke, send, on: vi.fn(() => () => undefined) },
     })
     const registry = new TerminalRuntimeRegistry()
     const host = document.createElement('div')
@@ -219,7 +129,7 @@ describe('semantic transcript navigation', () => {
         ),
       )
     })
-    expect(state.scrolls).toEqual([36])
+    expect(state.revealedRows).toEqual([14])
     expect(document.activeElement).toBe(focused)
     expect(host.querySelector('.terminal-engine-host')).toBe(surface)
     expect(surface?.querySelector('canvas')).toBe(canvas)
@@ -235,7 +145,7 @@ describe('semantic transcript navigation', () => {
         ),
       )
     })
-    expect(state.scrolls.at(-1)).toBe(38)
+    expect(state.revealedRows.at(-1)).toBe(12)
 
     act(() => {
       root.unmount()
@@ -247,7 +157,7 @@ describe('semantic transcript navigation', () => {
     Object.defineProperty(window, 'hvir', {
       configurable: true,
       value: {
-        invoke: webInvoke(vi.fn(() => Promise.resolve(started()))),
+        invoke: vi.fn(() => Promise.resolve(started())),
         send: vi.fn(),
         on: vi.fn(() => () => undefined),
       },
@@ -276,7 +186,7 @@ describe('semantic transcript navigation', () => {
         ),
       )
     })
-    expect(state.scrolls).toEqual([36])
+    expect(state.revealedRows).toEqual([14])
 
     state.screen = 'alternate'
     emitTranscript(state, 'alternate', 2, 100)
@@ -296,7 +206,7 @@ describe('semantic transcript navigation', () => {
       )
     })
     await act(async () => {
-      await vi.waitFor(() => expect(state.scrolls).toEqual([36, 0]))
+      await vi.waitFor(() => expect(state.revealedRows).toEqual([14, 6]))
     })
 
     state.resolved.clear()
@@ -314,7 +224,7 @@ describe('semantic transcript navigation', () => {
         ),
       )
     })
-    expect(state.scrolls).toEqual([36, 0])
+    expect(state.revealedRows).toEqual([14, 6])
     // Lazy navigation retains the other screen's unvisited provenance until encountered.
     state.screen = 'normal'
     act(() =>
