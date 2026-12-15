@@ -141,7 +141,35 @@ describe('native terminal main session authority', () => {
       [1, [1, 2, 3, 4, 5]],
       [2, [3, 4, 5]],
     ])
-    expect(afterPrefix.mock.calls).toEqual([[2, 1], [3, 2]])
+    expect(afterPrefix.mock.calls).toEqual([
+      [2, 1],
+      [3, 2],
+    ])
+  })
+
+  it('retries a refused suffix with the same sequence without replaying its prefix', async () => {
+    const f = fixture()
+    const session = f.session()
+    const handle = await f.host.prepare(session, 32, 32)
+    f.request
+      .mockResolvedValueOnce(1)
+      .mockRejectedValueOnce(new NativeTerminalAdmissionError())
+    const afterPrefix = vi.fn(() => Promise.resolve())
+    await f.host.feed(handle, session.instanceId, Uint8Array.of(1, 2, 3), afterPrefix)
+    expect(
+      f.request.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command.kind === 'feed')
+        .map(({ sequence, bytes }) => [sequence, [...bytes]]),
+    ).toEqual([
+      [1, [1, 2, 3]],
+      [2, [2, 3]],
+      [2, [2, 3]],
+    ])
+    expect(afterPrefix.mock.calls).toEqual([
+      [1, 1],
+      [2, 2],
+    ])
   })
 
   it.each([0, -1, 3, 1.5, undefined])(
@@ -348,7 +376,8 @@ it('preserves parser and stream sequence on a proven-unsent first chunk refusal'
   expect(f.process.available).toBe(true)
 })
 
-it('reports a non-retriable stream failure after an accepted partial whole delivery', async () => {
+it('retires only the stalled producer when suffix admission never recovers', async () => {
+  vi.useFakeTimers()
   const f = fixture(),
     session = f.session(),
     sibling = f.session(1)
@@ -366,7 +395,9 @@ it('reports a non-retriable stream failure after an accepted partial whole deliv
     new Uint8Array(16385),
     ignoreFeed,
   )
-  await expect(failed).rejects.toThrow('native-stream-failed')
+  const failure = expect(failed).rejects.toThrow('native-stream-failed')
+  await vi.runAllTimersAsync()
+  await failure
   await expect(failed).rejects.not.toBeInstanceOf(NativeTerminalAdmissionError)
   await expect(
     f.host.feed(handle, session.instanceId, new Uint8Array([1]), ignoreFeed),

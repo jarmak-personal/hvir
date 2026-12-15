@@ -1,3 +1,4 @@
+import { terminalLinkGesture } from './terminal-link-gesture'
 import { createServer } from 'node:http'
 import type { BrowserWindow } from 'electron'
 import type { PtySupervisor } from '../pty/pty-supervisor'
@@ -103,13 +104,7 @@ export async function verifyAgentReportNavigation(
       () =>
         dom(`(() => {
         if (document.querySelector('.viewer-group-primary .web-pane-tab.active')) return true;
-        const canvas = document.querySelector('.terminal-deck:not([hidden]) .terminal-surface.active canvas');
-        if (!canvas) return false;
-        const rect = canvas.getBoundingClientRect(), mac = navigator.platform.includes('Mac');
-        for (const type of ['mousemove', 'mousedown', 'mouseup', 'click'])
-          canvas.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true,
-            clientX: rect.left + 24, clientY: rect.top + 8, button: 0,
-            buttons: type === 'mousedown' ? 1 : 0, ctrlKey: !mac, metaKey: mac}));
+        ${terminalLinkGesture}
         return false;
       })()`),
       'terminal link activates web view',

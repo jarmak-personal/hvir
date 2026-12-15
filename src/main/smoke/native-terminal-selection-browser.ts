@@ -48,7 +48,7 @@ export function paneScript(session: string, readiness = false): string {
   return `const panel=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===${JSON.stringify(session)}),pane=panel?.querySelector('.native-terminal-pane'),surface=pane?.querySelector('[id^="native-terminal-"]'),canvas=surface?.querySelector('canvas'),input=pane?.querySelector('textarea');${readiness ? 'if(!pane?.isConnected||!surface?.isConnected||!canvas?.isConnected||!input?.isConnected)return undefined;' : "if(!pane||!surface||!canvas||!input)throw new Error('native-selection-elements');"}const viewId=surface.id.slice('native-terminal-'.length);`
 }
 export function nativeSelectionReadinessScript(session: string): string {
-  return `(async()=>{${paneScript(session, true)}try{await window.hvir.invoke('native-terminal:selection',{viewId,action:'state'});return true;}catch(error){if(/native-selection-(source-stale|stale|unavailable|not-drawn)/.test(String(error)))return false;throw error;}})()`
+  return `(async()=>{${paneScript(session, true)}try{await window.hvir.invoke('native-terminal:selection',{viewId,action:'state'});return true;}catch(error){if(/native-selection-(source-stale|stale|unavailable|not-drawn)|Error: cancelled$/.test(String(error)))return false;throw error;}})()`
 }
 export const clipboardInstall = (isolated: boolean, queryProgress = false) => `(() => {
  const clipboard=navigator.clipboard;if(!clipboard?.writeText)throw new Error('native-selection-clipboard-unavailable');

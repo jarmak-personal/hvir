@@ -595,6 +595,16 @@ describe('native retained pane adapter', () => {
     expect('searchRetainedBuffer' in f.pane).toBe(false)
   })
 
+  it('starts a hidden Sessions launch before the detail surface can be borrowed', () => {
+    const f = fixture()
+    vi.spyOn(window, 'devicePixelRatio', 'get').mockReturnValue(2)
+    vi.spyOn(f.element, 'getBoundingClientRect').mockReturnValue(new DOMRect())
+    f.pane.setPresentation('hidden')
+    expect(f.pane.viewport()).toEqual({ width: 1280, height: 768, backingScale: 2 })
+    f.pane.setPresentation('visible')
+    expect(() => f.pane.viewport()).toThrow('measurable')
+  })
+
   it('rejects zero geometry and cleans a late attachment after disposal', async () => {
     const f = fixture()
     vi.spyOn(f.element, 'getBoundingClientRect').mockReturnValue(new DOMRect())

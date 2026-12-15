@@ -203,7 +203,14 @@ export async function verifyTerminalPresentationLifecycle(
         let closing = false;
         const poll = () => {
           const rows = [...document.querySelectorAll('.terminal-list-row')];
-          if (closing && rows.length === 1) {
+          const activeEngine = document.querySelector(
+            '.terminal-surface.active .terminal-engine-host'
+          );
+          if (
+            closing && rows.length === 1 &&
+            activeEngine?.querySelector('canvas') &&
+            activeEngine.querySelector('textarea')
+          ) {
             return resolve('revealed input echo + close');
           }
           const button = document.querySelector(
@@ -331,14 +338,28 @@ async function verifyLiveTerminalTypography(
   let failure: Error | undefined
   try {
     const browser = nativeSelectionBrowser(win, native, terminal)
-    await browser.ready()
-    const beforeGrid = (await browser.layout()).geometry
+    // Closing the split and applying typography both refit the native grid.
+    // Require the same geometry on each side of the drawn-frame check.
+    const fittedGrid = async () => {
+      let fitted: Awaited<ReturnType<typeof browser.layoutWhenReady>>
+      await browser.wait(async () => {
+        const first = await browser.layoutWhenReady()
+        if (!first) return false
+        await browser.ready()
+        fitted = await browser.layoutWhenReady()
+        return fitted?.geometry.serial === first.geometry.serial
+      }, 'typography-refit')
+      if (!fitted) throw new Error('typography grid unavailable')
+      return fitted.geometry
+    }
+    const beforeGrid = await fittedGrid()
     const fontSize = (await win.webContents.executeJavaScript(`
       new Promise((resolve, reject) => {
         const fail = (message) => reject(new Error(message));
         const panel = document.querySelector('.terminal-surface.active');
         const engine = panel?.querySelector('.terminal-engine-host');
         const canvas = engine?.querySelector('canvas');
+        const view = canvas?.closest('[id^="native-terminal-"]');
         const before = engine?.__hvirNativeTerminalAppearance;
         const terminalFailure = () => document.querySelector(
           '.terminal-surface.active .terminal-recovery-status'
@@ -410,11 +431,12 @@ async function verifyLiveTerminalTypography(
           ) {
             if (
               !engine.isConnected ||
-              engine.querySelector('canvas') !== canvas ||
+              !view?.isConnected ||
               document.querySelectorAll('.terminal-engine-host').length !== 1
             ) {
               return fail('typography change replaced the retained terminal surface');
             }
+            if (!view.querySelector('canvas')) return setTimeout(() => waitForApplied(nextSize), 25);
             return resolve(current.fontSize);
           }
           setTimeout(() => waitForApplied(nextSize), 25);
@@ -426,8 +448,7 @@ async function verifyLiveTerminalTypography(
       const g = (await browser.layoutWhenReady())?.geometry
       return !!g && (g.columns !== beforeGrid.columns || g.rows !== beforeGrid.rows)
     }, 'typography-grid')
-    await browser.ready()
-    const { geometry } = await browser.layout()
+    const geometry = await fittedGrid()
     presentation = { cols: geometry.columns, rows: geometry.rows, fontSize }
     expectedSize = presentation
     if (
@@ -615,7 +636,9 @@ async function verifyTerminalLayoutFocus(win: BrowserWindow): Promise<string> {
         await expectFocused(minimize, 'restored');
         const deck = document.querySelector('.terminal-deck:not([hidden])');
         const rail = document.querySelector('.terminal-rail:not([hidden])');
-        const canvas = activeInput()?.querySelector('canvas');
+        // Native refits may replace the canvas while retaining the same pane.
+        const currentCanvas = () => activeInput()?.querySelector('canvas');
+        const canvas = await waitFor(currentCanvas);
         const add = document.querySelector('button[aria-label="New terminal"]');
         if (
           !(deck instanceof HTMLElement) ||
@@ -647,7 +670,7 @@ async function verifyTerminalLayoutFocus(win: BrowserWindow): Promise<string> {
             !strip.hidden &&
             !document.querySelector('.terminal-new-menu') &&
             deck.getBoundingClientRect().width > deckWidth + 100 &&
-            canvas.getBoundingClientRect().width > canvasWidth + 100
+            currentCanvas()?.getBoundingClientRect().width > canvasWidth + 100
           );
         });
         const deckBounds = deck.getBoundingClientRect();
@@ -689,7 +712,7 @@ async function verifyTerminalLayoutFocus(win: BrowserWindow): Promise<string> {
           () =>
             !workbench.classList.contains('terminal-rail-compact') &&
             Math.abs(deck.getBoundingClientRect().width - deckWidth) <= 1 &&
-            Math.abs(canvas.getBoundingClientRect().width - canvasWidth) <= 1
+            Math.abs(currentCanvas()?.getBoundingClientRect().width - canvasWidth) <= 1
         );
         if (
           workbench.classList.contains('terminal-focused') ||

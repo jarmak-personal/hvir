@@ -79,13 +79,14 @@ export async function verifyTerminalContextMenu(
             return fail('terminal menu fixtures missing');
           }
           const textareaState = {
-            style: textarea.style.cssText,
+            opacity: textarea.style.opacity,
             value: textarea.value
           };
           window.__hvirSmokeContextMenu = {
             sessionId: surface.dataset.terminalSession,
             engine,
-            canvas
+            canvas,
+            view: canvas.closest('[id^="native-terminal-"]')
           };
           openPointer(canvas, (menu) => {
             const bounds = menu.getBoundingClientRect();
@@ -178,7 +179,9 @@ export async function verifyTerminalContextMenu(
                                 retained.engine !== engine ||
                                 retained.canvas !== canvas ||
                                 engine.querySelector('canvas') !== canvas ||
-                                textarea.style.cssText !== textareaState.style ||
+                                engine.querySelector('textarea') !== textarea ||
+                                textarea.style.opacity !== textareaState.opacity ||
+                                textarea.style.opacity !== '0' ||
                                 textarea.value !== textareaState.value ||
                                 !engine.contains(document.activeElement)
                               ) {
@@ -312,8 +315,8 @@ export async function verifyTerminalContextMenu(
             if (
               surfaces.length === 2 &&
               successor instanceof HTMLElement &&
-              canvas === retained.canvas &&
-              retained.canvas.isConnected
+              canvas?.isConnected &&
+              retained.view?.contains(canvas)
             ) {
               const row = document.querySelector(
                 '.terminal-list-main[data-terminal-session="' +
@@ -346,7 +349,7 @@ export async function verifyTerminalContextMenu(
       throw new Error('terminal menu actions replaced or restarted the owning PTY')
     }
 
-    return `${pointerAndKeyboard} · no PTY menu bytes · ${forkUnavailable} · ${settings} · ${paste} · ${split} · retained Canvas and PTY`
+    return `${pointerAndKeyboard} · no PTY menu bytes · ${forkUnavailable} · ${settings} · ${paste} · ${split} · retained native view and PTY`
   } finally {
     void detach()
   }

@@ -290,10 +290,12 @@ export class NativeTerminalHost {
     binding.feeding = true
     // Admission rejects before accepting an oversized producer delivery; accepted chunks stay ordered.
     try {
+      let retryUntil: number | undefined
       for (let offset = 0; offset < snapshot.byteLength;) {
         this.requireProducer(handle, instanceId)
         const sequence = binding.stream + 1
         if (!Number.isSafeInteger(sequence)) throw new Error('native-stream-bound')
+        const start = offset
         const chunk = snapshot.subarray(offset, offset + limits.feedChunkBytes)
         try {
           const consumed = await this.process.request(
@@ -308,10 +310,20 @@ export class NativeTerminalHost {
           )
             throw new Error('native-feed-progress-invalid')
           binding.stream = sequence
+          retryUntil = undefined
           offset += consumed
           await afterPrefix(consumed, sequence)
         } catch (error) {
-          if (error instanceof NativeTerminalAdmissionError && offset === 0) throw error
+          // Only a refused request is unsent. After prefix progress the caller
+          // cannot retry the whole delivery, and continuation failures are fatal.
+          if (error instanceof NativeTerminalAdmissionError && offset === start) {
+            if (offset === 0) throw error
+            retryUntil ??= performance.now() + limits.requestMs
+            if (performance.now() < retryUntil) {
+              await new Promise<void>((resolve) => setTimeout(resolve, 16))
+              continue
+            }
+          }
           await this.retireBinding(binding)
           throw new Error('native-stream-failed', { cause: error })
         }

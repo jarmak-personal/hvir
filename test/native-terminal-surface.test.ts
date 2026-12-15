@@ -429,6 +429,8 @@ describe('retained native terminal surface adapter', () => {
     await frame()
     f.surface.dispose()
     f.surface.dispose()
+    expect(f.port.update).toHaveBeenCalledTimes(1)
+    expect(f.api.setEligible).toHaveBeenLastCalledWith(viewId, false)
     expect(f.unsubscribe).toHaveBeenCalledOnce()
     expect(f.api.unmount).toHaveBeenCalledExactlyOnceWith(viewId)
     expect(f.port.detach).toHaveBeenCalledExactlyOnceWith(viewId)

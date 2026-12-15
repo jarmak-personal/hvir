@@ -239,8 +239,13 @@ export class NativeTerminalPane implements TerminalPane {
   } {
     const bounds = this.element.getBoundingClientRect()
     const backingScale = window.devicePixelRatio
-    const width = Math.round(bounds.width * backingScale)
-    const height = Math.round(bounds.height * backingScale)
+    // Sessions borrows the surface only after the PTY starts. A hidden workspace
+    // has no layout yet. Seed the usual 80×24 at nominal 8×16 CSS cells until
+    // the first visible layout supplies measured dimensions to the same view.
+    const hidden =
+      this.presentation === 'hidden' && bounds.width === 0 && bounds.height === 0
+    const width = Math.round((hidden ? 80 * 8 : bounds.width) * backingScale)
+    const height = Math.round((hidden ? 24 * 16 : bounds.height) * backingScale)
     if (
       !Number.isFinite(backingScale) ||
       backingScale < 1 ||

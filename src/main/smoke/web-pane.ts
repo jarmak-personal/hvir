@@ -1,3 +1,4 @@
+import { terminalLinkGesture } from './terminal-link-gesture'
 import { createServer as createHttpServer } from 'node:http'
 
 import { webContents, type BrowserWindow } from 'electron'
@@ -108,27 +109,7 @@ export async function verifyWebPaneWorkflow(options: {
               }
               return resolve({ paneId: guest.getAttribute('name'), path: path.value });
             }
-            const canvas = document.querySelector(
-              '.terminal-deck:not([hidden]) .terminal-surface.active canvas'
-            );
-            if (canvas instanceof HTMLCanvasElement) {
-              const rect = canvas.getBoundingClientRect();
-              const clientX = rect.left + 24;
-              const clientY = rect.top + 8;
-              const mac = navigator.platform.includes('Mac');
-              for (const type of ['mousemove', 'mousedown', 'mouseup', 'click']) {
-                canvas.dispatchEvent(new MouseEvent(type, {
-                  bubbles: true,
-                  cancelable: true,
-                  clientX,
-                  clientY,
-                  button: 0,
-                  buttons: type === 'mousedown' ? 1 : 0,
-                  ctrlKey: !mac,
-                  metaKey: mac
-                }));
-              }
-            }
+            ${terminalLinkGesture}
             setTimeout(poll, 50);
           };
           poll();

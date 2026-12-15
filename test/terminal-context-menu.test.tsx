@@ -334,6 +334,7 @@ describe('terminal context menu ownership', () => {
     await clickMenuButton('Paste')
 
     expect(readText).toHaveBeenCalledOnce()
+    expect(fixture.focus).toHaveBeenCalledBefore(fixture.paste)
     expect(fixture.paste).toHaveBeenCalledExactlyOnceWith('line one\nline two')
     expect(document.querySelector('.terminal-context-feedback')).toBeNull()
   })

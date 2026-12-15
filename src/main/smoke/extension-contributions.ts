@@ -1,3 +1,4 @@
+import type { PtySupervisor } from '../pty/pty-supervisor'
 import { chooseExtensionWorkspace } from './extension-project-picker'
 import { extensionSettingsControls } from './extension-settings-controls'
 import { requestExtensionGuest } from './extension-guest-request'
@@ -47,6 +48,7 @@ export async function verifyExtensionContributions(
   scopes: RendererResourceScopes,
   host: ProjectHost,
   source: HostPath,
+  supervisor: PtySupervisor,
   controls: ContributionControls,
 ): Promise<void> {
   const activation = extensions.activations!,
@@ -343,13 +345,9 @@ export async function verifyExtensionContributions(
   )
   console.log('[smoke] controlled top destination navigation/close OK')
   const terminalIds = extensions.contexts!.terminalIds(renderer)
-  const bell = (await win.webContents.executeJavaScript(
-    `(() => { try { window.hvir.send('pty:write', {id:${smokeScriptValue(terminalIds[sessions[0]!.id])},data:${smokeScriptValue("printf '\\007'\r")}}); return {ok:true}; } catch (error) { return {ok:false,error:String(error),stack:String(error.stack)}; } })()`,
-  )) as { ok: boolean; error?: string; stack?: string }
-  if (!bell.ok)
-    throw new Error(`Inactive terminal bell send failed: ${bell.error}`, {
-      cause: bell.stack,
-    })
+  const inactive = terminalIds[sessions[0]!.id]
+  if (!inactive) throw new Error('Inactive smoke terminal missing')
+  supervisor.write(inactive, renderer.id, "printf '\\007'\r", renderer.generation)
   await controls.wait(
     () =>
       dom(
