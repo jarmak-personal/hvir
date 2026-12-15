@@ -667,10 +667,16 @@ export class ElectronExtensionGuestSurface implements ExtensionGuestSurfacePort 
       this.surfaces.get(record.view.id) !== record ||
       !record.lifecycle?.isActive ||
       !record.presentation ||
-      record.guest?.isDestroyed()
+      !record.guest ||
+      record.guest.isDestroyed() ||
+      record.guest.isCrashed()
     )
       return
-    record.guest?.send('extension-guest:reply', record.presentation)
+    // Activation may finish after the renderer frame has gone away but before
+    // WebContents destruction. A queued presentation belongs to that frame.
+    const frame = record.guest.mainFrame
+    if (frame.isDestroyed() || frame.detached) return
+    frame.send('extension-guest:reply', record.presentation)
     record.presentation = undefined
   }
 

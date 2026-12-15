@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EXTENSION_LIMITS } from '../src/shared/extensions/contract'
-import type { ExtensionGuestOwner } from '../src/main/extensions/guest-owner'
+import {
+  DEFAULT_EXTENSION_PRESENTATION,
+  type ExtensionGuestOwner,
+} from '../src/main/extensions/guest-owner'
 import {
   electron,
   deferred,
@@ -81,6 +84,29 @@ describe('Electron extension response, native teardown and closing capacity', ()
     expect(surface.foreground({ id: 99, generation })).toBe(false)
     expect(surface.windowVisible({ id: 99, generation })).toBe(false)
   })
+  it.each(['live', 'crashed', 'destroyed', 'detached'])(
+    'delivers a queued presentation only to a live guest frame (%s)',
+    async (state) => {
+      const data = await fixture()
+      try {
+        await turn()
+        data.surface.send(data.guest.id, {
+          kind: 'presentation',
+          presentation: DEFAULT_EXTENSION_PRESENTATION,
+        })
+        expect(data.guest.mainFrame.send).not.toHaveBeenCalled()
+        data.guest.isCrashed.mockReturnValue(state === 'crashed')
+        data.guest.mainFrame.isDestroyed.mockReturnValue(state === 'destroyed')
+        data.guest.mainFrame.detached = state === 'detached'
+        data.surface.visibility(data.guest.id, true)
+        await turn()
+        expect(data.guest.mainFrame.send).toHaveBeenCalledTimes(state === 'live' ? 1 : 0)
+        expect(data.guest.send).not.toHaveBeenCalled()
+      } finally {
+        await data.surface.destroy(data.view.id)
+      }
+    },
+  )
   it.each([false, true])(
     'withdraws a hidden guest during an active acknowledgement with admitted work %s',
     async (admittedWork) => {
