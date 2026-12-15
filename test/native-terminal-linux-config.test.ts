@@ -18,6 +18,23 @@ describe('trusted Linux native startup selection', () => {
       presentationMode: 'pixels',
     })
   })
+  it('selects compatibility before export only for X11 on Wayland', () => {
+    const session = {
+      XDG_SESSION_TYPE: 'wayland',
+      WAYLAND_DISPLAY: 'wayland-0',
+      DISPLAY: ':0',
+    }
+    const xwayland = { ...session, HVIR_NATIVE_TERMINAL_OZONE: 'x11' }
+    expect(parse(session).presentationMode).toBe('auto')
+    expect(parse(session, 'wayland').presentationMode).toBe('auto')
+    expect(parse(session, 'x11').presentationMode).toBe('pixels')
+    expect(parse(xwayland).presentationMode).toBe('pixels')
+    expect(parse(xwayland, 'wayland').presentationMode).toBe('auto')
+    expect(parse({ ...xwayland, XDG_SESSION_TYPE: 'x11' }).presentationMode).toBe('auto')
+    expect(
+      parse({ ...xwayland, HVIR_NATIVE_TERMINAL_PRESENTATION: 'auto' }).presentationMode,
+    ).toBe('auto')
+  })
   it.each([
     '',
     '../renderD128',

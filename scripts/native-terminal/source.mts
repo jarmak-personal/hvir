@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { lstat, mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { digest, pin, repository } from './artifacts.mts'
 
 export const execute = promisify(execFile)
@@ -109,13 +109,29 @@ export async function patchSource(
   }
   return results
 }
+// The mirror distributes the same Zig release. Keep one pinned digest, one
+// write-once destination, and the same size and HTTPS checks on both attempts.
+export async function downloadZigArchive(
+  entry: { url: string; sha256: string },
+  file: string,
+): Promise<void> {
+  try {
+    await archive(entry.url, entry.sha256, file)
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'TimeoutError')) throw error
+    const name = basename(new URL(entry.url).pathname)
+    console.warn('Zig download timed out. Retrying the pinned archive from Hexops.')
+    await archive(`https://pkg.hexops.org/zig/${name}`, entry.sha256, file)
+  }
+}
+
 export async function prepareZig(work: string): Promise<string> {
   const host = `${process.platform}-${process.arch}`,
     entry = pin.zig.archives[host]
   if (!entry) throw new Error('native-toolchain: unsupported build host')
   const file = join(work, 'zig.tar.xz'),
     directory = join(work, 'zig')
-  await archive(entry.url, entry.sha256, file)
+  await downloadZigArchive(entry, file)
   await extract(file, directory)
   return join(directory, 'zig')
 }

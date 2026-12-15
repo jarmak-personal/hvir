@@ -346,7 +346,10 @@ export async function verifyNativeTerminalWorkbench(
   const nativeRenderer = await native.rendererInfo(managed.id, owner)
   const linuxOptions =
     process.platform === 'linux'
-      ? nativeTerminalLinuxOptionsFromEnvironment(process.env)
+      ? nativeTerminalLinuxOptionsFromEnvironment(
+          process.env,
+          app.commandLine.getSwitchValue('ozone-platform') || undefined,
+        )
       : undefined
   const stack = await nativeTerminalDiagnostics(app, process.env)
   const observedModes: unknown = await win.webContents.executeJavaScript(

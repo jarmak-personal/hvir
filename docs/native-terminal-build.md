@@ -40,7 +40,8 @@ npm run native:check -- macos-arm64 /tmp/hvir-native-build-1/artifact
 Use a **new** work directory for every attempt. The build obtains the pinned compiler and full
 source from their immutable inputs, verifies archive digests, applies each recorded patch with
 zero fuzz, fetches hash-checked upstream dependencies, and builds offline. Compilation is bounded
-to two jobs by default. Interrupted/failed attempts remain available for diagnosis and are never overwritten.
+to two jobs by default. If the Zig archive download times out, preparation tries the
+Hexops Zig mirror once with the same pinned SHA-256. A digest mismatch stops preparation. Interrupted/failed attempts remain available for diagnosis and are never overwritten.
 The output is `WORK/artifact`; sources and caches remain outside the maintained repository tree.
 
 For prepared inputs, the build also accepts `--zig PATH`, `--source-archive PATH`, and
