@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import type { WebFrameMain } from 'electron'
 import {
   NATIVE_TERMINAL_PRESENTATION as limits,
+  nativeTerminalPackedPixelLayout,
   validNativeTerminalScale,
   sameNativeTerminalView,
   type NativeTerminalCanvasRefit,
@@ -36,6 +37,10 @@ export class NativeTerminalPixelLocallyIneligibleError extends Error {
   }
 }
 
+export interface NativeTerminalPixelReservation {
+  send(frame: NativeTerminalPixelFrame): Promise<void>
+  cancel(): void
+}
 export interface NativeTerminalPresentationTarget {
   readonly frame: WebFrameMain
   readonly ready: boolean
@@ -46,6 +51,7 @@ export interface NativeTerminalPresentationTarget {
     refit?: NativeTerminalCanvasRefit,
   ): void
   publishStatus(status: NativeTerminalPresentationStatus): void
+  reservePixels(grant: NativeTerminalViewGrant): NativeTerminalPixelReservation
   sendPixels(frame: NativeTerminalPixelFrame): Promise<void>
 }
 interface Layout {
@@ -70,6 +76,7 @@ interface View {
   pixelsApplied: boolean
   pixelDeadline?: number
   failed: boolean
+  producerFault?: NativeTerminalImportQuarantined
   lastPixels: number
   appearance?: NativeTerminalAppearance
   appearanceApplied?: NativeTerminalAppearance
@@ -80,6 +87,9 @@ interface View {
   desired?: Layout & { serial: number; revision: number }
   grant?: NativeTerminalViewGrant
   active?: Promise<boolean>
+  pendingOutputSequence?: number
+  producerFramePending?: boolean
+  deliveredOutputSequence?: number
   updating?: Promise<NativeTerminalViewGrant | undefined>
   abort: AbortController
   unbindUnavailable?: () => void
@@ -105,15 +115,20 @@ export class NativeTerminalPresenter {
   private readonly preparing = new Set<string>()
   private readonly detaching = new Map<string, Promise<void>>()
   // Each blocked handle still owns one of the shared importer's three credits.
-  private readonly blockedHandles = new Map<string, Set<string>>()
+  private readonly blockedHandles = new Map<
+    string,
+    Map<string, Set<NativeTerminalImportQuarantined>>
+  >()
   constructor(
     private readonly host: PresentationHost,
     private readonly imports: Pick<NativeTerminalFrameImports, 'acquire'>,
     private readonly linuxMode?: NativeTerminalExportMode,
+    private readonly resumeView?: (viewId: string) => Promise<boolean>,
+    private readonly producerDriven = () => false,
   ) {}
   isInputCurrent(viewId: string): boolean {
     const view = this.views.get(viewId)
-    return !!view?.grant && this.currentGrant(view, view.grant)
+    return !!view?.grant && !view.producerFault && this.currentGrant(view, view.grant)
   }
   /** Producer failure revokes presentation without inventing a second parser. */
   async suspend(viewId: string): Promise<void> {
@@ -311,6 +326,8 @@ export class NativeTerminalPresenter {
     view.visible = layout.visible
     view.layout = { ...layout }
     view.desired = { ...layout, serial, revision: view.revision }
+    view.pendingOutputSequence = undefined
+    view.producerFramePending = undefined
     view.grant = undefined
     try {
       if (refit) view.target.publishGrant(undefined, refit)
@@ -335,6 +352,66 @@ export class NativeTerminalPresenter {
       .catch(() => undefined)
     return work
   }
+  /** A producer wakeup uses the same visible grant and physical release fence as renderer demand. */
+  outputParsed(handle: string, instanceId: string, streamSequence: number): void {
+    for (const view of this.views.values()) {
+      if (
+        view.handle !== handle ||
+        view.session.instanceId !== instanceId ||
+        !view.visible ||
+        !view.grant ||
+        view.pixelMode ||
+        streamSequence <=
+          Math.max(view.deliveredOutputSequence ?? 0, view.pendingOutputSequence ?? 0)
+      )
+        continue
+      const scheduled = view.pendingOutputSequence !== undefined
+      view.pendingOutputSequence = streamSequence
+      if (!scheduled && !view.active) queueMicrotask(() => this.presentPendingOutput(view))
+    }
+  }
+
+  private presentPendingOutput(view: View): void {
+    const pending = view.pendingOutputSequence
+    if (pending === undefined || view.active) return
+    view.pendingOutputSequence = undefined
+    if (
+      pending <= (view.deliveredOutputSequence ?? 0) ||
+      !view.visible ||
+      !view.grant ||
+      view.updating ||
+      view.pixelMode ||
+      this.views.get(view.id) !== view
+    )
+      return
+    try {
+      void this.demand(view.id).catch(() => undefined)
+    } catch {
+      // A revoked presentation target cannot fail authoritative PTY output.
+    }
+  }
+
+  /** A producer notification wakes current GPU attachment demand without granting ownership. */
+  producerFrameReady(): void {
+    for (const view of this.views.values()) {
+      if (!view.visible || !view.grant || view.pixelMode || view.updating) continue
+      view.producerFramePending = true
+      this.presentPendingProducerFrame(view)
+    }
+  }
+
+  private presentPendingProducerFrame(view: View): void {
+    if (!view.producerFramePending || view.active) return
+    view.producerFramePending = false
+    if (!view.visible || !view.grant || view.pixelMode || this.views.get(view.id) !== view)
+      return
+    try {
+      void this.demand(view.id).catch(() => undefined)
+    } catch {
+      // A presentation hint cannot revive a withdrawn target.
+    }
+  }
+
   demand(viewId: string): Promise<boolean> {
     const known = this.views.get(viewId)
     if (known && (known.failed || this.isBlocked(known))) return Promise.resolve(false)
@@ -347,11 +424,16 @@ export class NativeTerminalPresenter {
       performance.now() - view.lastPixels < limits.compatibilityIntervalMs
     )
       return Promise.resolve(false)
+    view.producerFramePending = false
     const work = this.present(view)
     view.active = work
     void work
       .finally(() => {
-        if (view.active === work) view.active = undefined
+        if (view.active === work) {
+          view.active = undefined
+          this.presentPendingOutput(view)
+          this.presentPendingProducerFrame(view)
+        }
       })
       .catch(() => undefined)
     return work
@@ -477,6 +559,7 @@ export class NativeTerminalPresenter {
     let source: Awaited<ReturnType<PresentationHost['takeFrame']>>
     let handedOff = false
     let ownsSource = true
+    let pixelsReservation: NativeTerminalPixelReservation | undefined
     try {
       this.assertGrant(view, grant)
       if (view.pixelMode) this.assertPixelBound(grant)
@@ -537,7 +620,14 @@ export class NativeTerminalPresenter {
           }
           imported.release()
           await imported.released
-          if (this.currentGrant(view, grant)) this.status(view, 'native-gpu')
+          view.deliveredOutputSequence = Math.max(
+            view.deliveredOutputSequence ?? 0,
+            source.metadata.streamSequence,
+          )
+          if (this.currentGrant(view, grant) && !this.isBlocked(view)) {
+            view.producerFault = undefined
+            this.status(view, 'native-gpu')
+          }
           return true
         } catch (error) {
           if (!(error instanceof NativeTerminalGpuImportUnavailable) || handedOff)
@@ -561,20 +651,30 @@ export class NativeTerminalPresenter {
       view.pixelMode = true
       view.pixelsApplied = true
       view.pixelDeadline = undefined
+      // Reserve one of the existing three uploads before allocating a copy.
+      pixelsReservation = view.target.reservePixels(grant)
       const pixels = await source.copyPixels()
       this.assertGrant(view, grant)
       source.assertCurrent()
-      if (pixels.bytes.byteLength > limits.maximumPixelBytes)
+      const layout = nativeTerminalPackedPixelLayout(grant.width, grant.height)
+      if (
+        !layout ||
+        pixels.stride !== layout.stride ||
+        pixels.bytes.byteLength !== layout.byteLength ||
+        pixels.bytes.buffer instanceof SharedArrayBuffer
+      )
         throw new Error('native-pixel-bound')
       view.lastPixels = performance.now()
-      await view.target.sendPixels({
+      await pixelsReservation.send({
         ...presentation,
         ...pixels,
         origin: 1,
         premultiplied: false,
       })
-      if (this.currentGrant(view, grant))
+      if (this.currentGrant(view, grant) && !this.isBlocked(view)) {
+        view.producerFault = undefined
         this.status(view, 'native-pixels', 'import-unavailable')
+      }
       return true
     } catch (error) {
       if (error instanceof NativeTerminalPixelLocallyIneligibleError) return false
@@ -595,17 +695,31 @@ export class NativeTerminalPresenter {
         return false
       if (error instanceof NativeTerminalImportQuarantined) {
         let epochs = this.blockedHandles.get(view.handle)
-        if (!epochs) this.blockedHandles.set(view.handle, (epochs = new Set()))
-        epochs.add(view.epoch)
+        if (!epochs)
+          this.blockedHandles.set(
+            view.handle,
+            (epochs = new Map<string, Set<NativeTerminalImportQuarantined>>()),
+          )
+        let faults = epochs.get(view.epoch)
+        if (!faults)
+          epochs.set(view.epoch, (faults = new Set<NativeTerminalImportQuarantined>()))
+        faults.add(error)
         // The failure can settle after this view detached. Block every CURRENT
         // view of that exact retained state/generation before further demand.
         const affected = [...this.views.values()].filter(
           (current) => current.handle === view.handle && current.epoch === view.epoch,
         )
         await Promise.all(
-          affected.map((current) => this.unavailable(current, 'import-unavailable')),
+          affected.map((current) =>
+            this.unavailable(current, 'import-unavailable', error),
+          ),
+        )
+        // This continuation must not be awaited by the active task it joins.
+        void this.recoverProducer(view.handle, view.epoch, error, view.active).catch(
+          () => undefined,
         )
       } else if (this.currentGrant(view, grant)) {
+        view.producerFault = undefined
         view.failed = true
         view.grant = undefined
         try {
@@ -625,11 +739,18 @@ export class NativeTerminalPresenter {
       if (!view.closed) throw error
       return false
     } finally {
-      if (source && ownsSource) await source.release()
+      try {
+        pixelsReservation?.cancel()
+      } finally {
+        if (source && ownsSource) await source.release()
+      }
     }
   }
   private assertPixelBound(grant: NativeTerminalViewGrant): void {
-    if (grant.width * grant.height * 4 > limits.maximumPixelBytes)
+    if (
+      !validNativeTerminalExtent(grant.width, grant.height) ||
+      !nativeTerminalPackedPixelLayout(grant.width, grant.height)
+    )
       throw new Error('native-pixel-bound')
   }
   private assertPixelDeadline(view: View): void {
@@ -652,7 +773,57 @@ export class NativeTerminalPresenter {
     view.pixelDeadline = Date.now() + NATIVE_TERMINAL_LIMITS.requestMs
   }
   private isBlocked(view: Pick<View, 'handle' | 'epoch'>): boolean {
-    return this.blockedHandles.get(view.handle)?.has(view.epoch) ?? false
+    return !!this.blockedHandles.get(view.handle)?.get(view.epoch)?.size
+  }
+  private async recoverProducer(
+    handle: string,
+    epoch: string,
+    fault: NativeTerminalImportQuarantined,
+    active: Promise<boolean> | undefined,
+  ): Promise<void> {
+    await active?.catch(() => undefined)
+    const resumeView = this.resumeView
+    if (!resumeView || !fault.retireProducer || !(await fault.retireProducer())) return
+    const epochs = this.blockedHandles.get(handle)
+    const faults = epochs?.get(epoch)
+    if (!faults?.delete(fault) || faults.size) return
+    epochs!.delete(epoch)
+    if (!epochs!.size) this.blockedHandles.delete(handle)
+    for (const view of [...this.views.values()]) {
+      if (view.handle !== handle || view.epoch !== epoch || !view.producerFault) continue
+      const reason = view.producerFault
+      const current = (): boolean => {
+        try {
+          this.assertCurrent(view)
+          return (
+            view.visible &&
+            !!view.layout?.visible &&
+            view.producerFault === reason &&
+            !this.isBlocked(view)
+          )
+        } catch {
+          return false
+        }
+      }
+      if (!current()) continue
+      try {
+        await view.active?.catch(() => undefined)
+        if (!current()) continue
+        if (!(await resumeView(view.id))) continue
+        if (!current()) continue
+        const deadline = Date.now() + NATIVE_TERMINAL_LIMITS.requestMs
+        while (current()) {
+          const drawn = await this.demand(view.id)
+          if (!current()) break
+          if (drawn) break
+          if (Date.now() >= deadline)
+            throw new Error('native-presentation-recovery-timeout')
+          await new Promise<void>((resolve) => setTimeout(resolve, 16))
+        }
+      } catch {
+        if (current()) await this.unavailable(view, 'import-unavailable')
+      }
+    }
   }
   private receiverUnavailable(view: View, grant: NativeTerminalViewGrant): void {
     // Target has already latched isCurrent=false. The issued grant, not renewed
@@ -669,7 +840,9 @@ export class NativeTerminalPresenter {
   private async unavailable(
     view: View,
     reason: NativeTerminalPresentationStatus['reason'],
+    producerFault?: NativeTerminalImportQuarantined,
   ): Promise<void> {
+    view.producerFault = producerFault
     view.failed = true
     view.grant = undefined
     try {
@@ -690,7 +863,14 @@ export class NativeTerminalPresenter {
     reason?: NativeTerminalPresentationStatus['reason'],
   ): void {
     if (!view.closed)
-      view.target.publishStatus({ viewId: view.id, mode, ...(reason ? { reason } : {}) })
+      view.target.publishStatus({
+        viewId: view.id,
+        mode,
+        ...(reason ? { reason } : {}),
+        ...(mode === 'native-gpu' && this.producerDriven()
+          ? { producerDriven: true as const }
+          : {}),
+      })
   }
   private visibleRefit(
     view: View,

@@ -4,7 +4,11 @@ import { nativePaneAppearance } from '../src/renderer/src/terminal/terminal-runt
 import { ghosttyLifecycleRuntimeOptions } from './fixtures/ghostty-lifecycle-runtime-options'
 import type { TerminalEvent } from '../src/renderer/src/terminal/terminal-pane'
 import { localPath } from '../src/shared/host-path'
-import { NativeTerminalPane } from '../src/renderer/src/terminal/native-terminal-pane'
+import {
+  createNativeTerminalPane,
+  NativeTerminalPane,
+} from '../src/renderer/src/terminal/native-terminal-pane'
+import type { NativeTerminalProductEvent } from '../src/shared/native-terminal-effects'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -94,6 +98,74 @@ afterEach(() => {
 })
 
 describe('native retained pane adapter', () => {
+  it('shares the effect bridge across panes and unsubscribes after the last pane', async () => {
+    const stop = vi.fn()
+    const on = vi.fn(
+      (channel: string, _receive: (effect: NativeTerminalProductEvent) => void) =>
+        channel === 'native-terminal:effect' ? stop : vi.fn(),
+    )
+    vi.stubGlobal('hvir', {
+      on,
+      nativeTerminalPresentation: {
+        mount: vi.fn(),
+        unmount: vi.fn(),
+        setEligible: vi.fn(),
+        onStatus: vi.fn(() => vi.fn()),
+      },
+      invoke: vi.fn((channel: string, { id }: { id: string }) => {
+        if (channel === 'native-terminal:attach')
+          return Promise.resolve({ viewId: id, instanceId: id })
+        if (channel === 'native-terminal:metadata')
+          return Promise.resolve({ instanceId: id })
+        return Promise.resolve(undefined)
+      }),
+    })
+    const first = createNativeTerminalPane()
+    const second = createNativeTerminalPane()
+    panes.push(first, second)
+
+    const effectCalls = () =>
+      on.mock.calls.filter(([channel]) => channel === 'native-terminal:effect')
+    expect(effectCalls()).toHaveLength(1)
+    const receive = effectCalls()[0]![1]
+    const firstEffects = vi.fn()
+    const secondEffects = vi.fn()
+    first.onEffect(firstEffects)
+    second.onEffect(secondEffects)
+    await first.bind('first')
+    await second.bind('second')
+    receive({
+      id: 'first',
+      instanceId: 'first',
+      eventSerial: 1,
+      effect: { kind: 'title', title: 'First shell' },
+    })
+    expect(firstEffects).toHaveBeenCalledExactlyOnceWith({
+      type: 'title',
+      title: 'First shell',
+    })
+    expect(secondEffects).not.toHaveBeenCalled()
+
+    first.dispose()
+    expect(stop).not.toHaveBeenCalled()
+    receive({
+      id: 'second',
+      instanceId: 'second',
+      eventSerial: 1,
+      effect: { kind: 'bell' },
+    })
+    expect(secondEffects).toHaveBeenCalledExactlyOnceWith({ type: 'bell' })
+    expect(firstEffects).toHaveBeenCalledTimes(1)
+
+    second.dispose()
+    expect(stop).toHaveBeenCalledTimes(1)
+    const replacement = createNativeTerminalPane()
+    panes.push(replacement)
+    expect(effectCalls()).toHaveLength(2)
+    replacement.dispose()
+    expect(stop).toHaveBeenCalledTimes(2)
+  })
+
   it('publishes captured-root native links to typed listeners and opens only explicit external links', async () => {
     if (!MouseEvent.prototype.getModifierState)
       Object.defineProperty(MouseEvent.prototype, 'getModifierState', {
@@ -180,11 +252,11 @@ describe('native retained pane adapter', () => {
     await rejected
     expect(f.pane.selection).not.toBe(capability)
   })
-  it('restores authenticated semantic metadata before newer attach-time events', async () => {
+  it('routes live semantic batches and restores authenticated metadata before newer attach-time batches', async () => {
     const metadata =
       deferred<import('../src/shared/native-terminal-effects').NativeTerminalMetadata>()
     let accept!: (
-      value: import('../src/shared/native-terminal-effects').NativeTerminalProductEffect,
+      value: import('../src/shared/native-terminal-effects').NativeTerminalProductEvent,
     ) => void
     const f = fixture({
       metadata: () => metadata.promise,
@@ -208,14 +280,14 @@ describe('native retained pane adapter', () => {
       },
     })
     f.port.attach.mockImplementationOnce(() => {
-      accept(event(1))
+      accept({ effects: [event(1)] })
       return Promise.resolve({ viewId: 'native-view', instanceId: 'instance' })
     })
     const listener = vi.fn<(event: TerminalEvent) => void>()
     f.pane.onEffect(listener)
     const binding = f.pane.bind('session')
     await vi.waitFor(() => expect(f.port.attach).toHaveBeenCalled())
-    accept(event(3))
+    accept({ effects: [event(2), event(3)] })
     metadata.resolve({
       instanceId: 'instance',
       semanticSnapshot: { throughSerial: 2, effects: [event(1), event(2)] },
@@ -231,6 +303,12 @@ describe('native retained pane adapter', () => {
         value.type === 'semantic' ? value.provenance.id : undefined,
       ),
     ).toEqual([1, 2, 3])
+    accept({ effects: [event(3), event(4)] })
+    expect(
+      listener.mock.calls.map(([value]) =>
+        value.type === 'semantic' ? value.provenance.id : undefined,
+      ),
+    ).toEqual([1, 2, 3, 4])
   })
 
   it('cancels a native query begin on reparent and closes a late acquired query without starting reads', async () => {
@@ -455,6 +533,30 @@ describe('native retained pane adapter', () => {
     expect(textarea.readOnly).toBe(false)
   })
 
+  it('keeps input writable when focus leaves during initial harness attachment', async () => {
+    const f = fixture()
+    const attached = deferred<{ viewId: string }>()
+    f.port.attach.mockReturnValueOnce(attached.promise)
+    const binding = f.pane.bind('session')
+    f.pane.focus()
+    const textarea = f.element.querySelector('textarea')!
+    expect(document.activeElement).toBe(textarea)
+    textarea.blur()
+    await Promise.resolve()
+    expect(textarea.readOnly).toBe(false)
+    attached.resolve({ viewId: 'native-view' })
+    await binding
+    await vi.waitFor(() => expect(f.port.update).toHaveBeenCalled())
+    expect(f.port.input).not.toHaveBeenCalled()
+    f.pane.focus()
+    f.key('KeyA', 'a')
+    await vi.waitFor(() =>
+      expect(
+        f.port.input.mock.calls.find(([request]) => request.input.kind === 'key')?.[0],
+      ).toMatchObject({ viewId: 'native-view', input: { kind: 'key', text: 'a' } }),
+    )
+  })
+
   it('keeps a genuine focus failure in the current geometry fatal', async () => {
     const f = fixture()
     await f.ready()
@@ -585,6 +687,17 @@ describe('native retained pane adapter', () => {
     const paste = new Event('paste', { cancelable: true })
     f.element.dispatchEvent(paste)
     expect(f.port.clipboardPaste).not.toHaveBeenCalled()
+  })
+
+  it('withdraws eligibility without sending queued geometry after disposal', async () => {
+    const f = fixture()
+    await f.ready()
+    f.port.update.mockClear()
+    f.pane.setPresentation('hidden')
+    f.pane.dispose()
+    await vi.waitFor(() => expect(f.port.detach).toHaveBeenCalledOnce())
+    expect(f.api.setEligible).toHaveBeenLastCalledWith('native-view', false)
+    expect(f.port.update).not.toHaveBeenCalled()
   })
 
   it('keeps failed native input explicit and releases the view once on disposal', async () => {

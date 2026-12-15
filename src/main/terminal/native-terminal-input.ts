@@ -298,13 +298,15 @@ export class NativeTerminalInput {
     if (result.capacity > admittedCapacity)
       throw new Error('native-input-capacity-invalid')
     // Native-applied is independent of renderer occlusion and GPU lease release.
-    while (result.requestedMutation) {
-      const status = await this.retryInspect(context, deadline)
-      if (status.inputFailure && !options.captured && !context.readOnly)
-        throw new Error('native-input-unavailable')
-      if (status.ioAppliedMutation >= result.requestedMutation) break
-      if (Date.now() >= deadline) throw new Error('native-input-apply-timeout')
-      await new Promise<void>((resolve) => setTimeout(resolve, 1))
+    if (result.requestedMutation && result.appliedMutation !== result.requestedMutation) {
+      for (;;) {
+        const status = await this.retryInspect(context, deadline)
+        if (status.inputFailure && !options.captured && !context.readOnly)
+          throw new Error('native-input-unavailable')
+        if (status.ioAppliedMutation >= result.requestedMutation) break
+        if (Date.now() >= deadline) throw new Error('native-input-apply-timeout')
+        await new Promise<void>((resolve) => setTimeout(resolve, 1))
+      }
     }
     if (prefix) {
       const abort = new AbortController()

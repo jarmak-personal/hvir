@@ -207,17 +207,19 @@ export async function verifyRendererProcessRecovery(options: {
         const deadline = Date.now() + 10_000;
         const inspect = () => {
           const workbench = document.querySelector('.workbench');
-          const buttons = [...document.querySelectorAll('.rail-nav button')];
-          const files = buttons.find((button) => button.textContent?.trim() === 'Files');
+          const files = () => [...document.querySelectorAll('.rail-nav button')]
+            .find((button) => button.textContent?.trim() === 'Files');
           const sessions = document.querySelector('.sessions-destination');
-          const project = document.querySelector('.project-tab-main');
-          if (workbench && files && sessions && project instanceof HTMLButtonElement) {
+          const project = () => document.querySelector('.project-tab-main:not(:disabled)');
+          if (workbench && files() && sessions && project()) {
             sessions.click();
             const restoreWorkspace = () => {
-              if (sessions.getAttribute('aria-current') === 'page' && workbench.hidden) {
-                project.click();
+              // Navigation can replace or disable a tab during workspace restoration.
+              const target = project();
+              if (sessions.getAttribute('aria-current') === 'page' && workbench.hidden && target instanceof HTMLButtonElement) {
+                target.click();
                 const confirmFiles = () => {
-                  if (files.getAttribute('aria-current') === 'page' && !workbench.hidden) {
+                  if (files()?.getAttribute('aria-current') === 'page' && !workbench.hidden) {
                     return resolve('Sessions → project → Files');
                   }
                   if (Date.now() > deadline) {

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "host_query_binding.h"
+#include "terminal_internal.h"
 
 /* This module is loaded only by the utility's dedicated Node worker. It adds no
  * scheduler: the C facade's caller affinity remains authoritative. The wrapper
@@ -13,10 +14,13 @@ typedef struct binding_state {
   struct binding_state *next;
   hvir_terminal_id id;
   uint64_t lease;
+  uint32_t frame_width, frame_height;
 } binding_state;
 typedef struct {
   hvir_terminal_host *native;
   binding_state *states;
+  napi_threadsafe_function frame_ready;
+  bool frame_ready_cleanup_registered;
 } binding_host;
 static const napi_type_tag host_tag = {0x12aec5d611d7465cULL, 0xa8075df1ea285ac9ULL};
 
@@ -39,7 +43,8 @@ typedef enum {
   PRESENTATION_MODE,
   RENDERER_INFO,
   INPUT,
-  LINK, SELECTION, EXTRACT_BEGIN, EXTRACT_NEXT, EXTRACT_FINISH, EXTRACT_CLOSE, LINK_CURRENT, LINK_ROW_BEGIN, APPEARANCE
+  LINK, SELECTION, EXTRACT_BEGIN, EXTRACT_NEXT, EXTRACT_FINISH, EXTRACT_CLOSE, LINK_CURRENT, LINK_ROW_BEGIN, APPEARANCE,
+  RETIRE_FRAME_BEGIN, RETIRE_FRAME_STATUS
 } operation;
 static binding_host *host(napi_env env, napi_value value) {
   bool matches = false;
@@ -63,10 +68,62 @@ static binding_state **state_link(binding_host *h, hvir_terminal_id id) {
     link = &(*link)->next;
   return link;
 }
+static void notify_frame_ready(void *data) {
+  napi_threadsafe_function notify = data;
+  if (napi_acquire_threadsafe_function(notify) != napi_ok)
+    return;
+  napi_status result = napi_call_threadsafe_function(notify, NULL, napi_tsfn_nonblocking);
+  if (result != napi_closing)
+    (void)napi_release_threadsafe_function(notify, napi_tsfn_release);
+}
+static void stop_frame_ready(binding_host *h) {
+  if (!h->frame_ready)
+    return;
+  if (h->native)
+    hvir_internal_set_frame_ready(h->native, NULL, NULL);
+  (void)napi_release_threadsafe_function(h->frame_ready, napi_tsfn_abort);
+  h->frame_ready = NULL;
+}
+static void cleanup_frame_ready(void *data) {
+  binding_host *h = data;
+  h->frame_ready_cleanup_registered = false;
+  stop_frame_ready(h);
+}
+static napi_value subscribe_frame_ready(napi_env env, napi_callback_info info) {
+  size_t count = 2;
+  napi_value args[2], resource_name;
+  napi_valuetype type;
+  if (!checked(env, napi_get_cb_info(env, info, &count, args, NULL, NULL)))
+    return NULL;
+  if (count != 2 || napi_typeof(env, args[1], &type) != napi_ok || type != napi_function) {
+    bad_argument(env);
+    return NULL;
+  }
+  binding_host *h = host(env, args[0]);
+  if (!h)
+    return NULL;
+  if (!h->native || h->frame_ready)
+    return outcome(env, HVIR_INVALID);
+  if (!checked(env, napi_create_string_utf8(env, "native-terminal-frame-ready", NAPI_AUTO_LENGTH,
+                                           &resource_name)) ||
+      !checked(env, napi_create_threadsafe_function(
+          env, args[1], NULL, resource_name, 1, 1, NULL, NULL, NULL, NULL, &h->frame_ready)))
+    return NULL;
+  if (!checked(env, napi_unref_threadsafe_function(env, h->frame_ready)) ||
+      !checked(env, napi_add_env_cleanup_hook(env, cleanup_frame_ready, h))) {
+    stop_frame_ready(h);
+    return NULL;
+  }
+  h->frame_ready_cleanup_registered = true;
+  hvir_internal_set_frame_ready(h->native, notify_frame_ready, h->frame_ready);
+  return outcome(env, HVIR_OK);
+}
 static void finalize_host(napi_env env, void *data, void *hint) {
-  (void)env;
   (void)hint;
   binding_host *h = data;
+  if (h->frame_ready_cleanup_registered)
+    (void)napi_remove_env_cleanup_hook(env, cleanup_frame_ready, h);
+  stop_frame_ready(h);
   while (h->states) {
     binding_state *s = h->states;
     if (h->native) {
@@ -167,8 +224,6 @@ static napi_value frame_value(napi_env env, const hvir_terminal_frame *f) {
   if (!put(env, result, "planes", planes))
     return NULL;
   if (f->kind == 1 && !put(env, result, "surface", bytes(env, &f->surface, sizeof(f->surface))))
-    return NULL;
-  if (f->kind == 3 && !put(env, result, "pixels", bytes(env, f->pixels, f->pixel_bytes)))
     return NULL;
   return result;
 }
@@ -482,7 +537,7 @@ static napi_value appearance_operation(napi_env env, binding_host *host, uint64_
 }
 
 static napi_value invoke(napi_env env, napi_callback_info info) {
-  static const size_t counts[] = {1, 3, 4, 5, 2, 3, 3, 7, 2, 2, 3, 2, 1, 3, 4, 3, 2, 3, 3, 4, 4, 3, 3, 3, 3, 3, 4};
+  static const size_t counts[] = {1, 3, 4, 5, 2, 3, 3, 7, 2, 2, 3, 2, 1, 3, 4, 3, 2, 3, 3, 4, 4, 3, 3, 3, 3, 3, 4, 3, 4};
   size_t argc = 8;
   napi_value args[8];
   void *data;
@@ -504,6 +559,21 @@ static napi_value invoke(napi_env env, napi_callback_info info) {
   uint32_t width = 0, height = 0, capacity = 0;
   if (op != CREATE && op != CLOSE && !u64(env, args[1], &id))
     return NULL;
+  if (op == RETIRE_FRAME_BEGIN || op == RETIRE_FRAME_STATUS) {
+    if (!u64(env, args[2], &serial)) return NULL;
+    uint64_t request = 0;
+    uint32_t status = 0;
+    if (op == RETIRE_FRAME_STATUS && !u64(env, args[3], &request)) return NULL;
+    const hvir_terminal_result code = op == RETIRE_FRAME_BEGIN
+      ? hvir_terminal_retire_frame_begin(h->native, id, serial, &request)
+      : hvir_terminal_retire_frame_status(h->native, id, serial, request, &status);
+    napi_value value = outcome(env, code);
+    if (!value) return NULL;
+    if (code == HVIR_OK && !put(env, value,
+        op == RETIRE_FRAME_BEGIN ? "request" : "status",
+        op == RETIRE_FRAME_BEGIN ? big(env, request) : number(env, status))) return NULL;
+    return value;
+  }
   if (op == INPUT) {
     bool read_only = false;
     if (argc >= 4) {
@@ -552,8 +622,14 @@ static napi_value invoke(napi_env env, napi_callback_info info) {
   }
   if (op == CLOSE) {
     hvir_terminal_result code = hvir_terminal_close(h->native);
-    if (code == HVIR_OK)
+    if (code == HVIR_OK) {
       h->native = NULL;
+      if (h->frame_ready_cleanup_registered) {
+        (void)napi_remove_env_cleanup_hook(env, cleanup_frame_ready, h);
+        h->frame_ready_cleanup_registered = false;
+      }
+      stop_frame_ready(h);
+    }
     return outcome(env, code);
   }
   if (op == FEED) {
@@ -577,9 +653,13 @@ static napi_value invoke(napi_env env, napi_callback_info info) {
       return outcome(env, HVIR_NOMEM);
     if (length)
       memcpy(copy, input, length);
-    hvir_terminal_result code = hvir_terminal_feed(h->native, id, serial, copy, length);
+    size_t consumed = 0;
+    hvir_terminal_result code = hvir_terminal_feed_prefix(h->native, id, serial, copy, length,
+                                                         &consumed);
     free(copy);
-    return outcome(env, code);
+    napi_value result = outcome(env, code);
+    if (code != HVIR_OK) return result;
+    return put(env, result, "consumed", number(env, (uint32_t)consumed)) ? result : NULL;
   }
   if (op == APPEARANCE) {
     if (!u64(env, args[2], &serial)) return NULL;
@@ -626,16 +706,31 @@ static napi_value invoke(napi_env env, napi_callback_info info) {
   if (op == COPY_FRAME) {
     if (!u64(env, args[2], &serial) || !u32(env, args[3], &capacity)) return NULL;
     if (!capacity || capacity > HVIR_TERMINAL_PIXEL_MAX) return outcome(env, HVIR_BOUND);
-    uint8_t *data = malloc(capacity);
-    if (!data) return outcome(env, HVIR_NOMEM);
+    binding_state *s = *state_link(h, id);
+    if (!s || !serial || serial != s->lease) return outcome(env, HVIR_INVALID);
+    size_t required = 0;
+    if (!hvir_terminal_packed_pixel_bytes(s->frame_width, s->frame_height, &required) ||
+        capacity < required) return outcome(env, HVIR_BOUND);
+    /* Own exactly this held image. No borrowed producer storage or pooled Buffer
+     * crosses the caller-worker transfer boundary. */
+    void *data = NULL;
+    napi_value storage;
+    if (!checked(env, napi_create_arraybuffer(env, required, &data, &storage))) return NULL;
     size_t written = 0;
     uint32_t stride = 0;
     hvir_terminal_result code = hvir_terminal_copy_frame(h->native, id, serial, data,
-                                                        capacity, &written, &stride);
+                                                        required, &written, &stride);
     napi_value result = outcome(env, code);
-    if (code == HVIR_OK && (!put(env, result, "data", bytes(env, data, written)) ||
-                            !put(env, result, "stride", number(env, stride)))) result = NULL;
-    free(data);
+    if (code == HVIR_OK) {
+      if (written != required || stride != s->frame_width * 4u) {
+        napi_throw_error(env, NULL, "Invalid native terminal copied layout");
+        return NULL;
+      }
+      napi_value pixels;
+      if (!checked(env, napi_create_typedarray(env, napi_uint8_array, written, storage, 0, &pixels)) ||
+          !put(env, result, "data", pixels) || !put(env, result, "stride", number(env, stride)))
+        return NULL;
+    }
     return result;
   }
   if (op == INSPECT) {
@@ -806,10 +901,15 @@ static napi_value invoke(napi_env env, napi_callback_info info) {
       return outcome(env, HVIR_INVALID);
     }
     s->lease = frame.lease;
+    s->frame_width = frame.width;
+    s->frame_height = frame.height;
     napi_value value = result ? frame_value(env, &frame) : NULL;
     if (!value || !put(env, result, "frame", value)) {
-      hvir_terminal_release_frame(h->native, id, frame.lease);
-      s->lease = 0;
+      hvir_terminal_result released = hvir_terminal_release_frame(h->native, id, frame.lease);
+      if (released == HVIR_OK || released == HVIR_PRESENTATION) {
+        s->lease = 0;
+        s->frame_width = s->frame_height = 0;
+      }
       return NULL;
     }
     return result;
@@ -819,8 +919,10 @@ static napi_value invoke(napi_env env, napi_callback_info info) {
       return NULL;
     hvir_terminal_result code = hvir_terminal_release_frame(h->native, id, serial);
     binding_state *s = *state_link(h, id);
-    if (s && s->lease == serial && (code == HVIR_OK || code == HVIR_PRESENTATION))
+    if (s && s->lease == serial && (code == HVIR_OK || code == HVIR_PRESENTATION)) {
       s->lease = 0;
+      s->frame_width = s->frame_height = 0;
+    }
     return outcome(env, code);
   }
   hvir_terminal_result code = hvir_terminal_destroy(h->native, id);
@@ -836,7 +938,7 @@ static napi_value invoke(napi_env env, napi_callback_info info) {
 static napi_value initialize(napi_env env, napi_value exports) {
   static const char *names[] = {"open",         "createBegin", "feed", "resize", "inspect",
                                 "read",         "drain",       "key",  "event",  "takeFrame",
-                                "releaseFrame", "destroy",     "close", "visibility", "copyFrame", "presentationMode", "rendererInfo", "input", "link", "selection", "extractBegin", "extractNext", "extractFinish", "extractClose", "linkCurrent", "linkRowBegin", "appearance"};
+                                "releaseFrame", "destroy",     "close", "visibility", "copyFrame", "presentationMode", "rendererInfo", "input", "link", "selection", "extractBegin", "extractNext", "extractFinish", "extractClose", "linkCurrent", "linkRowBegin", "appearance", "retireFrameBegin", "retireFrameStatus"};
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
     napi_value function;
     if (!checked(env, napi_create_function(env, names[i], NAPI_AUTO_LENGTH, invoke,
@@ -844,6 +946,11 @@ static napi_value initialize(napi_env env, napi_value exports) {
         !put(env, exports, names[i], function))
       return NULL;
   }
+  napi_value subscribe;
+  if (!checked(env, napi_create_function(env, "subscribeFrameReady", NAPI_AUTO_LENGTH,
+                                        subscribe_frame_ready, NULL, &subscribe)) ||
+      !put(env, exports, "subscribeFrameReady", subscribe))
+    return NULL;
   return hvir_query_binding_register(env, exports) ? exports : NULL;
 }
 NAPI_MODULE(hvir_native_terminal_host, initialize)
