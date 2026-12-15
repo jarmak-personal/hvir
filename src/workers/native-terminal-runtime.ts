@@ -187,9 +187,10 @@ export function runNativeTerminalHost(
   }
   const execute = async (
     command: NativeTerminalCommand,
+    requestId: number,
     cancelled: () => boolean,
   ): Promise<unknown> => {
-    const state = 'state' in command ? command.state : 'prepare'
+    const state = 'state' in command ? command.state : `prepare:${requestId}`
     switch (command.kind) {
       case 'shutdown':
         if (states.size || frames.size || creating)
@@ -548,7 +549,7 @@ export function runNativeTerminalHost(
     }
     const pending = { cancelled: false }
     requests.set(value.id, pending)
-    void execute(value.command, () => pending.cancelled)
+    void execute(value.command, value.id, () => pending.cancelled)
       .then(
         (result) =>
           port.postMessage({

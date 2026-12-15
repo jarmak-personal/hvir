@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events'
+import type { NativeTerminalHostMessage } from '../../src/shared/native-terminal'
 import type { Frame, Status } from '@hvir/native-terminal/engine'
 
 export function status(): Status {
@@ -50,5 +52,32 @@ export function frame(): Frame {
     planeCount: 0,
     planes: [],
     surface: Buffer.from([1, 2, 3, 4]),
+  }
+}
+
+export interface Call {
+  id: number
+  operation: string
+  args: unknown[]
+}
+export class Engine extends EventEmitter {
+  readonly calls: Call[] = []
+  postMessage(call: Call): void {
+    this.calls.push(structuredClone(call))
+  }
+}
+export class Port extends EventEmitter {
+  readonly messages: NativeTerminalHostMessage[] = []
+  postMessage(message: NativeTerminalHostMessage): void {
+    this.messages.push(structuredClone(message))
+  }
+  send(id: number, command: unknown, epoch = 'epoch'): void {
+    this.emit('message', { data: { kind: 'request', epoch, id, command } })
+  }
+  cancel(id: number): void {
+    this.emit('message', { data: { kind: 'cancel', epoch: 'epoch', id } })
+  }
+  result(id: number) {
+    return this.messages.find((message) => message.kind === 'result' && message.id === id)
   }
 }

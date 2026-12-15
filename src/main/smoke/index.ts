@@ -436,7 +436,17 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     })
     recordSmokePhase('scenario-active')
     if (await verifyDevelopmentPerformanceMode(win, mode)) return 0
-    if (await verifyAgentWorkbench(win, dependencies, host, context, supervisor)) return 0
+    if (
+      await verifyAgentWorkbench(
+        win,
+        dependencies,
+        host,
+        context,
+        supervisor,
+        native.ipc.nativeTerminals,
+      )
+    )
+      return 0
     if (await verifyExtensionScenario(win, dependencies, host, context, supervisor))
       return 0
     if (mode === 'renderer-recovery') {

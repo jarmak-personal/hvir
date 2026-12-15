@@ -137,7 +137,8 @@ jobs:
       - name: Run production Electron workflow
         env:
           HVIR_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/hvir-smoke-artifacts/production
-        run: xvfb-run -a npm run smoke
+        # The suite deliberately crashes sandboxed guests and renderers.
+        run: ulimit -c 0 && xvfb-run -a npm run smoke
 
       - name: Run development renderer Performance Timeline containment
         env:
