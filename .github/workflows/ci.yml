@@ -118,6 +118,22 @@ jobs:
       - name: Prepare native Ghostty for Electron smoke
         run: npm run native:prepare
 
+      - name: Allow sandboxed Electron user namespaces on restricted Ubuntu runners
+        run: |
+          restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -r "$restriction" && "$(<"$restriction")" == 1 ]]; then
+            electron="$GITHUB_WORKSPACE/node_modules/electron/dist/electron"
+            [[ -x "$electron" && "$electron" =~ ^/[a-zA-Z0-9_./-]+$ ]] || exit 1
+            # Mirror build/linux/hvir.apparmor for the unpackaged binary on this ephemeral VM.
+            sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile "hvir-ci-electron" "$electron" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
+
       - name: Run production Electron workflow
         env:
           HVIR_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/hvir-smoke-artifacts/production

@@ -90,6 +90,22 @@ describe('CI workflow', () => {
     })
   })
 
+  it('scopes the Ubuntu sandbox permission to the unpackaged Electron before smoke', () => {
+    const steps = workflow.jobs['electron-smoke']!.steps.map((step) => step.run ?? '')
+    const profile = steps.findIndex((step) => step.includes('sudo apparmor_parser -r'))
+    expect(profile).toBeGreaterThan(steps.indexOf('npm run native:prepare'))
+    expect(profile).toBeLessThan(steps.indexOf('xvfb-run -a npm run smoke'))
+    expect(steps[profile]).toContain('apparmor_restrict_unprivileged_userns')
+    expect(steps[profile]).toContain(
+      'electron="$GITHUB_WORKSPACE/node_modules/electron/dist/electron"',
+    )
+    expect(steps[profile]).toContain('profile "hvir-ci-electron" "$electron"')
+    expect(steps[profile]).toContain('userns,')
+    expect(steps.join('\n')).not.toMatch(
+      /--no-sandbox|ELECTRON_DISABLE_SANDBOX|sysctl -w/,
+    )
+  })
+
   it('runs only for pull-request candidates on main and epic branches', () => {
     expect(workflowSource).toMatch(/^on:\n {2}pull_request:\n/m)
     expect(workflowSource).toContain("      - 'epic/**'")
