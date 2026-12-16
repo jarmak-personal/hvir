@@ -929,11 +929,20 @@ export async function verifyExtensionContributions(
     await win.webContents.executeJavaScript(
       "[...document.querySelectorAll('.terminal-new-menu strong')].find(node => node.textContent.trim() === 'Shell').closest('button').click()",
     )
+    // The extension context sees a live PTY before the renderer finishes binding
+    // the pane and focusing its input. A late launch focus would steal Tab.
     await controls.wait(
       () =>
-        extensions.contexts!.sessions(renderer).length > before &&
-        dom("!document.querySelector('.terminal-new-menu')"),
-      'exact live Shell and closed launch menu',
+        extensions.contexts!.sessions(renderer).length === before + 1 &&
+        dom(`(() => {
+          const live = document.querySelectorAll('.terminal-surface[data-terminal-status^="pid "]');
+          const active = [...live].find(surface => surface.matches('.active.visible'));
+          return live.length === ${before + 1} &&
+            !document.querySelector('.terminal-new-menu') &&
+            document.hasFocus() &&
+            active?.querySelector('.native-terminal-pane textarea') === document.activeElement;
+        })()`),
+      'new Shell bound and focused with launch menu closed',
     )
   }
   async function request(
