@@ -266,6 +266,15 @@ export async function verifyExtensionRailGeometry(
         )
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' })
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' })
+        await wait(
+          async () =>
+            (await win.webContents.executeJavaScript(`(() => {
+              const button = document.querySelector('.terminal-rail-header .extension-terminal-items button:last-child');
+              return document.hasFocus() && button && document.activeElement !== button &&
+                document.activeElement !== document.body && document.activeElement?.matches(':focus-visible');
+            })()`)) === true,
+          `native Tab advanced beyond the last contribution: ${theme} ${variant}`,
+        )
         win.webContents.sendInputEvent({
           type: 'keyDown',
           keyCode: 'Tab',
