@@ -589,9 +589,7 @@ describe('contained native qualification Ozone forwarding', () => {
         },
       )
       expect(result.status).toBe(1)
-      expect(result.stderr).toContain(
-        'requires Linux native-terminal-workbench|capacity and x11|wayland',
-      )
+      expect(result.stderr).toContain('requires Linux and x11|wayland')
     },
   )
 })

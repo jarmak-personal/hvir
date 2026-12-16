@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import type { CapacityTerminalComparisonMeasurement as Measurement } from './capacity-terminal-comparison'
+import type { CapacityTerminalMeasurement as Measurement } from './capacity-terminal-measurement'
 import { nativeTerminalViewRect } from './native-terminal-browser-coordinates'
 import { matchesCapacityFrameColor } from './capacity-frame-observation'
 

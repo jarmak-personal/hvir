@@ -1,10 +1,5 @@
 import type { Disposer } from '../../../shared'
-import type {
-  TerminalPane,
-  NativeTerminalPanePort,
-  TerminalSelectionCapability,
-} from './terminal-pane'
-type MenuPane = TerminalPane | NativeTerminalPanePort
+import type { TerminalPane } from './terminal-pane'
 
 /** Revocable access to one exact live terminal pane for its host-owned menu. */
 export interface TerminalContextMenuTarget {
@@ -20,34 +15,16 @@ export interface TerminalContextMenuTarget {
 }
 
 function createTerminalContextMenuTarget(options: {
-  readonly pane: MenuPane
+  readonly pane: TerminalPane
   readonly isCurrent: () => boolean
   readonly focusOwner: () => void
   readonly clearOwner: () => void
   readonly resetOwner: () => void
   readonly subscribe: (callback: () => void) => Disposer
 }): TerminalContextMenuTarget {
-  const selection: TerminalSelectionCapability = options.pane.selection ?? {
-    status: () =>
-      Promise.resolve({ hasSelection: (options.pane as TerminalPane).hasSelection() }),
-    read: () => Promise.resolve((options.pane as TerminalPane).getSelection()),
-    selectAll: () => {
-      ;(options.pane as TerminalPane).selectAll()
-      return Promise.resolve()
-    },
-    clear: () => {
-      ;(options.pane as TerminalPane).clear()
-      return Promise.resolve()
-    },
-    reset: () => {
-      ;(options.pane as TerminalPane).reset()
-      return Promise.resolve()
-    },
-  }
-  const capability = options.pane.selection
-  const current = () =>
-    options.isCurrent() && (!capability || options.pane.selection === capability)
-  const act = (action: (pane: MenuPane) => void): boolean => {
+  const selection = options.pane.selection
+  const current = () => options.isCurrent() && options.pane.selection === selection
+  const act = (action: (pane: TerminalPane) => void): boolean => {
     if (!current()) return false
     action(options.pane)
     return true
@@ -90,7 +67,7 @@ function createTerminalContextMenuTarget(options: {
 
 /** Owns and revokes menu authority independently from a pane's retained presentation. */
 export class TerminalContextMenuOwner {
-  private pane?: MenuPane
+  private pane?: TerminalPane
   private ptyId?: string
   private focusOwner: () => void = () => undefined
   private clearOwner: () => void = () => undefined
@@ -119,7 +96,7 @@ export class TerminalContextMenuOwner {
   }
 
   bind(
-    pane: MenuPane,
+    pane: TerminalPane,
     ptyId: string,
     focusOwner: () => void,
     owners: Readonly<{ clear: () => void; reset: () => void }> = {
@@ -145,7 +122,7 @@ export class TerminalContextMenuOwner {
     this.notify()
   }
 
-  private owns(pane: MenuPane, ptyId: string): boolean {
+  private owns(pane: TerminalPane, ptyId: string): boolean {
     return this.pane === pane && this.ptyId === ptyId && this.available()
   }
 

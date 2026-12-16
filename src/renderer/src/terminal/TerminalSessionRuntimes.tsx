@@ -131,8 +131,6 @@ export function TerminalSessionRuntimes({
                 (session.pane === 'primary' ? primaryActiveId : secondaryActiveId)
             }
             active={presented && session.id === activeId}
-            modifiedKeyProtocol={provider.terminalInput.modifiedKeyProtocol}
-            metaEnterAliasesControl={provider.terminalInput.metaEnterAliasesControl}
             themeOverride={terminalTheme}
             lightThemeId={terminalLightThemeId}
             darkThemeId={terminalDarkThemeId}

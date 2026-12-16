@@ -7,6 +7,8 @@ import {
 } from '../../shared'
 import type { WindowHealthDiagnostic } from '../health/workbench-health-events'
 
+import { validStartupFacts, type NativeStartupFacts } from './native-terminal-startup'
+
 export type DiagnosticHostKind = 'local' | 'ssh'
 export type DiagnosticLaunchMode = 'fresh' | 'resume' | 'fork'
 export type ApplicationDiagnosticKind =
@@ -21,6 +23,7 @@ export type DiagnosticIpcChannel = IpcInvokeChannel | IpcSendChannel
 
 export type RuntimeDiagnosticEvent =
   | { readonly kind: ApplicationDiagnosticKind }
+  | ({ readonly kind: 'application-native-terminal-failed' } & NativeStartupFacts)
   | {
       readonly kind: 'pty-spawned' | 'pty-spawn-failed'
       readonly hostKind: DiagnosticHostKind
@@ -104,6 +107,15 @@ export function materializeDiagnosticEvent(
   }
   let stored: StoredDiagnosticEvent
   switch (event.kind) {
+    case 'application-native-terminal-failed':
+      stored = {
+        ...base,
+        stage: event.stage,
+        appVersion: event.appVersion,
+        electron: event.electron,
+        compositing: event.compositing,
+      }
+      break
     case 'pty-spawned':
     case 'pty-spawn-failed':
       stored = { ...base, hostKind: event.hostKind, launchMode: event.launchMode }
@@ -241,6 +253,12 @@ function isStoredDiagnosticEvent(value: unknown): value is StoredDiagnosticEvent
   }
   const keys = new Set(Object.keys(value))
   for (const common of COMMON_KEYS) keys.delete(common)
+  if (kind === 'application-native-terminal-failed') {
+    return (
+      exactFields(keys, ['stage', 'appVersion', 'electron', 'compositing']) &&
+      validStartupFacts(value)
+    )
+  }
   if (kind === 'pty-spawned' || kind === 'pty-spawn-failed') {
     return exactFields(keys, ['hostKind', 'launchMode']) && isPtyFields(value)
   }
@@ -336,6 +354,7 @@ const COMMON_KEYS = [
 
 const DIAGNOSTIC_KINDS = new Set<RuntimeDiagnosticEvent['kind']>([
   'application-starting',
+  'application-native-terminal-failed',
   'application-ready',
   'application-shutdown-starting',
   'application-shutdown-completed',

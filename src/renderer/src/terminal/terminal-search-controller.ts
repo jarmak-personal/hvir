@@ -1,6 +1,5 @@
 import type { Disposer } from '../../../shared'
-import { legacyTerminalRetainedQuery } from './terminal-retained-query'
-import { isNativeTerminalPane, type TerminalRuntimePane } from './terminal-pane'
+import type { TerminalPane } from './terminal-pane'
 import type {
   TerminalRetainedQueryCapability,
   TerminalRetainedQuery,
@@ -28,7 +27,7 @@ const CLOSED_SEARCH: TerminalSearchSnapshot = {
 
 /** Owns one pane's live query and one selected occurrence, never a result list. */
 export class TerminalSearchController {
-  private pane?: TerminalRuntimePane
+  private pane?: TerminalPane
   private capability?: TerminalRetainedQueryCapability
   private result?: TerminalRetainedQuery
   private resultUpdates?: Disposer
@@ -47,7 +46,7 @@ export class TerminalSearchController {
   constructor(
     private readonly restoreFocus: () => void,
     private readonly extractRegion: (
-      pane: TerminalRuntimePane,
+      pane: TerminalPane,
       signal: AbortSignal,
     ) => Promise<string>,
   ) {}
@@ -58,13 +57,11 @@ export class TerminalSearchController {
       this.listeners.delete(listener)
     }
   }
-  bind(pane: TerminalRuntimePane): void {
+  bind(pane: TerminalPane): void {
     if (this.pane === pane) return
     this.revoke()
     this.pane = pane
-    this.capability =
-      pane.retained ??
-      (!isNativeTerminalPane(pane) ? legacyTerminalRetainedQuery(pane) : undefined)
+    this.capability = pane.retained
   }
   setAvailable(available: boolean): void {
     this.available = available
@@ -210,9 +207,6 @@ export class TerminalSearchController {
     return extraction.finally(() => {
       if (this.extractionAbort === controller) this.extractionAbort = undefined
     })
-  }
-  retainedBufferChanged(): void {
-    this.refresh()
   }
   private startSearch(selectInitial: boolean): void {
     this.releaseResult()

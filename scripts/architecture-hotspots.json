@@ -148,14 +148,6 @@
       "reconsiderWhen": "Target selection and file creation confirmation become independently activated actions with separate operation authority."
     },
     {
-      "path": "test/ghostty-terminal-pane-lifecycle.test.tsx",
-      "kind": "durable",
-      "maxLines": 1195,
-      "owner": "Ghostty terminal pane lifecycle tests",
-      "rationale": "The suite exercises the pane's single listener and resource lifetime through its immediate runtime boundary.",
-      "reconsiderWhen": "Canvas materialization and listener/disposal ownership split into independent production lifetimes with distinct runtime ports."
-    },
-    {
       "path": "test/git-engine.test.ts",
       "kind": "durable",
       "maxLines": 1172,

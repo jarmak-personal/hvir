@@ -36,18 +36,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## ghostty-web
+## Terminal link detection
 
-Source: <https://github.com/coder/ghostty-web>
-
-hvir currently consumes a provenance-recorded artifact from its bounded
-[ghostty-web compatibility fork](https://github.com/jarmak-personal/ghostty-web/releases/tag/hvir-v0.4.0-20).
-That artifact retains ghostty-web's upstream license and authorship.
-
-The fork maintains hvir's demand-driven rendering, terminal presentation lifecycle, and
-structured terminal-event compatibility in source. Those modifications are maintained by
-hvir contributors, not by Coder or the Ghostty project, and hvir consumes the resulting
-immutable artifact without modifying it during installation.
+URL detection in `src/shared/terminal-link-targets.ts` derives from [ghostty-web](https://github.com/coder/ghostty-web), via the [compatibility fork](https://github.com/jarmak-personal/ghostty-web/releases/tag/hvir-v0.4.0-20) at `18fc0d2bddb0`.
 
 MIT License
 
@@ -112,8 +103,7 @@ The copyright/license for each individual theme belongs to the author of that th
 
 Source: <https://github.com/ghostty-org/ghostty>
 
-ghostty-web includes a WebAssembly build of Ghostty's terminal core, which hvir
-redistributes as part of its terminal implementation.
+hvir distributes the native Ghostty terminal core with the application.
 
 MIT License
 

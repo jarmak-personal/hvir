@@ -3,7 +3,7 @@ import { vi } from 'vitest'
 import { terminalThemeForAppearance } from '../../src/renderer/src/terminal/terminal-palette'
 import { asHarnessProfileId, localPath } from '../../src/shared'
 
-export function ghosttyLifecycleRuntimeOptions() {
+export function terminalLifecycleRuntimeOptions() {
   return {
     sessionId: 'terminal-1',
     profileId: asHarnessProfileId('claude-code-default'),
@@ -25,8 +25,6 @@ export function ghosttyLifecycleRuntimeOptions() {
     active: true,
     presented: true,
     presentation: 'visible',
-    modifiedKeyProtocol: 'modify-other-keys',
-    metaEnterAliasesControl: true,
     composerSubmitMode: 'enter',
     lightThemeId: 'hvir-default-light',
     darkThemeId: 'hvir-default-dark',
@@ -55,15 +53,4 @@ export function ghosttyLifecycleRuntimeOptions() {
   } as const
 }
 
-export { ghosttyLifecycleRuntimeOptions as runtimeOptions }
-
-// Keep scripted lifecycle responses scoped to launch; the main-owned engine
-// selection query is a distinct immediate transport operation.
-export function webInvoke(
-  dispatch: (channel: string, request: unknown) => Promise<unknown>,
-) {
-  return (channel: string, request: unknown): Promise<unknown> =>
-    channel === 'native-terminal:enabled'
-      ? Promise.resolve(false)
-      : dispatch(channel, request)
-}
+export { terminalLifecycleRuntimeOptions as runtimeOptions }

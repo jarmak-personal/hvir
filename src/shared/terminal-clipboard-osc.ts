@@ -26,14 +26,14 @@ export type ClipboardOscDecision =
 
 export interface ClipboardOscWrite {
   readonly selection: string
-  /** Still base64 as ghostty-web parsed it; the engine does not decode payloads. */
+  /** Encoded OSC 52 payload. */
   readonly data: string
 }
 
 /**
  * Decide whether an OSC 52 write hvir will honor, and what text it means.
  *
- * ghostty-web parses the escape sequence but leaves the payload base64-encoded,
+ * The terminal parser leaves the payload base64-encoded,
  * so decoding happens here. The payload originates on whatever host the terminal
  * is attached to, making this a trust boundary: it is bounded and validated
  * before decoding, and only the decoded text crosses toward the clipboard.

@@ -182,7 +182,10 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
             Buffer.byteLength(text),
           )
         : 0
-    const same = admitted.filter((p) => p.state === state)
+    // Each create reserves a distinct future state. Only the shared budgets
+    // apply until the worker assigns that state its own ID.
+    const same =
+      command.kind === 'create' ? [] : admitted.filter((p) => p.state === state)
     if (
       this.pending.size + this.waiting.size >=
         limits.commands -

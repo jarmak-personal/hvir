@@ -80,7 +80,6 @@ import { verifyWorkspaceRemoteWorkflow } from './workspace-remote'
 import { workspaceCloseSmokeCommands } from './workspace-close'
 import {
   joinHostPath,
-  localPath,
   type Disposer,
   type EchoWorkerProtocol,
   type GitWorkerProtocol,
@@ -413,7 +412,8 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       stopSmokeWatch = undefined
     })
     recordSmokePhase('watch-active')
-    prepareAgentSmoke(dependencies, host, sessionsObservation.context, supervisor)
+    const context = sessionsObservation.context
+    prepareAgentSmoke(dependencies, host, context, supervisor)
     const windowLifetime = await createSmokeWindow(
       dependencies,
       cleanup,
@@ -441,12 +441,13 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         win,
         dependencies,
         host,
-        sessionsObservation.context,
+        context,
         supervisor,
+        native.ipc.nativeTerminals,
       )
     )
       return 0
-    if (await verifyExtensionScenario(win, dependencies, host, sessionsObservation))
+    if (await verifyExtensionScenario(win, dependencies, host, context, supervisor))
       return 0
     if (mode === 'renderer-recovery') {
       const result = await verifyRendererRecoveryScenario({
@@ -468,6 +469,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     }
     if (mode === 'sessions-projection') {
       const result = await verifySessionsProjectionScenario({
+        native: native.ipc.nativeTerminals,
         win,
         initialOwner: rendererResources.currentOwner(win.webContents.id),
         resources: rendererResources,
@@ -487,9 +489,6 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         supervisor,
         host,
         provider: sessionsPresentationSmokeProvider,
-        captureDirectory: process.env.HVIR_SESSIONS_CAPTURE_DIR
-          ? localPath(process.env.HVIR_SESSIONS_CAPTURE_DIR)
-          : undefined,
       })
       console.log(`[smoke] Sessions projection OK (${result})`)
       console.log('HVIR_SMOKE_OK')
@@ -651,6 +650,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         supervisor,
         recordSmokeCheckpoint,
         smokeRoot,
+        native.ipc.nativeTerminals,
       )
       console.log(`[smoke] terminal presentation lifecycle OK (${presentation})`)
       console.log('HVIR_SMOKE_OK')

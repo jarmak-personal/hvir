@@ -68,7 +68,6 @@ jobs:
           node scripts/native-terminal/package.mts "$TARGET" out/native-sdk/artifact out/native-terminal
       - name: Build candidate package without publication
         env:
-          HVIR_PACKAGE_NATIVE_TERMINAL: '1'
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'

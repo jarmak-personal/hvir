@@ -1,9 +1,5 @@
 import { TerminalContextMenuOwner } from './terminal-context-menu-target'
-import type {
-  TerminalPane,
-  NativeTerminalPanePort,
-  TerminalRuntimePane,
-} from './terminal-pane'
+import type { TerminalPane } from './terminal-pane'
 import { TerminalPaneEventCoordinator } from './terminal-pane-event-coordinator'
 import { TerminalSearchController } from './terminal-search-controller'
 import type { TerminalSemanticRegionDirection } from './terminal-semantic-regions'
@@ -13,8 +9,8 @@ export class TerminalRuntimeInteractions {
   readonly paneEvents: TerminalPaneEventCoordinator
   readonly search: TerminalSearchController
   private selected = false
-  private pane?: TerminalRuntimePane
-  private selectionPane?: NativeTerminalPanePort
+  private pane?: TerminalPane
+  private selectionPane?: TerminalPane
   private readonly contextMenu: TerminalContextMenuOwner
 
   constructor(
@@ -57,23 +53,6 @@ export class TerminalRuntimeInteractions {
   }
 
   bind(pane: TerminalPane, ptyId: string): void {
-    this.selectionPane = undefined
-    this.pane = pane
-    this.search.bind(pane)
-    this.synchronizeAvailability()
-    this.contextMenu.bind(pane, ptyId, this.focusOwner, {
-      clear: () => {
-        this.search.close(false)
-        this.paneEvents.clear()
-      },
-      reset: () => {
-        this.search.close(false)
-        this.paneEvents.clear()
-      },
-    })
-  }
-
-  bindSelection(pane: NativeTerminalPanePort, ptyId: string): void {
     if (pane.retained) {
       this.pane = pane
       this.search.bind(pane)
@@ -97,10 +76,6 @@ export class TerminalRuntimeInteractions {
     if (this.pane && this.selected && this.canFocus()) {
       void this.paneEvents.navigate(direction, this.pane)
     }
-  }
-
-  retainedBufferChanged(): void {
-    this.search.retainedBufferChanged()
   }
 
   revoke(clearRegions: boolean): void {

@@ -11,9 +11,15 @@ import {
 /** Candidate selection cannot turn an installed app into a development-code loader. */
 export async function nativeTerminalLibraryForStartup(
   packaged: boolean,
-): Promise<string | undefined> {
-  if (!packaged) return process.env['HVIR_NATIVE_TERMINAL_LIBRARY']
-  if (process.env['HVIR_NATIVE_TERMINAL'] !== '1') return
+): Promise<string> {
+  if (!packaged) {
+    const library = process.env['HVIR_NATIVE_TERMINAL_LIBRARY']
+    if (!library)
+      throw new Error(
+        'Native terminal library missing. Run npm run native:prepare and npm run dev.',
+      )
+    return library
+  }
   return verifyPackagedNativeTerminal(
     process.resourcesPath,
     process.platform,

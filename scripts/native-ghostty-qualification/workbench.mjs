@@ -1,4 +1,4 @@
-/* global window, document, performance, GhosttyWeb, URL, TextEncoder, crypto, setTimeout, setInterval, clearInterval, requestAnimationFrame, WheelEvent */
+/* global window, document, performance, TextEncoder, crypto, setTimeout, setInterval, clearInterval, requestAnimationFrame, WheelEvent */
 import {
   RESET,
   burst,
@@ -11,8 +11,7 @@ import {
 const api = window.qualification
 const status = document.querySelector('#status')
 const surface = document.querySelector('#surface')
-let terminal,
-  settings,
+let settings,
   nativeGeometry,
   lastFrame,
   frameCount = 0,
@@ -36,10 +35,7 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 async function write(bytes) {
-  if (!terminal) return api.call('feed', bytes)
-  const started = performance.now()
-  terminal.write(bytes)
-  return performance.now() - started
+  return api.call('feed', bytes)
 }
 async function drawAfter(previous) {
   const deadline = performance.now() + 5000
@@ -52,49 +48,24 @@ async function drawAfter(previous) {
   await new Promise((resolve) => requestAnimationFrame(resolve))
 }
 async function snapshot(viewport = false) {
-  if (!terminal) return normalize(await api.call('snapshot', viewport))
-  if (!viewport) {
-    terminal.selectAll()
-    const text = terminal.getSelection()
-    terminal.clearSelection()
-    return normalize(text)
-  }
-  const buffer = terminal.buffer.active
-  return normalize(
-    Array.from(
-      { length: 30 },
-      (_, index) =>
-        buffer.getLine(buffer.viewportY + index)?.translateToString(true) ?? '',
-    ).join('\n'),
-  )
+  return normalize(await api.call('snapshot', viewport))
 }
 async function binding(name) {
-  if (!terminal) return api.call('binding', name)
-  if (name === 'scroll_to_top') terminal.scrollToTop()
-  else if (name === 'scroll_to_bottom') terminal.scrollToBottom()
-  else if (name === 'scroll_page_up') terminal.scrollPages(-1)
-  else if (name === 'scroll_page_down') terminal.scrollPages(1)
-  terminal.requestRender(true)
-  return true
+  return api.call('binding', name)
 }
 async function grid(cols) {
   currentCols = cols
   const before = frameCount
-  if (!terminal) {
-    nativeGeometry = await api.call('resize', cols, 30)
-    const deadline = performance.now() + 5000
-    while (
-      !lastFrame ||
-      lastFrame.width !== nativeGeometry.width ||
-      lastFrame.height !== nativeGeometry.height
-    ) {
-      if (performance.now() > deadline)
-        throw new Error('No native frame with requested dimensions')
-      await delay(4)
-    }
-  } else {
-    terminal.resize(cols, 30)
-    terminal.requestRender(true)
+  nativeGeometry = await api.call('resize', cols, 30)
+  const deadline = performance.now() + 5000
+  while (
+    !lastFrame ||
+    lastFrame.width !== nativeGeometry.width ||
+    lastFrame.height !== nativeGeometry.height
+  ) {
+    if (performance.now() > deadline)
+      throw new Error('No native frame with requested dimensions')
+    await delay(4)
   }
   await drawAfter(before)
 }
@@ -139,7 +110,6 @@ async function prepare() {
   await binding('scroll_to_bottom')
   const before = frameCount
   await write(RESET)
-  if (terminal) terminal.requestRender(true)
   await drawAfter(before)
   await delay(100)
 }
@@ -348,60 +318,26 @@ try {
   settings = await api.call('initialize')
   document.querySelector('#title').textContent =
     `${settings.engine} · Menlo 14 · 100×30 · ${settings.interactive ? 'interactive scroll demo' : 'fixed qualification workloads'}`
-  if (settings.engine === 'web') {
-    document.querySelector('#native').remove()
-    await GhosttyWeb.init({
-      wasmUrl: new URL(
-        '../../node_modules/ghostty-web/dist/ghostty-vt.wasm',
-        import.meta.url,
-      ),
-    })
-    terminal = new GhosttyWeb.Terminal({
-      cols: 100,
-      rows: 30,
-      fontFamily: 'Menlo',
-      fontSize: 14,
-      scrollbackBytes: 10000000,
-      cursorBlink: false,
-      smoothScrollDuration: 0,
-    })
-    terminal.onRender(() => {
-      const canvas = surface.querySelector('canvas')
-      frame({ width: canvas.width, height: canvas.height })
-    })
-    terminal.open(surface)
-    const canvas = surface.querySelector('canvas')
-    await api.call('geometry', {
-      cols: 100,
-      rows: 30,
-      width: canvas.width,
-      height: canvas.height,
-      scale: window.devicePixelRatio,
-      font: 'Menlo',
-      fontSize: 14,
-    })
-  } else {
-    nativeGeometry = settings.geometry
-    surface.addEventListener(
-      'wheel',
-      (event) => {
-        event.preventDefault()
-        const pixels =
-          event.deltaMode === 1
-            ? nativeGeometry.cellHeight / 2
-            : event.deltaMode === 2
-              ? nativeGeometry.height / 2
-              : 1
-        wheelPending = api.call(
-          'scroll',
-          -event.deltaX * pixels * 2,
-          -event.deltaY * pixels * 2,
-        )
-        wheelPending.catch((error) => void api.call('fail', String(error)))
-      },
-      { passive: false },
-    )
-  }
+  nativeGeometry = settings.geometry
+  surface.addEventListener(
+    'wheel',
+    (event) => {
+      event.preventDefault()
+      const pixels =
+        event.deltaMode === 1
+          ? nativeGeometry.cellHeight / 2
+          : event.deltaMode === 2
+            ? nativeGeometry.height / 2
+            : 1
+      wheelPending = api.call(
+        'scroll',
+        -event.deltaX * pixels * 2,
+        -event.deltaY * pixels * 2,
+      )
+      wheelPending.catch((error) => void api.call('fail', String(error)))
+    },
+    { passive: false },
+  )
   if (settings.interactive) await interactive()
   else await benchmark()
 } catch (error) {

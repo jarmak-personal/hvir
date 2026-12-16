@@ -48,6 +48,20 @@ describe('native application layout authority before presentation effects', () =
     expect(f.sessions.remove).not.toHaveBeenCalled()
   })
 
+  it('discards a late producer inspection when its view detaches', async () => {
+    const f = fixture()
+    await f.app.attach('session', f.owner, f.frame)
+    const status = await f.host.inspectProducer()
+    const pending = deferred<typeof status>()
+    f.host.inspectProducer.mockClear().mockReturnValueOnce(pending.promise)
+    const update = f.app.update('view', f.owner, f.layout)
+    await vi.waitFor(() => expect(f.host.inspectProducer).toHaveBeenCalledOnce())
+    await f.app.detach('view', f.owner)
+    pending.resolve(status)
+    await expect(update).resolves.toBeUndefined()
+    expect(f.ptys.resize).not.toHaveBeenCalled()
+  })
+
   it('cannot apply an old hide after destructive removal retires its view', async () => {
     const f = fixture(),
       physicalBlur = deferred<NativeTerminalInputResult>()
@@ -56,12 +70,14 @@ describe('native application layout authority before presentation effects', () =
     f.host.input.mockClear().mockReturnValueOnce(physicalBlur.promise)
     f.presenter.update.mockClear()
     const hiding = f.app.update('view', f.owner, { ...f.layout, visible: false })
-    const rejected = expect(hiding).rejects.toThrow('native-view-foreign')
     await vi.waitFor(() => expect(f.host.input).toHaveBeenCalledOnce())
     const removing = f.app.remove('session', 'instance')
     physicalBlur.resolve(emptyResult)
-    await rejected
+    await expect(hiding).resolves.toBeUndefined()
     await removing
+    await expect(
+      f.app.update('view', f.owner, { ...f.layout, visible: false }),
+    ).rejects.toThrow('native-view-foreign')
     expect(f.presenter.update).not.toHaveBeenCalled()
     expect(f.presenter.detach).toHaveBeenCalledExactlyOnceWith('view')
     expect(f.sessions.remove).toHaveBeenCalledOnce()

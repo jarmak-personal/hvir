@@ -52,7 +52,6 @@ beforeEach(() => {
   mocks.packaged = false
   Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
   vi.stubEnv('HVIR_NATIVE_TERMINAL_LIBRARY', '/trusted/libghostty')
-  vi.stubEnv('HVIR_NATIVE_TERMINAL', '')
   vi.stubEnv('HVIR_NATIVE_TERMINAL_DEVICE', 'default')
   vi.stubEnv('HVIR_NATIVE_TERMINAL_PRESENTATION', 'auto')
 })
@@ -87,7 +86,7 @@ describe('trusted native Linux application startup', () => {
     scopes.activateOwner(7)
     const terminals = await installTerminalApplication(
       runtime,
-      { recordPty: () => undefined },
+      { recordPty: () => undefined, recordNativeStartupFailure: () => undefined },
       {
         recordIdentity: () => Promise.resolve(true),
         cancelIdentityRegistration: () => undefined,
@@ -139,7 +138,7 @@ describe('trusted native Linux application startup', () => {
         senderFrame: frame,
         sender: { id: 7, mainFrame: frame },
       } as Electron.IpcMainEvent
-      const native = terminals.nativeTerminals!
+      const native = terminals.nativeTerminals
       const target = native.targets.create(
         frame,
         () => true,
@@ -191,7 +190,6 @@ describe('trusted native Linux application startup', () => {
     'refuses a %s packaged payload before native construction or a PTY, ignoring the developer override',
     async (kind) => {
       mocks.packaged = true
-      vi.stubEnv('HVIR_NATIVE_TERMINAL', '1')
       vi.stubEnv('HVIR_NATIVE_TERMINAL_LIBRARY', '/developer/override-must-not-load')
       packagedResources = await realpath(
         await mkdtemp(join(tmpdir(), 'hvir-native-startup-')),
@@ -232,7 +230,7 @@ describe('trusted native Linux application startup', () => {
       device: { kind: 'default' },
       presentationMode: 'pixels',
     })
-    owner!.dispose()
+    owner.dispose()
   })
   it('selects the local device and initial pixels before constructing a lazy native process', async () => {
     vi.stubEnv('HVIR_NATIVE_TERMINAL_DEVICE', '/dev/dri/renderD128')
@@ -248,7 +246,7 @@ describe('trusted native Linux application startup', () => {
         presentationMode: 'pixels',
       },
     )
-    owner!.dispose()
+    owner.dispose()
     expect(mocks.dispose).toHaveBeenCalledOnce()
   })
   it('rejects an explicit unsupported selection before creating native state', async () => {
@@ -258,16 +256,11 @@ describe('trusted native Linux application startup', () => {
     )
     expect(mocks.start).not.toHaveBeenCalled()
   })
-  it('retains default and packaged startup without opening the native path', async () => {
+  it('requires prepared development assets before opening a terminal', async () => {
     vi.stubEnv('HVIR_NATIVE_TERMINAL_LIBRARY', '')
-    await expect(
-      createNativeTerminalApplication(ptys(), () => true),
-    ).resolves.toBeUndefined()
-    vi.stubEnv('HVIR_NATIVE_TERMINAL_LIBRARY', '/trusted/libghostty')
-    mocks.packaged = true
-    await expect(
-      createNativeTerminalApplication(ptys(), () => true),
-    ).resolves.toBeUndefined()
+    await expect(createNativeTerminalApplication(ptys(), () => true)).rejects.toThrow(
+      'npm run native:prepare',
+    )
     expect(mocks.start).not.toHaveBeenCalled()
   })
 })

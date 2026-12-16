@@ -157,12 +157,13 @@ export function TerminalContextMenu({
     void readText().then(
       (value) => {
         if (!acceptAsyncResult(actionRequest)) return
+        // Native input requires the terminal focus event to precede paste.
+        controller.dismiss(true)
         if (value.length === 0) {
           setFeedback('Clipboard does not contain plain text.')
         } else {
           actionRequest.target.paste(value)
         }
-        controller.dismiss(true)
       },
       () => {
         if (!acceptAsyncResult(actionRequest)) return

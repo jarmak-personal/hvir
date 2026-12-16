@@ -68,9 +68,24 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install native renderer prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes pkg-config libegl-dev libgl1-mesa-dri xvfb
+
+      - name: Require macOS shader compiler
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcrun metal --version
+
+      - name: Prepare native Ghostty for Electron smoke
+        run: npm run native:prepare
+
       - name: Run Linux stress attempts
         if: runner.os == 'Linux'
         env:
+          HVIR_NATIVE_TERMINAL_OZONE: x11
+          HVIR_NATIVE_TERMINAL_PRESENTATION: pixels
           HVIR_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/hvir-smoke-artifacts
         run: xvfb-run -a npm run smoke:scenario
 

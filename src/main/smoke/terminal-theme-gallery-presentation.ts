@@ -26,18 +26,18 @@ export async function verifyTerminalThemeGalleryPresentation(
         const canvas = engine?.querySelector('canvas');
         const settingsButton = document.querySelector('.settings-toggle');
         const appTheme = document.documentElement.dataset.theme;
-        const before = engine?.__hvirTerminalPerformance;
+        const before = engine?.__hvirNativeTerminalAppearance;
         if (
           (appTheme !== 'dark' && appTheme !== 'light') ||
           !(container instanceof HTMLElement) ||
           !(engine instanceof HTMLElement) ||
           !(canvas instanceof HTMLCanvasElement) ||
           !(settingsButton instanceof HTMLButtonElement) ||
-          !before?.palette
+          !before?.colors
         ) return fail('terminal theme gallery fixtures missing');
         const originalCanvas = canvas;
         const originalSettings = localStorage.getItem('hvir:settings:v1');
-        const originalPalette = JSON.stringify(before.palette);
+        const originalPalette = JSON.stringify(before.colors);
         const openedThemeGalleries = new WeakSet();
         const setSearch = (input, value) => {
           const setter = Object.getOwnPropertyDescriptor(
@@ -163,10 +163,10 @@ export async function verifyTerminalThemeGalleryPresentation(
         settingsButton.click();
         makeSelections(() => {
           closeSettings('Close settings', () => {
-            const current = engine.__hvirTerminalPerformance;
+            const current = engine.__hvirNativeTerminalAppearance;
             if (
               localStorage.getItem('hvir:settings:v1') !== originalSettings ||
-              JSON.stringify(current?.palette) !== originalPalette ||
+              JSON.stringify(current?.colors) !== originalPalette ||
               engine.querySelector('canvas') !== originalCanvas
             ) return fail('cancel changed persisted or live terminal theme state');
             settingsButton.click();
@@ -177,11 +177,11 @@ export async function verifyTerminalThemeGalleryPresentation(
                   const currentSettings = JSON.parse(
                     localStorage.getItem('hvir:settings:v1') || 'null'
                   );
-                  const stats = engine.__hvirTerminalPerformance;
+                  const stats = engine.__hvirNativeTerminalAppearance;
                   if (
                     currentSettings?.terminalDarkThemeId === selections.dark.id &&
                     currentSettings?.terminalLightThemeId === selections.light.id &&
-                    stats?.palette?.background === expected.background &&
+                    stats?.applied && stats.colors[0] === parseInt(expected.background.slice(1),16) &&
                     container.dataset.terminalTheme === appTheme &&
                     engine.querySelector('canvas') === originalCanvas &&
                     originalCanvas.isConnected

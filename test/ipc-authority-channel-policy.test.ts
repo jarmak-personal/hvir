@@ -115,7 +115,6 @@ it('keeps the reviewed owner and authority channel policies explicit', () => {
       'terminal:move',
       'terminal:record-recovery-decision',
       'terminal:resolve-file-clipboard',
-      'native-terminal:enabled',
       'native-terminal:attach',
       'native-terminal:metadata',
       'native-terminal:query',

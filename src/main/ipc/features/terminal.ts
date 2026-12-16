@@ -558,26 +558,6 @@ export function registerTerminalIpc(ipc: IpcRegistrar, deps: TerminalIpcDeps): v
     }
   })
 
-  ipc.handleSend('pty:write', ({ id, data }, context) => {
-    const owner = context.owner()
-    if (deps.nativeTerminals?.sessions.get(id)) return
-    if (deps.ptySupervisor.isOwnedBy(id, owner.id, owner.generation)) {
-      deps.ptySupervisor.write(id, owner.id, data, owner.generation)
-    }
-  })
-  ipc.handleSend('pty:resize', ({ id, cols, rows }, context) => {
-    const owner = context.owner()
-    if (deps.nativeTerminals?.sessions.get(id)) return
-    if (deps.ptySupervisor.isOwnedBy(id, owner.id, owner.generation)) {
-      deps.ptySupervisor.resize(
-        id,
-        owner.id,
-        terminalDimension(cols),
-        terminalDimension(rows),
-        owner.generation,
-      )
-    }
-  })
   ipc.handleSend('pty:kill', ({ id }, context) => {
     const owner = context.owner()
     const native = deps.nativeTerminals?.sessions.get(id)

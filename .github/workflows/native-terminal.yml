@@ -43,6 +43,11 @@ on:
       - build/native/**
       - scripts/installed-*-probe.mts
       - scripts/run-*-package-smoke.sh
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
   workflow_dispatch:
 
 defaults:
@@ -53,7 +58,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-terminal-${{ github.event.pull_request.number || github.ref }}
+  group: native-terminal-${{ inputs.source_sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -74,7 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -754,12 +759,14 @@ jobs:
           retention-days: 7
 
   agent-clients:
+    if: inputs.source_sha == ''
     name: Exact candidate agent clients
     uses: ./.github/workflows/agent-clients.yml
     with:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
 
   packages:
+    if: inputs.source_sha == ''
     name: Exact native candidate package acceptance
     needs: [build, agent-clients]
     uses: ./.github/workflows/native-terminal-packages.yml

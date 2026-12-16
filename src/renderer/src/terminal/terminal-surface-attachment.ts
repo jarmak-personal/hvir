@@ -25,7 +25,6 @@ export class TerminalSurfaceAttachment {
     presentation: TerminalPresentation
   }
   private nextLeaseGeneration = 0
-  private interactionRevision = 0
 
   get currentContainer(): HTMLElement | undefined {
     return this.current
@@ -37,10 +36,6 @@ export class TerminalSurfaceAttachment {
 
   get presentation(): TerminalPresentation {
     return this.applied
-  }
-
-  get interactionGeneration(): number {
-    return this.interactionRevision
   }
 
   attach(container: HTMLElement, requested: TerminalPresentation): boolean {
@@ -62,7 +57,6 @@ export class TerminalSurfaceAttachment {
     if (this.current !== container || this.lease?.container) return
     this.apply('hidden')
     this.current = undefined
-    this.interactionRevision += 1
   }
 
   mountPane(pane: TerminalSurfacePort, fallback: HTMLElement): void {
@@ -108,7 +102,6 @@ export class TerminalSurfaceAttachment {
     const generation = (this.nextLeaseGeneration += 1)
     this.apply('hidden')
     this.lease = { generation, presentation: 'hidden' }
-    this.interactionRevision += 1
     return generation
   }
 
@@ -183,7 +176,6 @@ export class TerminalSurfaceAttachment {
     this.route = undefined
     this.lease = undefined
     this.applied = 'hidden'
-    this.interactionRevision += 1
   }
 
   dispose(): void {
@@ -199,7 +191,6 @@ export class TerminalSurfaceAttachment {
     if (presentation === 'visible' && !this.current?.isConnected) presentation = 'hidden'
     if (this.applied === presentation) return
     this.applied = presentation
-    this.interactionRevision += 1
     this.pane?.setPresentation(presentation)
     this.route?.setPresentation(presentation)
   }
@@ -208,7 +199,6 @@ export class TerminalSurfaceAttachment {
     if (this.current === container) return
     this.apply('hidden')
     this.current = container
-    this.interactionRevision += 1
     if (!this.pane) return
     this.pane.reparent(container)
     this.route?.exposeStats(container)
@@ -219,7 +209,6 @@ export class TerminalSurfaceAttachment {
     if (!this.workspaceAttached || !retained?.isConnected) {
       this.workspaceAttached = false
       this.current = undefined
-      this.interactionRevision += 1
       this.apply('hidden')
       // Placement can return to retained DOM without restoring its presentation lease.
       if (retained) this.pane?.reparent(retained)

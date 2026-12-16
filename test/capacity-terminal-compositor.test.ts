@@ -11,7 +11,7 @@ import {
 
 const tag = { row: 3000, sequence: 10, columns: 102, rows: 24 }
 const layout: CapacityTerminalLayout = {
-  engine: 'web',
+  engine: 'native',
   x: 241,
   y: 432.25,
   cssWidth: 816,

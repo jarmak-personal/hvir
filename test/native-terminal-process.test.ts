@@ -129,6 +129,19 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it('admits independent creates up to the shared control budget', async () => {
+  const process = owner()
+  const command = { kind: 'create', width: 800, height: 600 } as const
+  const count = NATIVE_TERMINAL_LIMITS.commands - NATIVE_TERMINAL_LIMITS.states - 1
+  const pending = Array.from({ length: count }, () => call(process, command))
+  await expect(call(process, command)).rejects.toThrow('native-command-bound')
+  const child = await ready(process)
+  expect(child.requests()).toHaveLength(count)
+  for (const request of child.requests())
+    reply(child, request, { state: String(request.id) })
+  await expect(Promise.all(pending)).resolves.toHaveLength(count)
+})
+
 describe('native process cancelled acquisition ownership', () => {
   it('snapshots trusted Linux selection before lazy startup', async () => {
     const config = {

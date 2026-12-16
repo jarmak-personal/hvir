@@ -95,9 +95,8 @@ describe('trusted installed native code', () => {
     expect(NATIVE_TERMINAL_PACKAGE_VT_VERSION).toBe(pin.source.vtVersion)
   })
   it.each(['packages/native-terminal', 'node_modules/@hvir/native-terminal'])(
-    'refuses unmanifested bindings from a non-opt-in %s package',
+    'requires a verified terminal payload even when %s contains bindings',
     async (directory) => {
-      vi.stubEnv('HVIR_PACKAGE_NATIVE_TERMINAL', '')
       const project = join(resources, 'contributor')
       const output = join(project, directory, 'build/Release')
       await mkdir(output, { recursive: true })
@@ -106,13 +105,10 @@ describe('trusted installed native code', () => {
         require('../build/native/prepare-native-terminal.cjs') as (context: {
           packager: { projectDir: string }
         }) => Promise<void>
-      await expect(
-        prepare({ packager: { projectDir: project } }),
-      ).resolves.toBeUndefined()
+      const context = { packager: { projectDir: project } }
+      await expect(prepare(context)).rejects.toThrow()
       await writeFile(join(output, 'native_terminal_engine.node'), 'unmanifested')
-      await expect(prepare({ packager: { projectDir: project } })).rejects.toThrow(
-        'Native package bindings require explicit candidate selection',
-      )
+      await expect(prepare(context)).rejects.toThrow()
     },
   )
   it('verifies relocated bundled native code without the developer source or SDK', async () => {

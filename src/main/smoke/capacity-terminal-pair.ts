@@ -10,27 +10,19 @@ import {
   compareTerminalReadiness,
 } from './capacity'
 import { median, sampleElectronProcessMetrics } from './electron-process-metrics'
-import { capacityTerminalMeasurement } from './capacity-terminal-measurement'
+import {
+  capacityTerminalMeasurement,
+  validCapacityTerminalObservation,
+  type CapacityTerminalMeasurement as Measurement,
+} from './capacity-terminal-measurement'
 import { createCapacityTerminalFixture } from './capacity-terminal-fixture'
 import { createNativeCapacityTerminals } from './capacity-native-terminals'
 import { startCapacityOutputFixtures } from './capacity-output-fixtures'
-import {
-  activateCapacityTerminal,
-  addCapacityTerminals,
-  readTerminalPresentation,
-  verifyHiddenPresentationSettles,
-  verifyCapacitySessionsTerminalDetail,
-  verifyTerminalActivity,
-} from './capacity-terminals'
+import { activateCapacityTerminal, addCapacityTerminals } from './capacity-terminals'
 import { measureAdditionalTerminalReadiness } from './capacity-terminal-readiness'
 import { focusSmokeWindow } from './window-focus'
-import {
-  CAPACITY_TERMINAL_COMPARISON_GRID,
-  CAPACITY_TERMINAL_COMPARISON_ORDER,
-  type CapacityTerminalComparisonClass as Workload,
-  type CapacityTerminalComparisonMeasurement as Measurement,
-} from './capacity-terminal-comparison'
-
+const taggedGrid = { columns: 102, rows: 24 } as const
+type Workload = 'scroll' | 'output' | 'echo' | 'resize' | 'workbench'
 const kinds: readonly Workload[] = ['scroll', 'output', 'echo', 'resize', 'workbench']
 import {
   workbenchClick,
@@ -39,7 +31,6 @@ import {
 type Fixture = Awaited<ReturnType<typeof createCapacityTerminalFixture>>
 type TerminalSample = Awaited<ReturnType<Fixture['scroll']>>
 interface PairedObservations {
-  index: number
   runId: string
   workloadCompleted: boolean
   measurements: Record<Workload, Measurement[]>
@@ -60,18 +51,15 @@ export async function runCapacityTerminalPairedProcess(options: {
   supervisor: PtySupervisor
   host: ProjectHost
   liveReloadPath: HostPath
-  native?: NativeTerminalApplication
-  index: number
+  native: NativeTerminalApplication
   runId: string
   refreshHz: number
   waylandOutput?: { width: number; height: number; refreshHz: number }
   retainObservations?: (observations: PairedObservations) => Promise<void>
 }) {
-  const { win, supervisor, host, liveReloadPath, native, index, runId, refreshHz } =
-    options
-  const engine = CAPACITY_TERMINAL_COMPARISON_ORDER[index]
-  if (!engine || (engine === 'native') !== !!native || supervisor.list().length !== 0)
-    throw new Error('capacity-pair-fresh-process-or-scheduled-engine')
+  const { win, supervisor, host, liveReloadPath, native, runId, refreshHz } = options
+  const engine = 'native'
+  if (supervisor.list().length !== 0) throw new Error('capacity-tagged-fresh-process')
   if (
     win.webContents.isDevToolsOpened() ||
     process.env['HVIR_NATIVE_IMPORT_DIAGNOSTICS'] === '1' ||
@@ -79,7 +67,7 @@ export async function runCapacityTerminalPairedProcess(options: {
   )
     throw new Error('capacity-pair-diagnostic-instrumentation-enabled')
   // Default tree/rail tracks leave 820 DIP inside the terminal container's
-  // unchanged padding. Both engines use this same ordinary window geometry.
+  // unchanged padding. Use the ordinary window geometry.
   const explicitWayland =
     process.platform === 'linux' && process.argv.includes('--ozone-platform=wayland')
   if (explicitWayland) await applyCapacityWaylandWindowSize(win)
@@ -100,7 +88,7 @@ export async function runCapacityTerminalPairedProcess(options: {
     throw new Error('capacity-pair-display-refresh-unknown')
   if (!Number.isFinite(refreshHz) || Math.abs(actualRefreshHz - refreshHz) > 0.5)
     throw new Error('capacity-pair-display-refresh-mismatch')
-  const nativeCapacity = native && createNativeCapacityTerminals(win, supervisor, native)
+  const nativeCapacity = createNativeCapacityTerminals(win, supervisor, native)
   let fixture: Fixture | undefined
   let output: ReturnType<typeof startCapacityOutputFixtures> | undefined
   let observing = false
@@ -135,12 +123,12 @@ export async function runCapacityTerminalPairedProcess(options: {
       host,
       liveReloadPath,
       native,
-      { pairedRows: CAPACITY_TERMINAL_COMPARISON_GRID.rows },
+      { pairedRows: taggedGrid.rows },
     )
     if (
       Math.abs(fixture.initialFrame.layout.paneWidth - 820) > 0.1 ||
-      fixture.initialFrame.layout.columns !== CAPACITY_TERMINAL_COMPARISON_GRID.columns ||
-      fixture.initialFrame.layout.rows !== CAPACITY_TERMINAL_COMPARISON_GRID.rows
+      fixture.initialFrame.layout.columns !== taggedGrid.columns ||
+      fixture.initialFrame.layout.rows !== taggedGrid.rows
     )
       throw new Error('capacity-pair-fixed-pane-or-grid-mismatch')
     const baselineReadiness = await measureAdditionalTerminalReadiness(
@@ -153,8 +141,7 @@ export async function runCapacityTerminalPairedProcess(options: {
     const baselineCpu = await sampleCapacityCpuSeries(win, 'paired-one-terminal')
     await addCapacityTerminals(win, 12)
     await activateCapacityTerminal(win, 0)
-    if (nativeCapacity) await nativeCapacity.hiddenSettles()
-    else await verifyHiddenPresentationSettles(win)
+    await nativeCapacity.hiddenSettles()
     const idleCpu = compareCapacityCpu(
       baselineCpu,
       await sampleCapacityCpuSeries(win, 'paired-twelve-idle'),
@@ -211,16 +198,19 @@ export async function runCapacityTerminalPairedProcess(options: {
       await workbenchClick(win, n, workbenchCaptures)
       warmups.workbench++
     }
-    const nativeBefore = nativeCapacity && (await nativeCapacity.snapshot())
-    const webBefore = !nativeCapacity && (await readTerminalPresentation(win))
+    const nativeBefore = await nativeCapacity.snapshot()
+
     await startCadence(win)
     observing = true
     const record = async (kind: Workload, action: () => Promise<TerminalSample>) => {
       await setClass(win, kind)
       const value = await action()
-      measurements[kind].push(
-        capacityTerminalMeasurement(value, measurements[kind].length),
+      const measurement = capacityTerminalMeasurement(value, measurements[kind].length)
+      if (
+        !validCapacityTerminalObservation({ ...measurement }, engine, kind === 'scroll')
       )
+        throw new Error('capacity-invalid-observation:' + kind)
+      measurements[kind].push(measurement)
     }
     for (let round = 0; round < 100; round++) {
       await record('scroll', () => fixture!.scroll('up'))
@@ -241,25 +231,17 @@ export async function runCapacityTerminalPairedProcess(options: {
       .list()
       .slice(1)
       .map((value) => value.id)
-    const activity = nativeCapacity
-      ? nativeCapacity.activity(
-          nativeBefore!,
-          await nativeCapacity.snapshot(),
-          activeFixtureIds,
-        )
-      : verifyTerminalActivity(
-          webBefore || [],
-          await readTerminalPresentation(win),
-          activeFixtureIds,
-        )
+    const activity = nativeCapacity.activity(
+      nativeBefore,
+      await nativeCapacity.snapshot(),
+      activeFixtureIds,
+    )
     // Explicit hidden reveal and Workspace/Sessions transitions retain the same 12 actors.
     await activateCapacityTerminal(win, 1)
     await activateCapacityTerminal(win, 0)
     // The tagged producer has a committed frame ready. The synchronized load
     // producers can still be inside a terminal update when Sessions opens.
-    const sessions = nativeCapacity
-      ? await nativeCapacity.sessions(fixture.terminal.id)
-      : await verifyCapacitySessionsTerminalDetail(win, supervisor, fixture.terminal.id)
+    const sessions = await nativeCapacity.sessions(fixture.terminal.id)
     await activateCapacityTerminal(win, 0)
     if (supervisor.list().length !== 12) throw new Error('capacity-pair-topology-changed')
     const presentation = await observedPresentation(win, fixture, native)
@@ -281,8 +263,6 @@ export async function runCapacityTerminalPairedProcess(options: {
     ) as Record<Workload, { frameGapsMs: number[]; clickLatenciesMs: number[] }>
     const responsiveness = [...cadence.all, ...clickLatenciesMs]
     return {
-      index,
-      pair: Math.floor(index / 2),
       engine,
       runId,
       processId: String(process.pid),
@@ -346,14 +326,14 @@ export async function runCapacityTerminalPairedProcess(options: {
         partialCadence = await stopCadence(win)
         console.log(
           '[smoke:capacity:comparison:partial-cadence] ' +
-            JSON.stringify({ index, runId, cadence: partialCadence }),
+            JSON.stringify({ runId, cadence: partialCadence }),
         )
       })
     churning = false
     if (churn) await cleanup(() => churn)
     await cleanup(() => output?.stop())
     await cleanup(() => fixture?.dispose())
-    await cleanup(() => nativeCapacity?.dispose())
+    await cleanup(() => nativeCapacity.dispose())
     await cleanup(() =>
       win.webContents.executeJavaScript(`(()=>{
       document.removeEventListener('click',globalThis.__hvirCapacityPairStatus?.click,true);
@@ -362,7 +342,6 @@ export async function runCapacityTerminalPairedProcess(options: {
     })()`),
     )
     const observations: PairedObservations = {
-      index,
       runId,
       workloadCompleted: outcome.ok,
       measurements,
@@ -425,9 +404,8 @@ async function applyCapacityWaylandWindowSize(win: BrowserWindow): Promise<void>
 async function observedPresentation(
   win: BrowserWindow,
   fixture: Fixture,
-  native?: NativeTerminalApplication,
+  native: NativeTerminalApplication,
 ) {
-  if (!native) return { mode: 'web' as const }
   const layout = await fixture.appliedLayout()
   const terminal = fixture.terminal
   const state = native.sessions.get(terminal.id)

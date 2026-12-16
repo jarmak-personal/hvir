@@ -8,13 +8,13 @@ import {
   asSessionsTerminalHandle,
   asSessionsWorkspaceRuntimeId,
 } from '../src/shared'
-import { ghosttyLifecycleRuntimeOptions } from './fixtures/ghostty-lifecycle-runtime-options'
-import { ghosttyState } from './fixtures/ghostty-terminal-pane-mock'
+import { terminalLifecycleRuntimeOptions } from './fixtures/terminal-lifecycle-runtime-options'
+import { paneState } from './fixtures/terminal-pane'
 
-vi.mock('ghostty-web', async () => {
-  const { ghosttyWebMock } = await import('./fixtures/ghostty-terminal-pane-mock')
-  return ghosttyWebMock
-})
+vi.mock(
+  '../src/renderer/src/terminal/terminal-pane-factory',
+  () => import('./fixtures/terminal-pane'),
+)
 
 describe('TerminalSessionsSurfaceOwner', () => {
   afterEach(() => {
@@ -22,7 +22,7 @@ describe('TerminalSessionsSurfaceOwner', () => {
     vi.restoreAllMocks()
     Reflect.deleteProperty(window, 'hvir')
     document.body.replaceChildren()
-    ghosttyState.instances.splice(0)
+    paneState.instances.splice(0)
   })
 
   it('retains the exact surface, focus, and input owner across a projection revision', async () => {
@@ -53,7 +53,7 @@ describe('TerminalSessionsSurfaceOwner', () => {
       },
     })
     const registry = new TerminalRuntimeRegistry()
-    const options = ghosttyLifecycleRuntimeOptions()
+    const options = terminalLifecycleRuntimeOptions()
     const runtime = registry.acquire(options)
     const workspace = document.createElement('div')
     const detail = document.createElement('div')
@@ -112,11 +112,12 @@ describe('TerminalSessionsSurfaceOwner', () => {
     ).toBe(false)
     expect(detail.querySelector('.terminal-engine-host')).toBe(surface)
     expect(options.onFocus).not.toHaveBeenCalled()
-    ghosttyState.instances[0]!.emitData('input after unrelated revision')
-    expect(send).toHaveBeenCalledExactlyOnceWith('pty:write', {
-      id: 'terminal-1',
-      data: 'input after unrelated revision',
-    })
+    const onInput = vi.fn()
+    runtime.update({ ...options, onInput })
+    paneState.instances[0]!.emitInput('input after unrelated revision')
+    expect(options.onInput).not.toHaveBeenCalled()
+    expect(onInput).toHaveBeenCalledExactlyOnceWith('input after unrelated revision')
+    expect(send).not.toHaveBeenCalled()
     registry.dispose()
   })
 })

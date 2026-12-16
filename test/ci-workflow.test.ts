@@ -72,6 +72,42 @@ const ordinaryJobs = [
 ] as const
 
 describe('CI workflow', () => {
+  it('prepares native artifacts between dependency installation and unpackaged smoke', () => {
+    for (const id of ['electron-smoke', 'macos-electron-smoke']) {
+      const steps = workflow.jobs[id]!.steps.map((step) => step.run)
+      const prepare = steps.indexOf('npm run native:prepare')
+      expect(steps.indexOf('npm ci')).toBeGreaterThanOrEqual(0)
+      expect(prepare).toBeGreaterThan(steps.indexOf('npm ci'))
+      expect(
+        steps.findIndex((command) => command?.includes('npm run smoke')),
+      ).toBeGreaterThan(prepare)
+    }
+    expect(workflow.jobs['electron-smoke']).toMatchObject({
+      env: {
+        HVIR_NATIVE_TERMINAL_OZONE: 'x11',
+        HVIR_NATIVE_TERMINAL_PRESENTATION: 'pixels',
+      },
+    })
+  })
+
+  it('scopes the Ubuntu sandbox permission to the unpackaged Electron before smoke', () => {
+    const steps = workflow.jobs['electron-smoke']!.steps.map((step) => step.run ?? '')
+    const profile = steps.findIndex((step) => step.includes('sudo apparmor_parser -r'))
+    expect(profile).toBeGreaterThan(steps.indexOf('npm run native:prepare'))
+    expect(profile).toBeLessThan(
+      steps.findIndex((step) => step.includes('xvfb-run -a npm run smoke')),
+    )
+    expect(steps[profile]).toContain('apparmor_restrict_unprivileged_userns')
+    expect(steps[profile]).toContain(
+      'electron="$GITHUB_WORKSPACE/node_modules/electron/dist/electron"',
+    )
+    expect(steps[profile]).toContain('profile "hvir-ci-electron" "$electron"')
+    expect(steps[profile]).toContain('userns,')
+    expect(steps.join('\n')).not.toMatch(
+      /--no-sandbox|ELECTRON_DISABLE_SANDBOX|sysctl -w/,
+    )
+  })
+
   it('runs only for pull-request candidates on main and epic branches', () => {
     expect(workflowSource).toMatch(/^on:\n {2}pull_request:\n/m)
     expect(workflowSource).toContain("      - 'epic/**'")
@@ -91,8 +127,8 @@ describe('CI workflow', () => {
       expect(checkout).toBeDefined()
       expect(checkout?.with?.ref).toBeUndefined()
       if (command) {
-        expect(job.steps).toEqual(
-          expect.arrayContaining([expect.objectContaining({ run: command })]),
+        expect(job.steps.map((step) => step.run?.trimEnd().split('\n').at(-1))).toContain(
+          command,
         )
       }
     }

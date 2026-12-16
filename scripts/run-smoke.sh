@@ -9,9 +9,9 @@ source_checkout=$PWD
 # This closed qualification selector changes only the actual window backend.
 smoke_ozone_args=()
 if [[ -n "${HVIR_NATIVE_TERMINAL_OZONE:-}" ]]; then
-  if [[ "$(uname -s)" != Linux ]] || [[ "$HVIR_SMOKE_SCENARIO" != native-terminal-workbench && "$HVIR_SMOKE_SCENARIO" != capacity ]] ||
+  if [[ "$(uname -s)" != Linux ]] ||
      [[ "$HVIR_NATIVE_TERMINAL_OZONE" != x11 && "$HVIR_NATIVE_TERMINAL_OZONE" != wayland ]]; then
-    echo 'HVIR_NATIVE_TERMINAL_OZONE requires Linux native-terminal-workbench|capacity and x11|wayland' >&2
+    echo 'HVIR_NATIVE_TERMINAL_OZONE requires Linux and x11|wayland' >&2
     exit 1
   fi
   smoke_ozone_args=("--ozone-platform=$HVIR_NATIVE_TERMINAL_OZONE")
@@ -68,6 +68,18 @@ while IFS= read -r variable; do
 done < <(git -C "$source_checkout" rev-parse --local-env-vars)
 # A built smoke must never attach to an unrelated renderer development server.
 unset ELECTRON_RENDERER_URL
+
+# Native package qualification supplies an explicit SDK. Ordinary local and CI
+# launches resolve the same integrity-checked development receipt as npm run dev.
+if [[ -z "${HVIR_NATIVE_TERMINAL_LIBRARY:-}" ]]; then
+  HVIR_NATIVE_TERMINAL_LIBRARY=$(node --input-type=module <<'NODE'
+import { repository } from './scripts/native-terminal/artifacts.mts'
+import { readDevelopmentRuntime } from './scripts/native-terminal/development-runtime.mts'
+process.stdout.write((await readDevelopmentRuntime(repository)).library)
+NODE
+  )
+  export HVIR_NATIVE_TERMINAL_LIBRARY
+fi
 
 source_commit=$(git -C "$source_checkout" rev-parse HEAD)
 source_dirty=0
@@ -159,18 +171,12 @@ if [[ "${HVIR_SMOKE_SCENARIO}" == 'development-performance' ]]; then
     "$source_checkout/node_modules/.bin/electron-vite" \
     "$source_checkout" \
     --mode smoke \
-    --noSandbox \
     --clearScreen false | tee "$development_smoke_log"
   if ! grep -qx 'HVIR_SMOKE_OK' "$development_smoke_log"; then
     echo 'Development Performance Timeline smoke ended without its success sentinel' >&2
     exit 1
   fi
 else
-  # Native runtime qualification exercises the production OS sandbox selection.
-  smoke_sandbox_args=(--no-sandbox)
-  if [[ "${HVIR_SMOKE_SCENARIO}" == 'native-terminal-workbench' ]]; then
-    smoke_sandbox_args=()
-  fi
   HVIR_SMOKE=1 \
     HVIR_SMOKE_SOURCE_COMMIT="$source_commit" \
     HVIR_SMOKE_SOURCE_DIRTY="$source_dirty" \
@@ -178,7 +184,6 @@ else
     "$source_checkout/node_modules/.bin/electron" "$source_checkout" \
     --project-root="$project_root" \
     ${smoke_trace_args[@]+"${smoke_trace_args[@]}"} \
-    ${smoke_sandbox_args[@]+"${smoke_sandbox_args[@]}"} \
     ${smoke_ozone_args[@]+"${smoke_ozone_args[@]}"} \
     ${smoke_compatibility_args[@]+"${smoke_compatibility_args[@]}"} \
     --user-data-dir="$user_data_root" &

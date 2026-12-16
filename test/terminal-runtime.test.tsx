@@ -28,8 +28,6 @@ function options(
     position: 0,
     active: true,
     presentation: 'visible',
-    modifiedKeyProtocol: 'csi-u',
-    metaEnterAliasesControl: false,
     composerSubmitMode: 'enter',
     theme: terminalThemeForAppearance('dark'),
     typography: { fontFamily: 'ui-monospace, monospace', fontSize: 13 },

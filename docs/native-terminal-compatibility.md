@@ -138,7 +138,9 @@ trash, sync-summary and Mermaid decisions select no terminal engine/state/presen
 mechanism; retain their own scope. Incidental use of “session” is not terminal authority.
 No terminal rule is exempt because its record is cross-cutting or absent from an old list.
 
-## Fixed comparison protocol
+## Historical migration comparison protocol
+
+The paired protocol below describes pre-cutover evidence. Use the native qualification command for current builds.
 
 M15 uses the exact same clean workbench candidate with pre-start web/native selection.
 Record full source and artifact hashes, full toolchain and Electron/Chromium versions, OS,
@@ -250,35 +252,7 @@ HVIR_NATIVE_TERMINAL_LIBRARY="$qualification_root/sdk/artifact/ghostty-internal.
   bash scripts/phase8-gauntlet.sh > "$qualification_root/gauntlet.log" 2>&1
 ```
 
-Keep its actual exit status and failed log. The controlled comparison uses the same smoke
-build in eight fresh processes and does not rebuild between them. Replace `60` below with
-the actual refresh rate reported by the desktop; an unknown or different actual rate fails.
-Set the window backend explicitly for both engines if testing a particular Linux backend:
-
-```bash
-HVIR_NATIVE_TERMINAL_OZONE=x11 npm run performance:terminal-comparison -- \
-  --output "$qualification_root/comparison-1" \
-  --native-library "$qualification_root/sdk/artifact/ghostty-internal.so" \
-  --refresh-hz 60
-```
-
-Use `wayland` for a Wayland run. On macOS omit `HVIR_NATIVE_TERMINAL_OZONE`. The output path
-must be a new directory outside the checkout. The launcher preserves every scheduled slot,
-raw per-process receipt, capture request/resolution interval and summary, including failures
-and interrupted pending slots. It refuses a dirty checkout, changed runtime artifacts,
-DevTools/diagnostic selectors or a CPU-pixel presentation as GPU comparison evidence. The
-common compositor witness observes synthetic terminal pixels; its completion is an upper
-bound on compositor observation and does not establish physical display latency. The smoke build and its existing `--no-sandbox` launch flag are recorded as
-measurement confounders; they do not qualify production package sandboxing. Instrumented
-readback is separately labeled and does not prove the production path has zero CPU readback.
-
-The paired load reuses twelve steady live actors: the tagged producer occupies the original
-visible actor, and the other eleven retain their existing plain/ANSI/synchronized roles.
-Temporary readiness probes retain their existing create/close lifecycle. The window is
-predeclared at 1283×800 DIP, yielding a shared 820 DIP pane with the ordinary layout; font
-size and actual grid must match. Both engines' canvas dimensions, padding and cell metrics
-remain recorded separately. A platform/font/layout mismatch fails before measured samples;
-qualify a revised common configuration in a new labeled attempt rather than tuning one mode.
+Keep the exit status and log. For contributor builds use [native development qualification](native-terminal-development.md).
 
 These automated results do not replace installed-package, actual SSH/OS-PTY, paused-exit,
 manual harness/IME/clipboard/search/paste/split/resize, large-display compatibility or shared

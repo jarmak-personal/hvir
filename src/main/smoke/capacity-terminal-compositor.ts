@@ -9,7 +9,7 @@ import {
 import { nativeTerminalViewRect } from './native-terminal-browser-coordinates'
 
 export interface CapacityTerminalLayout {
-  readonly engine: 'web' | 'native'
+  readonly engine: 'native'
   readonly x: number
   readonly y: number
   readonly cssWidth: number
@@ -27,7 +27,6 @@ export interface CapacityTerminalLayout {
   readonly paddingTop: number
   readonly fontSize: number
   readonly viewId?: string
-  readonly webViewportY?: number
   readonly nativeEpoch?: string
   readonly attachment?: number
   readonly geometrySerial?: number
@@ -51,7 +50,7 @@ export class CapacityTerminalLayoutPending extends Error {
 export async function readCapacityTerminalLayout(
   win: BrowserWindow,
   terminal: ManagedPty,
-  native?: NativeTerminalApplication,
+  native: NativeTerminalApplication,
 ): Promise<CapacityTerminalLayout> {
   const observed = (await win.webContents.executeJavaScript(`(() => {
     const surface=document.querySelector('.terminal-surface[data-terminal-session='+
@@ -60,18 +59,15 @@ export async function readCapacityTerminalLayout(
     if(!(engine instanceof HTMLElement))return {state:'pending',category:'surface-pending'};
     const canvas=engine?.querySelector('canvas');
     if(!(canvas instanceof HTMLCanvasElement))return {state:'pending',category:'canvas-pending'};
-    const b=canvas.getBoundingClientRect(),pane=engine.getBoundingClientRect(),stats=engine.__hvirTerminalPerformance;
+    const b=canvas.getBoundingClientRect(),pane=engine.getBoundingClientRect();
     const appearance=engine.__hvirNativeTerminalAppearance;
-    if(engine.classList.contains('native-terminal-pane')&&!appearance?.applied)
+    if(!engine.classList.contains('native-terminal-pane')||!appearance?.applied)
       return {state:'pending',category:'appearance-pending'};
-    return {state:'ready',layout:{engine:engine.classList.contains('native-terminal-pane')?'native':'web',
+    return {state:'ready',layout:{engine:'native',
       x:b.x,y:b.y,cssWidth:b.width,cssHeight:b.height,
       paneWidth:pane.width,paneHeight:pane.height,
       canvasWidth:canvas.width,canvasHeight:canvas.height,scale:devicePixelRatio,
-      columns:stats?.cols,rows:stats?.rows,cellWidth:stats?.cellWidth,
-      cellHeight:stats?.cellHeight,paddingLeft:0,paddingTop:0,
-      fontSize:appearance?.fontSize??stats?.fontSize,
-      webViewportY:engine.__hvirTerminalViewport?.viewportY,
+      fontSize:appearance.fontSize,
       viewId:engine.querySelector('[id^="native-terminal-"]')?.id.slice('native-terminal-'.length)}};
   })()`)) as
     | { state: 'ready'; layout: CapacityTerminalLayout }
@@ -82,43 +78,29 @@ export async function readCapacityTerminalLayout(
   if (observed.state === 'pending')
     throw new CapacityTerminalLayoutPending(observed.category)
   const layout = observed.layout
-  if (layout.engine === 'native') {
-    const record = native?.sessions.get(terminal.id)
-    if (
-      !record ||
-      record.unavailable ||
-      record.session.instanceId !== terminal.instanceId
-    )
-      throw new Error('capacity-compositor-native-instance')
-    const owner = { id: terminal.ownerId, generation: terminal.ownerGeneration }
-    const { geometry } = await native!.inspectRetained(terminal.id, owner)
-    const grant =
-      layout.viewId && native!.targets.drawn(layout.viewId, win.webContents.mainFrame)
-    if (!grant || grant.geometrySerial !== geometry.serial)
-      throw new CapacityTerminalLayoutPending('drawn-grant-pending')
-    if (geometry.width !== layout.canvasWidth || geometry.height !== layout.canvasHeight)
-      throw new CapacityTerminalLayoutPending('geometry-pending')
-    return {
-      ...layout,
-      geometrySerial: geometry.serial,
-      nativeEpoch: grant.nativeEpoch,
-      attachment: grant.attachment,
-      columns: geometry.columns,
-      rows: geometry.rows,
-      cellWidth: geometry.cellWidth / geometry.backingScale,
-      cellHeight: geometry.cellHeight / geometry.backingScale,
-      paddingLeft: geometry.paddingLeft / geometry.backingScale,
-      paddingTop: geometry.paddingTop / geometry.backingScale,
-    }
+  const record = native.sessions.get(terminal.id)
+  if (!record || record.unavailable || record.session.instanceId !== terminal.instanceId)
+    throw new Error('capacity-compositor-native-instance')
+  const owner = { id: terminal.ownerId, generation: terminal.ownerGeneration }
+  const { geometry } = await native.inspectRetained(terminal.id, owner)
+  const grant =
+    layout.viewId && native.targets.drawn(layout.viewId, win.webContents.mainFrame)
+  if (!grant || grant.geometrySerial !== geometry.serial)
+    throw new CapacityTerminalLayoutPending('drawn-grant-pending')
+  if (geometry.width !== layout.canvasWidth || geometry.height !== layout.canvasHeight)
+    throw new CapacityTerminalLayoutPending('geometry-pending')
+  return {
+    ...layout,
+    geometrySerial: geometry.serial,
+    nativeEpoch: grant.nativeEpoch,
+    attachment: grant.attachment,
+    columns: geometry.columns,
+    rows: geometry.rows,
+    cellWidth: geometry.cellWidth / geometry.backingScale,
+    cellHeight: geometry.cellHeight / geometry.backingScale,
+    paddingLeft: geometry.paddingLeft / geometry.backingScale,
+    paddingTop: geometry.paddingTop / geometry.backingScale,
   }
-  if (native) throw new Error('capacity-compositor-native-selected-web-observed')
-  if (
-    ![layout.columns, layout.rows, layout.cellWidth, layout.cellHeight].every(
-      (value) => Number.isFinite(value) && value > 0,
-    )
-  )
-    throw new Error('capacity-compositor-web-geometry')
-  return layout
 }
 
 export async function captureCapacityTerminalTag(

@@ -1,8 +1,6 @@
-import { EventEmitter } from 'node:events'
-import { frame, status } from './fixtures/native-terminal-runtime'
+import { Engine, Port, type Call, frame, status } from './fixtures/native-terminal-runtime'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runNativeTerminalHost } from '../src/workers/native-terminal-runtime'
-import type { NativeTerminalHostMessage } from '../src/shared/native-terminal'
 
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn<(...args: unknown[]) => unknown>(),
@@ -16,32 +14,6 @@ vi.mock('node:worker_threads', () => ({
 vi.mock('@hvir/native-terminal/resource', () => ({
   default: { sendFrame: mocks.sendFrame },
 }))
-interface Call {
-  id: number
-  operation: string
-  args: unknown[]
-}
-class Engine extends EventEmitter {
-  readonly calls: Call[] = []
-  postMessage(call: Call): void {
-    this.calls.push(structuredClone(call))
-  }
-}
-class Port extends EventEmitter {
-  readonly messages: NativeTerminalHostMessage[] = []
-  postMessage(message: NativeTerminalHostMessage): void {
-    this.messages.push(structuredClone(message))
-  }
-  send(id: number, command: unknown, epoch = 'epoch'): void {
-    this.emit('message', { data: { kind: 'request', epoch, id, command } })
-  }
-  cancel(id: number): void {
-    this.emit('message', { data: { kind: 'cancel', epoch: 'epoch', id } })
-  }
-  result(id: number) {
-    return this.messages.find((message) => message.kind === 'result' && message.id === id)
-  }
-}
 class UtilityExit extends Error {}
 let engine: Engine
 let port: Port
@@ -92,6 +64,24 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+})
+
+it('schedules concurrent creates independently before state IDs exist', async () => {
+  const count = 10
+  for (let id = 1; id <= count; id++)
+    port.send(id, { kind: 'create', width: 800, height: 600 })
+  let created = 0
+  for (let step = 0; step < count * 2; step++) {
+    expect(engine.calls).toHaveLength(step + 1)
+    if (last().operation === 'create')
+      await complete({ result: 0, id: BigInt(++created) })
+    else {
+      expect(last().operation).toBe('inspect')
+      await complete({ result: 0, status: status() })
+    }
+  }
+  for (let id = 1; id <= count; id++)
+    expect(port.result(id)).toMatchObject({ ok: true, value: { state: String(id) } })
 })
 
 describe('native utility owner', () => {

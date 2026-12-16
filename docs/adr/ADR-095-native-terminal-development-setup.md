@@ -1,6 +1,7 @@
 # ADR-095: Native terminal development setup
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-096](ADR-096-native-terminal-cutover.md) | partial | Legacy development command and packaged engine selection.
 
 ## Context
 

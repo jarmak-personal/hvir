@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TerminalWorkspaceRuntimeOwner } from '../src/renderer/src/terminal/terminal-workspace-runtime-owner'
 import type { TerminalWorkspaceController } from '../src/renderer/src/terminal/use-terminal-workspace-move'
-import { ghosttyLifecycleRuntimeOptions } from './fixtures/ghostty-lifecycle-runtime-options'
-import { ghosttyState } from './fixtures/ghostty-terminal-pane-mock'
+import { terminalLifecycleRuntimeOptions } from './fixtures/terminal-lifecycle-runtime-options'
+import { paneState } from './fixtures/terminal-pane'
 import {
   asHarnessProfileId,
   asHarnessProviderId,
@@ -17,14 +17,14 @@ import {
   type SessionsWorkspaceQualifier,
 } from '../src/shared'
 
-vi.mock('ghostty-web', async () => {
-  const { ghosttyWebMock } = await import('./fixtures/ghostty-terminal-pane-mock')
-  return ghosttyWebMock
-})
+vi.mock(
+  '../src/renderer/src/terminal/terminal-pane-factory',
+  () => import('./fixtures/terminal-pane'),
+)
 
 describe('TerminalWorkspaceRuntimeOwner', () => {
   beforeEach(() => {
-    ghosttyState.instances.splice(0)
+    paneState.instances.splice(0)
     vi.stubGlobal(
       'ResizeObserver',
       class {
@@ -248,7 +248,7 @@ describe('TerminalWorkspaceRuntimeOwner', () => {
       },
     })
     const owner = new TerminalWorkspaceRuntimeOwner()
-    const runtime = owner.runtimes.acquire(ghosttyLifecycleRuntimeOptions())
+    const runtime = owner.runtimes.acquire(terminalLifecycleRuntimeOptions())
     const handle = asSessionsTerminalHandle('terminal-1')
     const request = {
       handle,
@@ -285,7 +285,7 @@ describe('TerminalWorkspaceRuntimeOwner', () => {
     const engine = workspace.querySelector('.terminal-engine-host')
     expect(acquisition.lease.attach(detail)).toBe(true)
     expect(detail.querySelector('.terminal-engine-host')).toBe(engine)
-    expect(ghosttyState.instances).toHaveLength(1)
+    expect(paneState.instances).toHaveLength(1)
     expect(owner.sessionsSurface.acquire(request)).toEqual({
       outcome: 'unavailable',
       reason: 'lease-conflict',

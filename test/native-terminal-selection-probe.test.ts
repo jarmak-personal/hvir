@@ -402,6 +402,7 @@ describe('same-PTY native selection qualification protocol', () => {
     expect(await observe()).toBeUndefined()
     connected = true
     for (refusal of [
+      'cancelled',
       'native-selection-source-stale',
       'native-selection-not-drawn',
       'native-selection-stale',

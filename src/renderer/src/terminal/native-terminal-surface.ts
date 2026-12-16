@@ -98,8 +98,13 @@ export class NativeTerminalSurface {
   }
   dispose(): void {
     if (this.disposed) return
-    this.setPresentation('hidden')
+    // Detach already withdraws presentation and blurs input in main. A separate
+    // hidden layout update could race it and target a revoked view.
     this.disposed = true
+    this.visible = this.requestedVisible = false
+    if (this.animation !== undefined) cancelAnimationFrame(this.animation)
+    this.animation = undefined
+    this.api.setEligible(this.viewId, false)
     this.unsubscribe()
     this.api.unmount(this.viewId)
     this.element.remove()

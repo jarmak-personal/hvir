@@ -1,8 +1,7 @@
-import { EventEmitter } from 'node:events'
+import { Engine, Port } from './fixtures/native-terminal-runtime'
 import type { Frame, Status } from '@hvir/native-terminal/engine'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runNativeTerminalHost } from '../src/workers/native-terminal-runtime'
-import type { NativeTerminalHostMessage } from '../src/shared/native-terminal'
 
 // The real utility runtime owns scheduling, validation, held frames and results.
 // Only its immediate worker/resource dependencies are controlled; no GPU claim.
@@ -18,29 +17,6 @@ vi.mock('node:worker_threads', () => ({
 vi.mock('@hvir/native-terminal/resource', () => ({
   default: { sendFrame: boundary.sendFrame },
 }))
-interface Call {
-  id: number
-  operation: string
-  args: unknown[]
-}
-class Engine extends EventEmitter {
-  readonly calls: Call[] = []
-  postMessage(value: Call) {
-    this.calls.push(structuredClone(value))
-  }
-}
-class Port extends EventEmitter {
-  readonly messages: NativeTerminalHostMessage[] = []
-  postMessage(value: NativeTerminalHostMessage) {
-    this.messages.push(structuredClone(value))
-  }
-  send(id: number, command: unknown) {
-    this.emit('message', { data: { kind: 'request', epoch: 'epoch', id, command } })
-  }
-  result(id: number) {
-    return this.messages.find((value) => value.kind === 'result' && value.id === id)
-  }
-}
 class UtilityExit extends Error {}
 let engine: Engine
 let port: Port

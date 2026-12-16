@@ -265,7 +265,6 @@ async function runInstalledStartupProbe(options: StartupProbeOptions): Promise<v
     HVIR_SMOKE_SCENARIO: 'pty-native',
     ...(options.exerciseNativeTerminal
       ? {
-          HVIR_NATIVE_TERMINAL: '1',
           GHOSTTY_LOG: 'stderr',
         }
       : {}),

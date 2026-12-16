@@ -1,3 +1,4 @@
+import { nativeSelectionBrowser } from './native-terminal-selection-browser'
 import type { BrowserWindow } from 'electron'
 
 import { joinHostPath, type HostPath } from '../../shared'
@@ -5,65 +6,65 @@ import type { PtySupervisor } from '../pty/pty-supervisor'
 import type { SmokeFailureCheckpoint } from './failure-evidence.mts'
 import { ensureExplicitBareShellLaunch } from './terminal-explicit-launch'
 import { verifyTerminalClipboardFilePaste } from './terminal-file-paste'
-import {
-  verifyTerminalEngineGestures,
-  verifyTerminalEngineFit,
-} from './terminal-engine-gestures'
+import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
+import { verifyNativeTerminalInput } from './native-terminal-input'
+import { verifyNativeTerminalAppearance } from './native-terminal-appearance'
+import { verifyNativeTerminalQuery } from './native-terminal-query'
+import { nativeWorkbenchPerformanceMode } from './native-terminal-performance'
+import { createNativeCapacityTerminals } from './capacity-native-terminals'
 import { verifyTerminalContextMenu } from './terminal-context-menu'
-import { verifyTerminalCursorPresentation } from './terminal-cursor-presentation'
 import { verifyTerminalHorizonPresentation } from './terminal-horizon-presentation'
 import { verifyHiddenTerminalReveal } from './terminal-hidden-reveal'
-import { verifyTerminalLigaturePresentation } from './terminal-ligature-presentation'
 import { verifyTerminalMiddleClickCloseGuard } from './terminal-middle-click-close'
-import { verifyNegotiatedTerminalKeyboard } from './terminal-keyboard-negotiation'
-import { verifyTerminalPalettePresentation } from './terminal-palette-presentation'
 import { verifyTerminalProjectReturn } from './terminal-project-return'
 import { verifyTerminalSemanticNavigation } from './terminal-semantic-navigation'
-import { verifyTerminalSearch } from './terminal-search'
-import { verifyStreamingTerminalSearch } from './terminal-search-streaming'
 import { verifySessionNaming } from './session-naming'
 import { focusSmokeWindow } from './window-focus'
 import { verifyTerminalThemeGalleryPresentation } from './terminal-theme-gallery-presentation'
-import { verifySynchronizedOutput } from './terminal-synchronized-output'
 
 export async function verifyTerminalPresentationLifecycle(
   win: BrowserWindow,
   supervisor: PtySupervisor,
   checkpoint: (checkpoint: SmokeFailureCheckpoint) => void,
-  launchMenuOverflowRoot?: HostPath,
+  launchMenuOverflowRoot: HostPath,
+  native: NativeTerminalApplication,
 ): Promise<string> {
   checkpoint('terminal-presentation-explicit-launch-awaiting')
+  const bounds = win.getContentBounds()
+  if (bounds.width < 1280) win.setContentSize(1280, bounds.height)
   const explicitLaunch = await ensureExplicitBareShellLaunch(win, supervisor)
   checkpoint('terminal-presentation-explicit-launch-ready')
-  checkpoint('terminal-presentation-engine-gestures-awaiting')
-  const engineStatus = await verifyTerminalEngineGestures(win, supervisor)
-  checkpoint('terminal-presentation-engine-gestures-ready')
-  checkpoint('terminal-presentation-engine-fit-awaiting')
-  await verifyTerminalEngineFit(win)
-  checkpoint('terminal-presentation-engine-fit-ready')
+  const managed = supervisor.list().find((t) => t.ownerId === win.webContents.id)
+  if (!managed) throw new Error('native terminal missing after launch')
+  checkpoint('terminal-presentation-search-awaiting')
+  await verifyNativeTerminalQuery(
+    win,
+    supervisor,
+    native,
+    managed,
+    nativeWorkbenchPerformanceMode(),
+  )
+  checkpoint('terminal-presentation-search-ready')
+  checkpoint('terminal-presentation-keyboard-awaiting')
+  const input = await verifyNativeTerminalInput(win, supervisor, native, managed)
+  checkpoint('terminal-presentation-keyboard-ready')
+  checkpoint('terminal-presentation-palette-awaiting')
+  await verifyNativeTerminalAppearance(win, supervisor, native, managed)
+  checkpoint('terminal-presentation-palette-ready')
   await focusSmokeWindow(win)
   checkpoint('terminal-presentation-middle-click-close-awaiting')
-  const middleClickCloseStatus = launchMenuOverflowRoot
-    ? await verifyTerminalMiddleClickCloseGuard(win, supervisor, launchMenuOverflowRoot)
-    : undefined
+  const middleClickCloseStatus = await verifyTerminalMiddleClickCloseGuard(
+    win,
+    supervisor,
+    launchMenuOverflowRoot,
+  )
   checkpoint('terminal-presentation-middle-click-close-ready')
-  checkpoint('terminal-presentation-keyboard-awaiting')
-  await verifyNegotiatedTerminalKeyboard(win, supervisor)
-  checkpoint('terminal-presentation-keyboard-ready')
-  if (launchMenuOverflowRoot) {
-    checkpoint('terminal-presentation-file-paste-awaiting')
-    await verifyTerminalClipboardFilePaste(win, supervisor, launchMenuOverflowRoot)
-    checkpoint('terminal-presentation-file-paste-ready')
-  }
-  checkpoint('terminal-presentation-palette-awaiting')
-  const paletteStatus = await verifyTerminalPalettePresentation(win, supervisor)
-  checkpoint('terminal-presentation-palette-ready')
+  checkpoint('terminal-presentation-file-paste-awaiting')
+  await verifyTerminalClipboardFilePaste(win, supervisor, launchMenuOverflowRoot)
+  checkpoint('terminal-presentation-file-paste-ready')
   checkpoint('terminal-presentation-semantic-navigation-awaiting')
   const semanticStatus = await verifyTerminalSemanticNavigation(win, supervisor)
   checkpoint('terminal-presentation-semantic-navigation-ready')
-  checkpoint('terminal-presentation-search-awaiting')
-  const searchStatus = await verifyTerminalSearch(win, supervisor)
-  checkpoint('terminal-presentation-search-ready')
   checkpoint('terminal-presentation-horizon-awaiting')
   const horizonStatus = await verifyTerminalHorizonPresentation(win)
   checkpoint('terminal-presentation-horizon-ready')
@@ -74,15 +75,14 @@ export async function verifyTerminalPresentationLifecycle(
   const projectReturnStatus = await verifyTerminalProjectReturn(
     win,
     supervisor,
-    launchMenuOverflowRoot
-      ? joinHostPath(launchMenuOverflowRoot, '.hvir-smoke-oversized-diff.txt')
-      : undefined,
+    joinHostPath(launchMenuOverflowRoot, '.hvir-smoke-oversized-diff.txt'),
   )
   checkpoint('terminal-presentation-project-return-ready')
   checkpoint('terminal-presentation-launch-menu-awaiting')
-  const launchMenuStatus = launchMenuOverflowRoot
-    ? await verifyTerminalLaunchMenuOverflow(win, launchMenuOverflowRoot)
-    : undefined
+  const launchMenuStatus = await verifyTerminalLaunchMenuOverflow(
+    win,
+    launchMenuOverflowRoot,
+  )
   checkpoint('terminal-presentation-launch-menu-ready')
   checkpoint('terminal-presentation-session-switch-awaiting')
   const switchStatus = (await win.webContents.executeJavaScript(`
@@ -106,7 +106,7 @@ export async function verifyTerminalPresentationLifecycle(
             rows[0]?.querySelector('.terminal-list-main')?.click();
             const waitForSwitch = () => {
               if (document.querySelector('.terminal-list-row.active') === rows[0]) {
-                return resolve('3 live canvases · switch');
+                return resolve('3 live sessions · switch');
               }
 
               setTimeout(waitForSwitch, 25);
@@ -142,11 +142,12 @@ export async function verifyTerminalPresentationLifecycle(
   if (!secondTerminal) throw new Error('second terminal was not registered')
   if (!quiescentTerminal) throw new Error('quiescent third terminal was not registered')
   checkpoint('terminal-presentation-synchronized-output-awaiting')
-  const synchronizedOutputStatus = await verifySynchronizedOutput(
-    win,
-    supervisor,
-    secondTerminal.id,
-  )
+  const probe = createNativeCapacityTerminals(win, supervisor, native)
+  try {
+    await probe.synchronizedOutput()
+  } finally {
+    probe.dispose()
+  }
   checkpoint('terminal-presentation-synchronized-output-ready')
   checkpoint('terminal-presentation-hidden-reveal-awaiting')
   const revealStatus = await verifyHiddenTerminalReveal(
@@ -154,6 +155,7 @@ export async function verifyTerminalPresentationLifecycle(
     supervisor,
     secondTerminal,
     quiescentTerminal,
+    native,
   )
   checkpoint('terminal-presentation-hidden-reveal-ready')
 
@@ -170,9 +172,6 @@ export async function verifyTerminalPresentationLifecycle(
   checkpoint('terminal-presentation-focus-awaiting')
   await focusTerminalEngine(win, secondTerminal.id)
   checkpoint('terminal-presentation-focus-ready')
-  checkpoint('terminal-presentation-cursor-cadence-awaiting')
-  const cursorStatus = await verifyActiveCursorCadence(win, secondTerminal.id)
-  checkpoint('terminal-presentation-cursor-cadence-ready')
   checkpoint('terminal-presentation-input-awaiting')
   for (const keyCode of ['H', 'V', 'I', 'R']) {
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode })
@@ -204,7 +203,14 @@ export async function verifyTerminalPresentationLifecycle(
         let closing = false;
         const poll = () => {
           const rows = [...document.querySelectorAll('.terminal-list-row')];
-          if (closing && rows.length === 1) {
+          const activeEngine = document.querySelector(
+            '.terminal-surface.active .terminal-engine-host'
+          );
+          if (
+            closing && rows.length === 1 &&
+            activeEngine?.querySelector('canvas') &&
+            activeEngine.querySelector('textarea')
+          ) {
             return resolve('revealed input echo + close');
           }
           const button = document.querySelector(
@@ -227,48 +233,32 @@ export async function verifyTerminalPresentationLifecycle(
       })
     `)) as string
   checkpoint('terminal-presentation-input-ready')
-  checkpoint('terminal-presentation-cursor-style-awaiting')
-  const cursorPresentationStatus = await verifyTerminalCursorPresentation(win, supervisor)
-  checkpoint('terminal-presentation-cursor-style-ready')
-  checkpoint('terminal-presentation-ligatures-awaiting')
-  const ligaturePresentationStatus = await verifyTerminalLigaturePresentation(
-    win,
-    supervisor,
-  )
-  checkpoint('terminal-presentation-ligatures-ready')
   checkpoint('terminal-presentation-context-menu-awaiting')
   const contextMenuStatus = await verifyTerminalContextMenu(win, supervisor)
   checkpoint('terminal-presentation-context-menu-ready')
   checkpoint('terminal-presentation-typography-awaiting')
-  const typographyStatus = await verifyLiveTerminalTypography(win, supervisor)
+  const typographyStatus = await verifyLiveTerminalTypography(win, native, supervisor)
   checkpoint('terminal-presentation-typography-ready')
-  const streamingSearch = await verifyStreamingTerminalSearch(win, supervisor)
-  console.log(`[smoke:terminal-streaming-search] ${streamingSearch}`)
   checkpoint('terminal-presentation-theme-gallery-awaiting')
   const themeGalleryStatus = await verifyTerminalThemeGalleryPresentation(win, supervisor)
   checkpoint('terminal-presentation-theme-gallery-ready')
   const namingStatus = await verifySessionNaming(win, supervisor)
   return [
     namingStatus,
-    streamingSearch,
     explicitLaunch,
-    engineStatus,
-    'engine content-box fit + fractional padding + DPR',
+    `native input ${input.phases} phases + gestures`,
+    'native palette + cursor + ligatures + refit',
+    'native search + streaming',
+    'synchronized output',
     middleClickCloseStatus,
-    paletteStatus,
     semanticStatus,
-    searchStatus,
     horizonStatus,
     layoutFocusStatus,
     projectReturnStatus,
     launchMenuStatus,
     switchStatus,
-    synchronizedOutputStatus,
     revealStatus,
-    cursorStatus,
     inputStatus,
-    cursorPresentationStatus,
-    ligaturePresentationStatus,
     contextMenuStatus,
     typographyStatus,
     themeGalleryStatus,
@@ -279,6 +269,7 @@ export async function verifyTerminalPresentationLifecycle(
 
 async function verifyLiveTerminalTypography(
   win: BrowserWindow,
+  native: NativeTerminalApplication,
   supervisor: PtySupervisor,
 ): Promise<string> {
   const terminal = supervisor
@@ -346,13 +337,30 @@ async function verifyLiveTerminalTypography(
     | undefined
   let failure: Error | undefined
   try {
-    presentation = (await win.webContents.executeJavaScript(`
+    const browser = nativeSelectionBrowser(win, native, terminal)
+    // Closing the split and applying typography both refit the native grid.
+    // Require the same geometry on each side of the drawn-frame check.
+    const fittedGrid = async () => {
+      let fitted: Awaited<ReturnType<typeof browser.layoutWhenReady>>
+      await browser.wait(async () => {
+        const first = await browser.layoutWhenReady()
+        if (!first) return false
+        await browser.ready()
+        fitted = await browser.layoutWhenReady()
+        return fitted?.geometry.serial === first.geometry.serial
+      }, 'typography-refit')
+      if (!fitted) throw new Error('typography grid unavailable')
+      return fitted.geometry
+    }
+    const beforeGrid = await fittedGrid()
+    const fontSize = (await win.webContents.executeJavaScript(`
       new Promise((resolve, reject) => {
         const fail = (message) => reject(new Error(message));
         const panel = document.querySelector('.terminal-surface.active');
         const engine = panel?.querySelector('.terminal-engine-host');
         const canvas = engine?.querySelector('canvas');
-        const before = engine?.__hvirTerminalPerformance;
+        const view = canvas?.closest('[id^="native-terminal-"]');
+        const before = engine?.__hvirNativeTerminalAppearance;
         const terminalFailure = () => document.querySelector(
           '.terminal-surface.active .terminal-recovery-status'
         )?.textContent?.trim();
@@ -413,35 +421,35 @@ async function verifyLiveTerminalTypography(
         const waitForApplied = (nextSize) => {
           const failure = terminalFailure();
           if (failure) return fail('typography terminal failed: ' + failure);
-          const current = engine.__hvirTerminalPerformance;
+          const current = engine.__hvirNativeTerminalAppearance;
           const stack = getComputedStyle(document.documentElement)
             .getPropertyValue('--hvir-monospace-font');
           if (
             !document.querySelector('.settings-dialog') &&
-            current?.fontSize === nextSize &&
-            stack.includes('"monospace"') &&
-            (current.cols !== before.cols || current.rows !== before.rows)
+            current?.applied && current.fontSize === nextSize &&
+            stack.includes('"monospace"')
           ) {
             if (
               !engine.isConnected ||
-              engine.querySelector('canvas') !== canvas ||
+              !view?.isConnected ||
               document.querySelectorAll('.terminal-engine-host').length !== 1
             ) {
               return fail('typography change replaced the retained terminal surface');
             }
-            return resolve({
-              cols: current.cols,
-              rows: current.rows,
-              fontSize: current.fontSize,
-            });
+            if (!view.querySelector('canvas')) return setTimeout(() => waitForApplied(nextSize), 25);
+            return resolve(current.fontSize);
           }
-
           setTimeout(() => waitForApplied(nextSize), 25);
         };
         waitForSettings();
       })
-    `)) as { readonly cols: number; readonly rows: number; readonly fontSize: number }
-
+    `)) as number
+    await browser.wait(async () => {
+      const g = (await browser.layoutWhenReady())?.geometry
+      return !!g && (g.columns !== beforeGrid.columns || g.rows !== beforeGrid.rows)
+    }, 'typography-grid')
+    const geometry = await fittedGrid()
+    presentation = { cols: geometry.columns, rows: geometry.rows, fontSize }
     expectedSize = presentation
     if (
       observedSizes.some(
@@ -499,7 +507,7 @@ async function focusTerminalEngine(win: BrowserWindow, sessionId: string): Promi
             getComputedStyle(surface).visibility === 'visible' &&
             engine instanceof HTMLElement
           ) {
-            engine.focus();
+            engine.querySelector('textarea')?.focus({ preventScroll: true });
             if (engine.contains(document.activeElement)) return resolve();
           }
 
@@ -508,81 +516,6 @@ async function focusTerminalEngine(win: BrowserWindow, sessionId: string): Promi
         poll();
       })
     `)
-}
-
-async function verifyActiveCursorCadence(
-  win: BrowserWindow,
-  sessionId: string,
-): Promise<string> {
-  const idleHiddenFrame = await waitForCursorPhase(win, sessionId, false, -1)
-
-  let activeVisibleFrame = idleHiddenFrame
-  for (let index = 0; index < 6; index += 1) {
-    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'X' })
-    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'X' })
-    activeVisibleFrame = await waitForCursorPhase(
-      win,
-      sessionId,
-      true,
-      activeVisibleFrame,
-    )
-    if (index < 5) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 200))
-    }
-  }
-  const resumedHiddenFrame = await waitForCursorPhase(
-    win,
-    sessionId,
-    false,
-    activeVisibleFrame,
-  )
-  await waitForCursorPhase(win, sessionId, true, resumedHiddenFrame)
-
-  // Remove the probe character before the surrounding canonical read submits.
-  win.webContents.sendInputEvent({
-    type: 'keyDown',
-    keyCode: 'U',
-    modifiers: ['control'],
-  })
-  win.webContents.sendInputEvent({
-    type: 'keyUp',
-    keyCode: 'U',
-    modifiers: ['control'],
-  })
-  return 'active cursor + idle blink'
-}
-
-async function waitForCursorPhase(
-  win: BrowserWindow,
-  sessionId: string,
-  visible: boolean,
-  afterFrame: number,
-): Promise<number> {
-  return (await win.webContents.executeJavaScript(`
-      new Promise((resolve, reject) => {
-        const sessionId = ${JSON.stringify(sessionId)};
-        const poll = () => {
-          const surface = document.querySelector(
-            '.terminal-surface[data-terminal-session="' + CSS.escape(sessionId) + '"]'
-          );
-          const engine = surface?.querySelector('.terminal-engine-host');
-          const failure = surface?.querySelector('.terminal-recovery-status')
-            ?.textContent?.trim();
-          if (failure) return reject(new Error('terminal cursor session failed: ' + failure));
-          const stats = engine?.__hvirTerminalPerformance;
-          if (
-            stats && !stats.paused && !stats.pendingFrame &&
-            stats.cursorVisible === ${JSON.stringify(visible)} &&
-            stats.renderFrames > ${JSON.stringify(afterFrame)}
-          ) {
-            return resolve(stats.renderFrames);
-          }
-
-          setTimeout(poll, 25);
-        };
-        poll();
-      })
-    `)) as number
 }
 
 async function verifyTerminalLayoutFocus(win: BrowserWindow): Promise<string> {
@@ -638,7 +571,7 @@ async function verifyTerminalLayoutFocus(win: BrowserWindow): Promise<string> {
             const ready = () =>
               input.contains(document.activeElement) &&
               input.__hvirTerminalDelivery?.presentation === 'visible' &&
-              !engine.__hvirTerminalPerformance?.paused;
+              engine.__hvirNativeTerminalAppearance?.applied;
             const finish = () => {
               if (!ready()) return;
               if (timer) clearTimeout(timer);
@@ -677,19 +610,19 @@ async function verifyTerminalLayoutFocus(win: BrowserWindow): Promise<string> {
           button.click();
           await waitFor(() => {
             const delivery = input.__hvirTerminalDelivery;
-            const presentation = engine.__hvirTerminalPerformance;
+            const presentation = engine.__hvirNativeTerminalAppearance;
             return workbench.classList.contains('terminal-collapsed') &&
-              delivery?.presentation === 'hidden' && presentation?.paused;
+              delivery?.presentation === 'hidden' && presentation?.visible === false;
           });
           if (!input.isConnected || document.activeElement !== button) {
             const delivery = input.__hvirTerminalDelivery;
-            const presentation = engine.__hvirTerminalPerformance;
+            const presentation = engine.__hvirNativeTerminalAppearance;
             throw new Error(
               'collapsed layout focus=' +
               (document.activeElement?.className || document.activeElement?.tagName) +
               ' inputConnected=' + input.isConnected +
               ' delivery=' + delivery?.presentation +
-              ' paused=' + presentation?.paused
+              ' visible=' + presentation?.visible
             );
           }
           if (workbench.style.getPropertyValue('--terminal-track') !== terminalTrack) {
@@ -703,7 +636,9 @@ async function verifyTerminalLayoutFocus(win: BrowserWindow): Promise<string> {
         await expectFocused(minimize, 'restored');
         const deck = document.querySelector('.terminal-deck:not([hidden])');
         const rail = document.querySelector('.terminal-rail:not([hidden])');
-        const canvas = activeInput()?.querySelector('canvas');
+        // Native refits may replace the canvas while retaining the same pane.
+        const currentCanvas = () => activeInput()?.querySelector('canvas');
+        const canvas = await waitFor(currentCanvas);
         const add = document.querySelector('button[aria-label="New terminal"]');
         if (
           !(deck instanceof HTMLElement) ||
@@ -735,7 +670,7 @@ async function verifyTerminalLayoutFocus(win: BrowserWindow): Promise<string> {
             !strip.hidden &&
             !document.querySelector('.terminal-new-menu') &&
             deck.getBoundingClientRect().width > deckWidth + 100 &&
-            canvas.getBoundingClientRect().width > canvasWidth + 100
+            currentCanvas()?.getBoundingClientRect().width > canvasWidth + 100
           );
         });
         const deckBounds = deck.getBoundingClientRect();
@@ -777,7 +712,7 @@ async function verifyTerminalLayoutFocus(win: BrowserWindow): Promise<string> {
           () =>
             !workbench.classList.contains('terminal-rail-compact') &&
             Math.abs(deck.getBoundingClientRect().width - deckWidth) <= 1 &&
-            Math.abs(canvas.getBoundingClientRect().width - canvasWidth) <= 1
+            Math.abs(currentCanvas()?.getBoundingClientRect().width - canvasWidth) <= 1
         );
         if (
           workbench.classList.contains('terminal-focused') ||

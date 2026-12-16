@@ -16,17 +16,14 @@ import {
   asSessionsWorkspaceRuntimeId,
   hostPath,
 } from '../src/shared'
-import {
-  ghosttyLifecycleRuntimeOptions,
-  webInvoke,
-} from './fixtures/ghostty-lifecycle-runtime-options'
-import { ghosttyState } from './fixtures/ghostty-terminal-pane-mock'
+import { terminalLifecycleRuntimeOptions } from './fixtures/terminal-lifecycle-runtime-options'
+import { paneState } from './fixtures/terminal-pane'
 import { createTestSshHost } from './ssh-host-test-fixture'
 
-vi.mock('ghostty-web', async () => {
-  const { ghosttyWebMock } = await import('./fixtures/ghostty-terminal-pane-mock')
-  return ghosttyWebMock
-})
+vi.mock(
+  '../src/renderer/src/terminal/terminal-pane-factory',
+  () => import('./fixtures/terminal-pane'),
+)
 
 describe('Sessions terminal detail over deterministic SSH', () => {
   afterEach(() => {
@@ -34,7 +31,7 @@ describe('Sessions terminal detail over deterministic SSH', () => {
     vi.unstubAllGlobals()
     Reflect.deleteProperty(window, 'hvir')
     document.body.replaceChildren()
-    ghosttyState.instances.splice(0)
+    paneState.instances.splice(0)
   })
 
   it('reuses one remote transport, writes to its exact PTY, and restores before disconnect revocation without reconnecting', async () => {
@@ -134,26 +131,14 @@ describe('Sessions terminal detail over deterministic SSH', () => {
       },
     )
     const send = vi.fn((channelName: string, request: Record<string, unknown>) => {
-      if (channelName === 'pty:write') {
-        supervisor.write(String(request.id), 7, String(request.data), 2)
-      } else if (channelName === 'pty:resize') {
-        supervisor.resize(
-          String(request.id),
-          7,
-          Number(request.cols),
-          Number(request.rows),
-          2,
-        )
-      } else if (channelName === 'pty:kill' && supervisor.get(String(request.id))) {
+      if (channelName === 'pty:kill' && supervisor.get(String(request.id))) {
         supervisor.kill(String(request.id), 7, undefined, 2)
       }
     })
     Object.defineProperty(window, 'hvir', {
       configurable: true,
       value: {
-        invoke: webInvoke((channel, request) =>
-          invoke(channel, request as Record<string, unknown>),
-        ),
+        invoke,
         send,
         on: (channelName: string, listener: (event: unknown) => void) => {
           const listeners = rendererEvents.get(channelName) ?? new Set()
@@ -167,7 +152,7 @@ describe('Sessions terminal detail over deterministic SSH', () => {
     const registry = new TerminalRuntimeRegistry()
     const remoteRoot = hostPath(host.hostId, '/srv/project')
     let options: TerminalRuntimeOptions = {
-      ...ghosttyLifecycleRuntimeOptions(),
+      ...terminalLifecycleRuntimeOptions(),
       profileId: asHarnessProfileId('plain-shell-default'),
       supportsResume: false,
       harnessSessionId: undefined,
@@ -202,7 +187,7 @@ describe('Sessions terminal detail over deterministic SSH', () => {
     const lease = acquisition.lease
     expect(lease.attach(detail)).toBe(true)
     expect(detail.querySelector('.terminal-engine-host')).toBe(surface)
-    expect(ghosttyState.instances).toHaveLength(1)
+    expect(paneState.instances).toHaveLength(1)
     expect(clientFactory).toHaveBeenCalledOnce()
     expect(terminalClient.exec).toHaveBeenCalledOnce()
     expect(host.transportDiagnostics()).toHaveLength(2)
@@ -210,7 +195,8 @@ describe('Sessions terminal detail over deterministic SSH', () => {
       expect.objectContaining({ role: 'terminal', primary: false, channels: 1 }),
     )
 
-    ghosttyState.instances[0]!.emitData('remote detail input')
+    expect(paneState.instances[0]!.bind).toHaveBeenCalledWith('terminal-1')
+    supervisor.write('terminal-1', 7, 'remote detail input', 2)
     expect(channel.write).toHaveBeenCalledWith('remote detail input')
     expect(supervisor.get('terminal-1')?.instanceId).toBe(instanceId)
     expect(clientFactory).toHaveBeenCalledOnce()
@@ -237,8 +223,8 @@ describe('Sessions terminal detail over deterministic SSH', () => {
     expect(invoke).toHaveBeenCalledOnce()
     expect(clientFactory).toHaveBeenCalledOnce()
     expect(supervisor.get('terminal-1')).toBeUndefined()
-    expect(ghosttyState.instances).toHaveLength(1)
-    expect(ghosttyState.instances[0]!.disposed).toBe(true)
+    expect(paneState.instances).toHaveLength(1)
+    expect(paneState.instances[0]!.disposed).toBe(true)
 
     await stopConnection()
     await detachStream?.()

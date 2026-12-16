@@ -48,9 +48,7 @@ import { NativeTerminalPresentationTargets } from './native-terminal-presentatio
 import { NativeTerminalSelection } from './native-terminal-selection'
 import { nativeTerminalLibraryForStartup } from './native-terminal-package'
 
-/** Development and bundled candidate opt-ins belong to trusted main startup.
- * Keeping the concrete process import conditional also keeps native addons out of
- * ordinary startup when contributor bindings have not been built. */
+/** Resolve the trusted runtime before loading either native addon. */
 export async function createNativeTerminalApplication(
   ptys: PtySupervisor,
   isCurrent: (owner: RendererOwner) => boolean,
@@ -59,9 +57,8 @@ export async function createNativeTerminalApplication(
     ...args: ConstructorParameters<typeof NativeTerminalFrameImports>
   ): Pick<NativeTerminalFrameImports, 'acquire'> =>
     new NativeTerminalFrameImports(...args),
-): Promise<NativeTerminalApplication | undefined> {
+): Promise<NativeTerminalApplication> {
   const library = await nativeTerminalLibraryForStartup(app.isPackaged)
-  if (!library) return
   if (process.platform !== 'darwin' && process.platform !== 'linux')
     throw new Error('Native workbench development runtime requires macOS or Linux')
   const linux =
@@ -492,16 +489,23 @@ export class NativeTerminalApplication {
       this.queryOwner.revoke(viewId)
     }
     const revision = ++view.revision
+    // Teardown can supersede an authorized update at any asynchronous boundary.
+    // A transfer to another owner still fails the session authority check.
+    const currentLayout = () => {
+      if (view.input.retired) return false
+      if (view.detaching) {
+        this.requireSession(view.sessionId, owner)
+        return false
+      }
+      return this.requireView(viewId, owner) === view && view.revision === revision
+    }
     await cleanup
-    if (this.requireView(viewId, owner) !== view || view.revision !== revision) return
+    if (!currentLayout()) return
     const grant = await this.presenter.update(viewId, layout)
-    this.requireView(viewId, owner)
-    if (!grant || view.revision !== revision) return
+    if (!currentLayout() || !grant) return
     const record = this.requireSession(view.sessionId, owner)
     const status = await this.host.inspectProducer(record.handle, view.instanceId)
-    this.requireView(viewId, owner)
-    if (view.revision !== revision || status.geometry.serial !== grant.geometrySerial)
-      return
+    if (!currentLayout() || status.geometry.serial !== grant.geometrySerial) return
     view.geometrySerial = status.geometry.serial
     view.visible = layout.visible
     this.queryOwner.changed(record.session)

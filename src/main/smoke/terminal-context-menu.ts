@@ -79,13 +79,14 @@ export async function verifyTerminalContextMenu(
             return fail('terminal menu fixtures missing');
           }
           const textareaState = {
-            style: textarea.style.cssText,
+            opacity: textarea.style.opacity,
             value: textarea.value
           };
           window.__hvirSmokeContextMenu = {
             sessionId: surface.dataset.terminalSession,
             engine,
-            canvas
+            canvas,
+            view: canvas.closest('[id^="native-terminal-"]')
           };
           openPointer(canvas, (menu) => {
             const bounds = menu.getBoundingClientRect();
@@ -96,14 +97,14 @@ export async function verifyTerminalContextMenu(
             ) {
               return fail('pointer terminal menu escaped viewport bounds');
             }
-            engine.focus();
+            textarea.focus({ preventScroll: true });
             const pointerEscape = new KeyboardEvent('keydown', {
               key: 'Escape',
               code: 'Escape',
               bubbles: true,
               cancelable: true
             });
-            engine.dispatchEvent(pointerEscape);
+            textarea.dispatchEvent(pointerEscape);
             if (!pointerEscape.defaultPrevented) {
               return fail('pointer-menu Escape was not captured before terminal input');
             }
@@ -115,7 +116,7 @@ export async function verifyTerminalContextMenu(
                 }
                 selectAll.click();
                 waitForDismissal(() => {
-                  engine.focus();
+                  textarea.focus({ preventScroll: true });
                   const shiftF10 = new KeyboardEvent('keydown', {
                     key: 'F10',
                     code: 'F10',
@@ -123,12 +124,17 @@ export async function verifyTerminalContextMenu(
                     bubbles: true,
                     cancelable: true
                   });
-                  engine.dispatchEvent(shiftF10);
+                  textarea.dispatchEvent(shiftF10);
                   if (!shiftF10.defaultPrevented) {
                     return fail('Shift+F10 was not captured before terminal input');
                   }
-                  waitForMenu(() => {
+                  waitForMenu(function checkCopy() {
                     const copy = findAction('Copy Selection');
+                    // Keyboard menus focus their container until the native
+                    // selection request resolves and focuses an action.
+                    if (document.activeElement === copy?.closest('.terminal-context-menu')) {
+                      return setTimeout(checkCopy, 20);
+                    }
                     if (
                       !(copy instanceof HTMLButtonElement) ||
                       copy.disabled ||
@@ -143,14 +149,14 @@ export async function verifyTerminalContextMenu(
                     }
                     copy.click();
                     waitForDismissal(() => {
-                      engine.focus();
+                      textarea.focus({ preventScroll: true });
                       const contextKey = new KeyboardEvent('keydown', {
                         key: 'ContextMenu',
                         code: 'ContextMenu',
                         bubbles: true,
                         cancelable: true
                       });
-                      engine.dispatchEvent(contextKey);
+                      textarea.dispatchEvent(contextKey);
                       if (!contextKey.defaultPrevented) {
                         return fail('Context Menu key was not captured before terminal input');
                       }
@@ -173,7 +179,9 @@ export async function verifyTerminalContextMenu(
                                 retained.engine !== engine ||
                                 retained.canvas !== canvas ||
                                 engine.querySelector('canvas') !== canvas ||
-                                textarea.style.cssText !== textareaState.style ||
+                                engine.querySelector('textarea') !== textarea ||
+                                textarea.style.opacity !== textareaState.opacity ||
+                                textarea.style.opacity !== '0' ||
                                 textarea.value !== textareaState.value ||
                                 !engine.contains(document.activeElement)
                               ) {
@@ -307,8 +315,8 @@ export async function verifyTerminalContextMenu(
             if (
               surfaces.length === 2 &&
               successor instanceof HTMLElement &&
-              canvas === retained.canvas &&
-              retained.canvas.isConnected
+              canvas?.isConnected &&
+              retained.view?.contains(canvas)
             ) {
               const row = document.querySelector(
                 '.terminal-list-main[data-terminal-session="' +
@@ -341,7 +349,7 @@ export async function verifyTerminalContextMenu(
       throw new Error('terminal menu actions replaced or restarted the owning PTY')
     }
 
-    return `${pointerAndKeyboard} · no PTY menu bytes · ${forkUnavailable} · ${settings} · ${paste} · ${split} · retained Canvas and PTY`
+    return `${pointerAndKeyboard} · no PTY menu bytes · ${forkUnavailable} · ${settings} · ${paste} · ${split} · retained native view and PTY`
   } finally {
     void detach()
   }

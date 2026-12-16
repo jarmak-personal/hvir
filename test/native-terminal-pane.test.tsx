@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nativePaneAppearance } from '../src/renderer/src/terminal/terminal-runtime-live-settings'
-import { ghosttyLifecycleRuntimeOptions } from './fixtures/ghostty-lifecycle-runtime-options'
+import { terminalLifecycleRuntimeOptions } from './fixtures/terminal-lifecycle-runtime-options'
 import type { TerminalEvent } from '../src/renderer/src/terminal/terminal-pane'
 import { localPath } from '../src/shared/host-path'
 import {
@@ -590,9 +590,19 @@ describe('native retained pane adapter', () => {
     expect(f.api.mount).toHaveBeenCalledTimes(1)
     f.pane.focus()
     expect(document.activeElement).toBe(f.element.querySelector('textarea'))
-    expect(f.element.textContent).toContain('unfinished')
+    expect(f.element.querySelector('[role=status]')?.textContent).toBe('')
     expect('write' in f.pane).toBe(false)
     expect('searchRetainedBuffer' in f.pane).toBe(false)
+  })
+
+  it('starts a hidden Sessions launch before the detail surface can be borrowed', () => {
+    const f = fixture()
+    vi.spyOn(window, 'devicePixelRatio', 'get').mockReturnValue(2)
+    vi.spyOn(f.element, 'getBoundingClientRect').mockReturnValue(new DOMRect())
+    f.pane.setPresentation('hidden')
+    expect(f.pane.viewport()).toEqual({ width: 1280, height: 768, backingScale: 2 })
+    f.pane.setPresentation('visible')
+    expect(() => f.pane.viewport()).toThrow('measurable')
   })
 
   it('rejects zero geometry and cleans a late attachment after disposal', async () => {
@@ -753,7 +763,7 @@ describe('native retained pane adapter', () => {
 describe('native retained appearance settings', () => {
   it('applies initial settings before geometry and carries the same snapshot to pre-spawn preparation', async () => {
     const f = fixture()
-    const appearance = nativePaneAppearance(ghosttyLifecycleRuntimeOptions())
+    const appearance = nativePaneAppearance(terminalLifecycleRuntimeOptions())
     f.pane.setAppearance(appearance)
     expect(f.pane.viewport()).toMatchObject({ appearance })
     const applied = deferred<boolean>()
@@ -767,7 +777,7 @@ describe('native retained appearance settings', () => {
   })
   it('detaches a view disposed during its initial configuration fence', async () => {
     const f = fixture()
-    f.pane.setAppearance(nativePaneAppearance(ghosttyLifecycleRuntimeOptions()))
+    f.pane.setAppearance(nativePaneAppearance(terminalLifecycleRuntimeOptions()))
     const applied = deferred<boolean>()
     f.port.appearance.mockReturnValueOnce(applied.promise)
     const binding = f.pane.bind('session')
@@ -780,11 +790,11 @@ describe('native retained appearance settings', () => {
   })
   it('applies hidden font changes to the retained view and reveals without another attachment', async () => {
     const f = fixture()
-    f.pane.setAppearance(nativePaneAppearance(ghosttyLifecycleRuntimeOptions()))
+    f.pane.setAppearance(nativePaneAppearance(terminalLifecycleRuntimeOptions()))
     await f.ready()
     f.pane.setPresentation('hidden')
     const latest = {
-      ...nativePaneAppearance(ghosttyLifecycleRuntimeOptions()),
+      ...nativePaneAppearance(terminalLifecycleRuntimeOptions()),
       fontSize: 19,
     }
     f.pane.setAppearance(latest)
@@ -803,7 +813,7 @@ describe('native retained appearance settings', () => {
   })
   it('keeps reveal input blocked until visible geometry acknowledges a hidden appearance change', async () => {
     const f = fixture()
-    const appearance = nativePaneAppearance(ghosttyLifecycleRuntimeOptions())
+    const appearance = nativePaneAppearance(terminalLifecycleRuntimeOptions())
     f.pane.setAppearance(appearance)
     await f.ready()
     f.pane.setPresentation('hidden')
@@ -841,7 +851,7 @@ describe('native retained appearance settings', () => {
   it('flushes a palette snapshot arriving during native apply settlement', async () => {
     const f = fixture()
     await f.ready()
-    const appearance = nativePaneAppearance(ghosttyLifecycleRuntimeOptions())
+    const appearance = nativePaneAppearance(terminalLifecycleRuntimeOptions())
     const applied = deferred<boolean>()
     f.port.appearance.mockReturnValueOnce(applied.promise)
     f.pane.setAppearance(appearance)
@@ -855,7 +865,7 @@ describe('native retained appearance settings', () => {
   it('coalesces replaced settings while a native apply is pending and never revives a disposed pane', async () => {
     const f = fixture()
     await f.ready()
-    const appearance = nativePaneAppearance(ghosttyLifecycleRuntimeOptions())
+    const appearance = nativePaneAppearance(terminalLifecycleRuntimeOptions())
     const applied = deferred<boolean>()
     f.port.appearance.mockReturnValueOnce(applied.promise)
     f.pane.setAppearance(appearance)

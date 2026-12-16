@@ -1,3 +1,4 @@
+import { terminalLinkGesture } from './terminal-link-gesture'
 import { randomBytes } from 'node:crypto'
 import type { BrowserWindow } from 'electron'
 import { hostPath, type HostPath, type ProjectState } from '../../shared'
@@ -234,15 +235,7 @@ async function activateTerminalDocument(
       if (Date.now() > deadline) return reject(new Error('External terminal link activation unavailable'));
       const title = document.querySelector('.viewer-tab.active .tab-name')?.textContent;
       if (title === ${JSON.stringify(path.path.split('/').at(-1))}) return resolve();
-      const canvas = document.querySelector('.terminal-deck:not([hidden]) .terminal-surface.active canvas');
-      if (canvas) {
-        const rect = canvas.getBoundingClientRect();
-        for (const type of ['mousemove', 'mousedown', 'mouseup', 'click']) canvas.dispatchEvent(new MouseEvent(type, {
-          bubbles: true, cancelable: true, clientX: rect.left + 24, clientY: rect.top + 8,
-          button: 0, buttons: type === 'mousedown' ? 1 : 0,
-          ctrlKey: !navigator.platform.includes('Mac'), metaKey: navigator.platform.includes('Mac'),
-        }));
-      }
+      ${terminalLinkGesture}
       setTimeout(poll, 50);
     }; poll();
   })`)

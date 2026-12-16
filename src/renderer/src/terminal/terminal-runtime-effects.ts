@@ -1,9 +1,8 @@
 import type { Disposer } from '../../../shared'
-import type { NativeTerminalPanePort, TerminalLinkActivation } from './terminal-pane'
-import type { TerminalEvent } from './terminal-pane'
+import type { TerminalPane, TerminalLinkActivation, TerminalEvent } from './terminal-pane'
 import type { TerminalPaneEventCoordinator } from './terminal-pane-event-coordinator'
 import { writeClipboardFromOsc } from './terminal-clipboard-write'
-/** Applies the existing product effects equally for either pane engine. */
+/** Applies terminal product effects to the owning runtime. */
 export function terminalRuntimeEffectListener(
   events: Pick<TerminalPaneEventCoordinator, 'handle'>,
   ports: { title(title: string): void; bell(): void; live(): boolean },
@@ -18,17 +17,20 @@ export function terminalRuntimeEffectListener(
 }
 
 /** Native panes already own input and expose only product listeners to the runtime. */
-export function nativeListeners(
-  pane: NativeTerminalPanePort,
-  ports: { onInput(text: string): void; onLink(link: TerminalLinkActivation): void },
+export function paneListeners(
+  pane: TerminalPane,
+  owner: () => {
+    onInput(text: string): void
+    onLink(link: TerminalLinkActivation): void
+  },
   event: (event: TerminalEvent) => void,
   surface: { canFocus(): boolean },
 ): Disposer[] {
   return [
     pane.onInput((text) => {
-      if (surface.canFocus()) ports.onInput(text)
+      if (surface.canFocus()) owner().onInput(text)
     }),
     ...(pane.onEffect ? [pane.onEffect(event)] : []),
-    ...(pane.onLink ? [pane.onLink((link) => ports.onLink(link))] : []),
+    ...(pane.onLink ? [pane.onLink((link) => owner().onLink(link))] : []),
   ]
 }

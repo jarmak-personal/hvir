@@ -18,10 +18,8 @@ interface RectSnapshot {
 interface PlatformContractSnapshot {
   readonly terminalStatus: string
   readonly terminalPresentation: {
-    readonly paused: boolean
-    readonly pendingFrame: boolean
-    readonly cols: number
-    readonly rows: number
+    readonly visible: boolean
+    readonly applied: boolean
   }
   readonly viewport: { readonly width: number; readonly height: number }
   readonly workbench: RectSnapshot
@@ -308,14 +306,11 @@ async function platformContractSnapshot(
         const workbench = document.querySelector('.workbench');
         const divider = document.querySelector('.terminal-resizer');
         const hostStyle = host instanceof HTMLElement ? getComputedStyle(host) : undefined;
-        const presentation = engine?.__hvirTerminalPerformance;
+        const presentation = engine?.__hvirNativeTerminalAppearance;
         return {
           terminalStatus: panel?.getAttribute('data-terminal-status') || '',
           terminalPresentation: presentation ? {
-            paused: presentation.paused,
-            pendingFrame: presentation.pendingFrame,
-            cols: presentation.cols,
-            rows: presentation.rows
+            visible:presentation.visible, applied:presentation.applied
           } : undefined,
           viewport: { width: window.innerWidth, height: window.innerHeight },
           workbench: rect(workbench),
@@ -332,8 +327,8 @@ async function platformContractSnapshot(
         if (
           lastSnapshot.terminalStatus.startsWith('pid ') &&
           lastSnapshot.terminalPresentation &&
-          !lastSnapshot.terminalPresentation.paused &&
-          !lastSnapshot.terminalPresentation.pendingFrame &&
+          lastSnapshot.terminalPresentation.visible &&
+          lastSnapshot.terminalPresentation.applied &&
           lastSnapshot.workbench &&
           lastSnapshot.terminalPanel &&
           lastSnapshot.terminalHost &&

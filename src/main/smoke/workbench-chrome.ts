@@ -18,25 +18,34 @@ export async function verifyWorkbenchChrome(win: BrowserWindow): Promise<void> {
         };
         const before = getComputedStyle(shell).backgroundColor;
         const terminalBefore = getComputedStyle(canvas).filter;
-        const paletteBefore = engine.__hvirTerminalPerformance?.palette?.background;
-        if (terminalBefore !== 'none' || !paletteBefore) {
+        const paletteBefore = engine.__hvirNativeTerminalAppearance?.colors?.[0];
+        if (terminalBefore !== 'none' || paletteBefore === undefined) {
           return reject(new Error('terminal Canvas still uses a color filter'));
         }
         if (!terminalBackgroundMatches()) {
           return reject(new Error('terminal host background does not match its palette'));
         }
+        const waitForAppearance = (themeChanged, done) => {
+          const applied = engine.__hvirNativeTerminalAppearance;
+          const changed = document.documentElement.dataset.theme !== initial;
+          if (changed === themeChanged && applied?.applied &&
+              (applied.colors[0] !== paletteBefore) === themeChanged) {
+            return done();
+          }
+          setTimeout(() => waitForAppearance(themeChanged, done), 25);
+        };
         toggle.click();
-        requestAnimationFrame(() => requestAnimationFrame(() => {
+        waitForAppearance(true, () => {
           const current = document.documentElement.dataset.theme;
           const after = getComputedStyle(shell).backgroundColor;
           const terminalAfter = getComputedStyle(canvas).filter;
-          const paletteAfter = engine.__hvirTerminalPerformance?.palette?.background;
+          const paletteAfter = engine.__hvirNativeTerminalAppearance?.colors?.[0];
           if (current === initial || before === after) {
             return reject(new Error('chrome theme did not change'));
           }
           if (
             terminalAfter !== 'none' ||
-            !paletteAfter ||
+            paletteAfter === undefined ||
             paletteBefore === paletteAfter
           ) {
             return reject(new Error('live terminal palette did not change'));
@@ -48,16 +57,16 @@ export async function verifyWorkbenchChrome(win: BrowserWindow): Promise<void> {
             return reject(new Error('theme switch remounted terminal'));
           }
           toggle.click();
-          requestAnimationFrame(() => {
+          waitForAppearance(false, () => {
             if (
               document.documentElement.dataset.theme !== initial ||
-              engine.__hvirTerminalPerformance?.palette?.background !== paletteBefore
+              engine.__hvirNativeTerminalAppearance?.colors?.[0] !== paletteBefore
             ) {
               return reject(new Error('theme did not restore'));
             }
             resolve(initial + '→' + current + '→' + initial + ' · PTY canvas retained');
           });
-        }));
+        });
       })
     `)) as string
   console.log(`[smoke] synchronized theme switch OK (${themeStatus})`)

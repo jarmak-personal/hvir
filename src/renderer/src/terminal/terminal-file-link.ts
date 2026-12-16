@@ -19,7 +19,7 @@ export function activateTerminalFileTarget(
   else window.alert('Cannot open file link: invalid path or another host')
 }
 
-/** Preserve the originating native host while web panes keep their existing workspace fallback. */
+/** Prefer the originating host when a link carries its workspace identity. */
 export function activateTerminalLink(
   activation: TerminalLinkActivation,
   terminalId: string,

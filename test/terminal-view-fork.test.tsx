@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TerminalRuntimeRegistry } from '../src/renderer/src/terminal/terminal-runtime-registry'
 import { TerminalView } from '../src/renderer/src/terminal/TerminalView'
-import { ghosttyLifecycleRuntimeOptions as runtimeOptions } from './fixtures/ghostty-lifecycle-runtime-options'
+import { terminalLifecycleRuntimeOptions as runtimeOptions } from './fixtures/terminal-lifecycle-runtime-options'
 
 const viewState = vi.hoisted(() => ({
   live: true,

@@ -1,14 +1,12 @@
 /* global process, __dirname, console, performance, setInterval, clearInterval, clearTimeout, setTimeout, Buffer */
-// Explicit experiment entry point, shared by the native and installed-web comparisons.
 const { app, BrowserWindow, ipcMain, sharedTexture, screen } = require('electron')
 const { join } = require('node:path')
 const { writeFileSync, mkdtempSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const engine = process.env.HVIR_QUALIFICATION_ENGINE || 'native'
 const interactive = process.env.HVIR_QUALIFICATION_INTERACTIVE === '1'
-if (!['native', 'web'].includes(engine)) throw new Error('Expected native or web engine')
-const bridge =
-  engine === 'native' ? require(process.env.HVIR_QUALIFICATION_BRIDGE) : undefined
+if (engine !== 'native') throw new Error('Expected native engine')
+const bridge = require(process.env.HVIR_QUALIFICATION_BRIDGE)
 const scratch = mkdtempSync(join(tmpdir(), 'hvir-qualification-window-'))
 app.setPath('userData', join(scratch, 'user-data'))
 const configPath = join(scratch, 'ghostty-config')

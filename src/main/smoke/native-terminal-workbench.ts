@@ -80,17 +80,15 @@ export async function createNativeWorkbench(
     mode === 'native-terminal-workbench'
       ? new NativeEffectsClipboardObservation()
       : undefined
-  const nativeTerminals =
-    mode === 'native-terminal-workbench' || mode === 'capacity'
-      ? await createNativeTerminalApplication(
-          supervisor,
-          (owner) => rendererResources.isCurrent(owner),
-          systemClipboard,
-          createObservedNativeFrameImports,
-        )
-      : undefined
-  if (nativeTerminals)
-    cleanup.defer('native development terminals', () => nativeTerminals.dispose())
+  const nativeTerminals = await createNativeTerminalApplication(
+    supervisor,
+    (owner) => rendererResources.isCurrent(owner),
+    systemClipboard,
+    createObservedNativeFrameImports,
+  )
+  if (!nativeTerminals)
+    throw new Error('Native terminal smoke requires a prepared runtime')
+  cleanup.defer('native development terminals', () => nativeTerminals.dispose())
   const nativeSsh =
     mode === 'native-terminal-workbench'
       ? realSshSelection === '1'
@@ -111,17 +109,13 @@ export async function createNativeWorkbench(
     systemClipboard,
     smokeRemoteRoot,
     smokeRemoteHost,
-    ipc: { nativeTerminals, nativeTerminalPresentation: nativeTerminals?.targets },
+    ipc: { nativeTerminals, nativeTerminalPresentation: nativeTerminals.targets },
     async run(
       win: BrowserWindow,
       project: { get(): ProjectState; remoteFiles(): ProjectState },
       publishProject: (state: ProjectState) => void,
     ): Promise<boolean> {
       if (mode !== 'native-terminal-workbench') return false
-      if (!nativeTerminals)
-        throw new Error(
-          'Select HVIR_NATIVE_TERMINAL_LIBRARY for native workbench qualification',
-        )
       await verifyNativeTerminalWorkbench(
         win,
         supervisor,

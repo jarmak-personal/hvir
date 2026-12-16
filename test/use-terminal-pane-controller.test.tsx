@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { useTerminalPaneController } from '../src/renderer/src/terminal/use-terminal-pane-controller'
 import type { TerminalRuntimeRegistry } from '../src/renderer/src/terminal/terminal-runtime-registry'
-import { runtimeOptions } from './fixtures/ghostty-lifecycle-runtime-options'
+import { runtimeOptions } from './fixtures/terminal-lifecycle-runtime-options'
 
 describe('terminal pane React attachment', () => {
   it.each(['unmount', 'unpresent'] as const)(

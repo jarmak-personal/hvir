@@ -71,7 +71,7 @@ export async function verifyTerminalSemanticNavigation(
             if (priorTheme === undefined) delete root.dataset.theme;
             else root.dataset.theme = priorTheme;
 
-            engine.focus();
+            engine.querySelector('textarea')?.focus({ preventScroll: true });
             const focused = document.activeElement;
             const selection = document.getSelection()?.toString() || '';
             previous.dispatchEvent(new MouseEvent('mousedown', {

@@ -84,35 +84,30 @@ it('a failed native build cannot publish readiness and releases the setup lock',
   await expect(readFile(join(base, 'runtime.json'))).rejects.toThrow()
   await expect(readFile(join(base, 'prepare.lock/owner.json'))).rejects.toThrow()
 })
-it.each([false, true])(
-  'preserves explicit override and removes it for legacy=%s without starting Electron',
-  async (legacy) => {
-    const directory = join(root, 'node_modules/electron-vite')
-    await mkdir(join(directory, 'bin'), { recursive: true })
-    await writeFile(
-      join(directory, 'package.json'),
-      JSON.stringify({ type: 'module', exports: { './package.json': './package.json' } }),
-    )
-    await writeFile(
-      join(directory, 'bin/electron-vite.js'),
-      'console.log(JSON.stringify({library:process.env.HVIR_NATIVE_TERMINAL_LIBRARY??null,args:process.argv.slice(2)}));\n',
-    )
-    const output = await cli(
-      'dev',
-      [...(legacy ? ['--legacy'] : []), '--', '--user-data-dir=/fixture/profile'],
-      { HVIR_NATIVE_TERMINAL_LIBRARY: '/trusted/manual/library' },
-    )
-    const result = JSON.parse(output.stdout.trim()) as {
-      library: string | null
-      args: string[]
-    }
-    expect(result.library).toBe(legacy ? null : '/trusted/manual/library')
-    for (const arg of ['dev', '--', '--user-data-dir=/fixture/profile'])
-      expect(result.args).toContain(arg)
-  },
-)
+it('preserves the explicit native library and forwarded profile', async () => {
+  const directory = join(root, 'node_modules/electron-vite')
+  await mkdir(join(directory, 'bin'), { recursive: true })
+  await writeFile(
+    join(directory, 'package.json'),
+    JSON.stringify({ type: 'module', exports: { './package.json': './package.json' } }),
+  )
+  await writeFile(
+    join(directory, 'bin/electron-vite.js'),
+    'console.log(JSON.stringify({library:process.env.HVIR_NATIVE_TERMINAL_LIBRARY??null,args:process.argv.slice(2)}));\n',
+  )
+  const output = await cli('dev', ['--', '--user-data-dir=/fixture/profile'], {
+    HVIR_NATIVE_TERMINAL_LIBRARY: '/trusted/manual/library',
+  })
+  const result = JSON.parse(output.stdout.trim()) as {
+    library: string | null
+    args: string[]
+  }
+  expect(result.library).toBe('/trusted/manual/library')
+  for (const arg of ['dev', '--', '--user-data-dir=/fixture/profile'])
+    expect(result.args).toContain(arg)
+})
 
-it('unsupported installation can still prepare the web dependencies, while explicit native setup fails', async () => {
+it('reports unsupported hosts at install and rejects explicit native preparation', async () => {
   const path = join(root, 'scripts/native-terminal/pin.json')
   const pin = JSON.parse(await readFile(path, 'utf8')) as {
     targets: Record<string, unknown>
@@ -120,7 +115,7 @@ it('unsupported installation can still prepare the web dependencies, while expli
   pin.targets = {}
   await writeFile(path, JSON.stringify(pin))
   expect((await cli('prepare-development', ['--install'])).stdout).toContain(
-    'web development remains available',
+    'unsupported host',
   )
   await expect(cli('prepare-development')).rejects.toThrow('unsupported target')
 })

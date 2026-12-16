@@ -6,6 +6,7 @@ export type DiagnosticReportEventKind =
   | 'application-shutdown-starting'
   | 'application-shutdown-completed'
   | 'application-startup-failed'
+  | 'application-native-terminal-failed'
   | 'application-shutdown-failed'
   | 'pty-spawned'
   | 'pty-spawn-failed'
@@ -104,6 +105,7 @@ const REPORT_EVENT_KINDS: readonly DiagnosticReportEventKind[] = [
   'application-shutdown-starting',
   'application-shutdown-completed',
   'application-startup-failed',
+  'application-native-terminal-failed',
   'application-shutdown-failed',
   'pty-spawned',
   'pty-spawn-failed',

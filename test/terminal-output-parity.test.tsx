@@ -7,10 +7,10 @@ import type {
   TerminalEventRoute,
   TerminalEventRouter,
 } from '../src/renderer/src/terminal/terminal-event-router'
-import type {
-  TerminalPane,
-  TerminalPaneDataSource,
-} from '../src/renderer/src/terminal/terminal-pane'
+import type { TerminalPane } from '../src/renderer/src/terminal/terminal-pane'
+import { terminalPane } from './fixtures/terminal-pane'
+import { retainedFixture } from './fixtures/terminal-retained-query'
+import { nativePaneAppearance } from '../src/renderer/src/terminal/terminal-runtime-live-settings'
 import { TerminalRuntime } from '../src/renderer/src/terminal/terminal-runtime'
 import type { TerminalRuntimeOptions } from '../src/renderer/src/terminal/terminal-runtime-options'
 import { terminalThemeForAppearance } from '../src/renderer/src/terminal/terminal-palette'
@@ -27,7 +27,6 @@ const paneState = vi.hoisted(() => ({
   deferNextCreation: false,
   releaseNextCreation: undefined as (() => void) | undefined,
   panes: [] as Array<{
-    writes: string[]
     presentations: string[]
     pastes: string[]
     terminalActions: string[]
@@ -35,7 +34,7 @@ const paneState = vi.hoisted(() => ({
     themes: unknown[]
     cursorDefaults: unknown[]
     ligatures: boolean[]
-    emitData(data: string, source: TerminalPaneDataSource): void
+    emitInput(data: string): void
     disposed: boolean
   }>,
 }))
@@ -43,20 +42,14 @@ const paneState = vi.hoisted(() => ({
 const BUNDLED_THEME = searchTerminalThemes('Catppuccin Mocha').entries[0]!
 
 vi.mock('../src/renderer/src/terminal/terminal-pane-factory', () => ({
-  createTerminalRuntimePane: vi.fn(
-    (options: {
-      readonly theme: unknown
-      readonly cursorDefaults: unknown
-      readonly ligatures: boolean
-    }) => {
-      const pane = createPane(options.theme, options.cursorDefaults, options.ligatures)
-      if (!paneState.deferNextCreation) return Promise.resolve(pane)
-      paneState.deferNextCreation = false
-      return new Promise<TerminalPane>((resolve) => {
-        paneState.releaseNextCreation = () => resolve(pane)
-      })
-    },
-  ),
+  createTerminalRuntimePane: vi.fn(() => {
+    const pane = createPane()
+    if (!paneState.deferNextCreation) return Promise.resolve(pane)
+    paneState.deferNextCreation = false
+    return new Promise<TerminalPane>((resolve) => {
+      paneState.releaseNextCreation = () => resolve(pane)
+    })
+  }),
 }))
 
 describe('terminal output host parity', () => {
@@ -68,7 +61,7 @@ describe('terminal output host parity', () => {
     document.body.replaceChildren()
   })
 
-  it('delivers identical native chunks directly for local and SSH terminals', async () => {
+  it('accounts for identical output activity for local and SSH terminals', async () => {
     const chunks = ['\u001b[?20', '26hpartial\u001b]2;parsed\u0007', 'final\u001b[?2026l']
 
     const local = await deliver(localPath('/repo'), 'local-terminal', chunks)
@@ -78,9 +71,6 @@ describe('terminal output host parity', () => {
       chunks,
     )
 
-    expect(local.writes).toEqual(chunks)
-    expect(ssh.writes).toEqual(chunks)
-    expect(ssh.writes).toEqual(local.writes)
     expect(local.outputEvents).toBe(chunks.length)
     expect(ssh.outputEvents).toBe(chunks.length)
     expect(local.disposed).toBe(true)
@@ -98,9 +88,14 @@ describe('terminal output host parity', () => {
     expect(ssh.cursorDefaults).toEqual(local.cursorDefaults)
     expect(ssh.ligatures).toEqual(local.ligatures)
     expect(local.cursorDefaults.at(-1)).toEqual({ shape: 'bar', blink: 'steady' })
-    expect(local.themes.at(-1)).toEqual(BUNDLED_THEME.palette)
+    expect(local.themes.at(-1)).toEqual(
+      nativePaneAppearance({
+        ...runtimeOptionsForStartupRace(),
+        theme: BUNDLED_THEME.palette,
+      }).colors,
+    )
     expect(local.ligatures.at(-1)).toBe(false)
-    expect(local.ptyWrites).toEqual(['line one\nline two'])
+    expect(local.ptyWrites).toEqual([])
     expect(ssh.ptyWrites).toEqual(local.ptyWrites)
   })
 
@@ -108,24 +103,13 @@ describe('terminal output host parity', () => {
     ['local', localPath('/repo')],
     ['SSH', hostPath(asHostId('ssh-parity'), '/srv/repo')],
   ] as const)(
-    'accounts only user data and writes each source once for %s',
+    'accounts for native user input once without writing to the PTY for %s',
     async (_host, root) => {
       const { runtime, options, send } = await startRuntime(root, 'source-routing')
       try {
         const pane = paneState.panes.at(-1)!
-        pane.emitData('\x1b[1;1R', 'terminal-response')
-        expect(send).toHaveBeenCalledExactlyOnceWith('pty:write', {
-          id: 'source-routing',
-          data: '\x1b[1;1R',
-        })
-        expect(options.onInput).not.toHaveBeenCalled()
-
-        send.mockClear()
-        pane.emitData('\r', 'user')
-        expect(send).toHaveBeenCalledExactlyOnceWith('pty:write', {
-          id: 'source-routing',
-          data: '\r',
-        })
+        pane.emitInput('\r')
+        expect(send).not.toHaveBeenCalledWith('pty:write', expect.anything())
         expect(options.onInput).toHaveBeenCalledExactlyOnceWith('\r')
       } finally {
         runtime.dispose()
@@ -181,15 +165,16 @@ describe('terminal output host parity', () => {
 
     await vi.waitFor(() =>
       expect(paneState.panes[0]!.themes).toEqual([
-        terminalThemeForAppearance('dark'),
-        terminalThemeForAppearance('light'),
+        nativePaneAppearance({
+          ...runtimeOptions,
+          theme: terminalThemeForAppearance('light'),
+        }).colors,
       ]),
     )
     expect(paneState.panes[0]!.cursorDefaults).toEqual([
-      { shape: 'block', blink: 'terminal' },
       { shape: 'underline', blink: 'blinking' },
     ])
-    expect(paneState.panes[0]!.ligatures).toEqual([true, false])
+    expect(paneState.panes[0]!.ligatures).toEqual([false])
     runtime.dispose()
   })
 })
@@ -203,7 +188,6 @@ async function deliver(
   sessionId: string,
   chunks: readonly string[],
 ): Promise<{
-  readonly writes: readonly string[]
   readonly outputEvents: number
   readonly presentations: readonly string[]
   readonly pastes: readonly string[]
@@ -250,7 +234,6 @@ async function deliver(
 
   expect(routeDisposed()).toBe(true)
   return {
-    writes: pane.writes,
     outputEvents: vi.mocked(options.onOutput).mock.calls.length,
     presentations: pane.presentations,
     pastes: pane.pastes,
@@ -349,43 +332,32 @@ async function startRuntime(root: HostPath, sessionId: string) {
   }
 }
 
-function createPane(
-  theme: unknown,
-  cursorDefaults: unknown,
-  ligatures: boolean,
-): TerminalPane {
-  const state = {
-    writes: [] as string[],
-    presentations: [] as string[],
-    pastes: [] as string[],
-    terminalActions: [] as string[],
-    searches: [] as Array<{ query: string; caseSensitive: boolean }>,
-    themes: [theme],
-    cursorDefaults: [cursorDefaults],
-    ligatures: [ligatures],
-    emitData: (_data: string, _source: TerminalPaneDataSource): void => undefined,
+function createPane(): TerminalPane {
+  const state: (typeof paneState.panes)[number] = {
+    presentations: [],
+    pastes: [],
+    terminalActions: [],
+    searches: [],
+    themes: [],
+    cursorDefaults: [],
+    ligatures: [],
     disposed: false,
+    emitInput: () => {},
   }
   paneState.panes.push(state)
-  const listen = () => () => undefined
-  return {
-    mount: () => undefined,
-    reparent: () => undefined,
-    dispose: () => {
+  return terminalPane({
+    dispose() {
       state.disposed = true
     },
-    write: (data) => state.writes.push(data),
-    resize: () => undefined,
-    setTheme: (next) => state.themes.push(next),
-    setTypography: () => undefined,
-    setCursorDefaults: (next) => state.cursorDefaults.push(next),
-    setLigatures: (enabled) => state.ligatures.push(enabled),
-    setPresentation: (presentation) => state.presentations.push(presentation),
-    redraw: () => undefined,
-    resolveEventProvenance: () => undefined,
-    activeEventScreen: () => 'normal',
-    revealEventLocation: () => false,
-    searchRetainedBuffer: (query, options) => {
+    setPresentation(value) {
+      state.presentations.push(value)
+    },
+    setAppearance(value) {
+      state.themes.push(value.colors)
+      state.cursorDefaults.push({ shape: value.cursorShape, blink: value.cursorBlink })
+      state.ligatures.push(value.ligatures)
+    },
+    retained: retainedFixture((query, options) => {
       state.searches.push({ query, caseSensitive: options.caseSensitive })
       const match = { id: 1, start: { row: 0, column: 0 }, end: { row: 0, column: 9 } }
       return Promise.resolve({
@@ -402,36 +374,26 @@ function createPane(
           candidate === match ? 'local and SSH exact text' : undefined,
         dispose: () => undefined,
       })
-    },
-    cancelRetainedBufferSearch: () => undefined,
-    captureRetainedBufferBoundary: () => undefined,
-    extractRetainedBufferRange: () => Promise.resolve(''),
-    cancelRetainedBufferExtraction: () => undefined,
-    hasSelection: () => false,
-    getSelection: () => '',
-    paste: (data) => {
+    }),
+    paste(data) {
       state.pastes.push(data)
-      state.emitData(data, 'user')
+      state.emitInput(data)
     },
-    selectAll: () => void state.terminalActions.push('select-all'),
-    clear: () => void state.terminalActions.push('clear'),
-    reset: () => void state.terminalActions.push('reset'),
-    focus: () => undefined,
-    events: {
-      onData: (callback) => {
-        state.emitData = callback
-        return () => {
-          state.emitData = () => undefined
-        }
-      },
-      onClipboardPaste: listen,
-      onEvent: listen,
-      onResize: listen,
-      onLink: listen,
+    selection: {
+      status: () => Promise.resolve({ hasSelection: false }),
+      read: () => Promise.resolve(undefined),
+      selectAll: () => Promise.resolve(void state.terminalActions.push('select-all')),
+      clear: () => Promise.resolve(void state.terminalActions.push('clear')),
+      reset: () => Promise.resolve(void state.terminalActions.push('reset')),
     },
-  }
+    onInput(listener) {
+      state.emitInput = listener
+      return () => {
+        state.emitInput = () => {}
+      }
+    },
+  })
 }
-
 function runtimeOptions(root: HostPath, sessionId: string): TerminalRuntimeOptions {
   return {
     sessionId,
@@ -444,8 +406,6 @@ function runtimeOptions(root: HostPath, sessionId: string): TerminalRuntimeOptio
     position: 0,
     active: true,
     presentation: 'visible',
-    modifiedKeyProtocol: 'none',
-    metaEnterAliasesControl: false,
     composerSubmitMode: 'enter',
     theme: terminalThemeForAppearance('dark'),
     typography: { fontFamily: 'monospace', fontSize: 13 },

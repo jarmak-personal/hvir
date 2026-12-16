@@ -55,8 +55,10 @@ describe('required Electron smoke failure retention', () => {
       env: {
         HVIR_SMOKE_ARTIFACT_DIR: '${{ runner.temp }}/hvir-smoke-artifacts/production',
       },
-      run: 'xvfb-run -a npm run smoke',
     })
+    expect(requireStep(electron, 'Run production Electron workflow').run).toMatch(
+      /ulimit -c 0[\s\S]*trap .* EXIT[\s\S]*xvfb-run -a npm run smoke\s*$/,
+    )
     expect(
       requireStep(electron, 'Run development renderer Performance Timeline containment'),
     ).toMatchObject({

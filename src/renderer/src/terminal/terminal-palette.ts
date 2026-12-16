@@ -7,8 +7,6 @@ export type { TerminalColorKey } from './terminal-color-schema.mjs'
 
 const COLOR_KEY_SET: ReadonlySet<string> = new Set(TERMINAL_COLOR_KEYS)
 
-// Preserve the established dark presentation, including ghostty-web defaults
-// for the cursor/selection text and bright ANSI entries hvir previously omitted.
 const DARK_TERMINAL_THEME = defineTheme({
   background: '#111318',
   foreground: '#d8dee9',

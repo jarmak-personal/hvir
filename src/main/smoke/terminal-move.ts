@@ -209,7 +209,7 @@ export async function verifyTerminalMoveSmoke({
   emitState(harness.reset())
   return (
     `unopened target materialized on demand · same pid ${terminal.pid} · ` +
-    `same canvas/surface · ${originalCount} supervised`
+    `same native view and surface · ${originalCount} supervised`
   )
 }
 
@@ -223,16 +223,22 @@ async function runMoveInteraction(
   const result: unknown = await win.webContents.executeJavaScript(`
     new Promise((resolve) => {
       const fail = (reason, details = {}) => resolve({ ok: false, reason, ...details });
-      if (!window.__hvirSmokeMoveCanvas) {
-        window.__hvirSmokeMoveContainer = document.querySelector(
-          '.terminal-deck:not([hidden]) .terminal-container'
-        );
-        window.__hvirSmokeMoveSurface = window.__hvirSmokeMoveContainer?.querySelector(
-          ':scope > .terminal-engine-host'
-        );
-        window.__hvirSmokeMoveCanvas = window.__hvirSmokeMoveSurface?.querySelector('canvas');
-      }
+      const deadline = Date.now() + 15000;
+      // Hiding a native terminal retires its canvas. The view, engine and PTY survive.
       const poll = () => {
+        if (!window.__hvirSmokeMoveView) {
+          window.__hvirSmokeMoveContainer = document.querySelector(
+            '.terminal-deck:not([hidden]) .terminal-container'
+          );
+          window.__hvirSmokeMoveSurface = window.__hvirSmokeMoveContainer?.querySelector(
+            ':scope > .terminal-engine-host'
+          );
+          window.__hvirSmokeMoveView = window.__hvirSmokeMoveSurface?.querySelector('[id^="native-terminal-"]');
+          if (!window.__hvirSmokeMoveView) {
+            if (Date.now() > deadline) return fail('native view missing before move');
+            return setTimeout(poll, 25);
+          }
+        }
         if (
           ${expectNew} &&
           [...document.querySelectorAll('[aria-label]')].some(
@@ -241,6 +247,7 @@ async function runMoveInteraction(
         ) {
           return fail('unopened terminal move target was materialized before user action');
         }
+        if (Date.now() > deadline) return fail('title or move button unavailable', {waitingForTitle: Boolean(${JSON.stringify(waitForTitle)})});
         const visibleRail = document.querySelector('.terminal-rail:not([hidden])');
         const title = visibleRail?.querySelector('.terminal-list-title')?.textContent?.trim();
         if (${JSON.stringify(waitForTitle)} && title !== ${JSON.stringify(waitForTitle)}) {
@@ -263,6 +270,7 @@ async function runMoveInteraction(
           target.click();
           return waitForDialog();
         }
+        if (Date.now() > deadline) return fail('move target missing');
         return setTimeout(waitForTarget, 25)
       };
       const waitForDialog = () => {
@@ -273,6 +281,7 @@ async function runMoveInteraction(
           confirm.click();
           return waitForMove();
         }
+        if (Date.now() > deadline) return fail('move confirmation missing', {dialog: !!dialog, confirm: !!confirm});
         return setTimeout(waitForDialog, 25)
       };
       const waitForMove = () => {
@@ -285,13 +294,19 @@ async function runMoveInteraction(
         );
         if (
           deck?.getAttribute('aria-label') === ${JSON.stringify(targetDeckLabel)} &&
-          canvas === window.__hvirSmokeMoveCanvas &&
+          canvas?.isConnected && window.__hvirSmokeMoveView.contains(canvas) &&
           surface === window.__hvirSmokeMoveSurface &&
           surface?.parentElement === container &&
           container !== window.__hvirSmokeMoveContainer &&
           !window.__hvirSmokeMoveContainer?.isConnected &&
           rows.length === 1
         ) return resolve(true);
+        if (Date.now() > deadline) return fail('moved terminal missing', {
+          target: deck?.getAttribute('aria-label') === ${JSON.stringify(targetDeckLabel)},
+          canvas: canvas?.isConnected && window.__hvirSmokeMoveView.contains(canvas),
+          surface: surface === window.__hvirSmokeMoveSurface,
+          previousConnected: window.__hvirSmokeMoveContainer?.isConnected, rows: rows.length,
+        });
         return setTimeout(waitForMove, 25)
       };
       poll();

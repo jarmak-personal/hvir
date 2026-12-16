@@ -176,7 +176,7 @@ export interface RebindTerminalProfileRequest {
 
 /**
  * Upper UTF-8 byte bound on text a terminal may place on the application host's
- * clipboard. ghostty-web bounds the encoded OSC payload it parses; this is the
+ * clipboard. The terminal parser bounds the encoded OSC payload it parses; this is the
  * independent bound main applies to decoded text that crosses IPC.
  */
 export const MAX_CLIPBOARD_WRITE_BYTES = 64 * 1024
@@ -221,7 +221,6 @@ export const terminalIpc = {
       Record<string, never>,
       string | undefined
     >(),
-    'native-terminal:enabled': invoke<Record<string, never>, boolean>(),
     'native-terminal:attach': invoke<
       { id: string },
       {
@@ -296,12 +295,6 @@ export const terminalIpc = {
       >(),
     'native-terminal:presentation-ack':
       payload<NativeTerminalPresentationAcknowledgement>(),
-    'pty:write': payload<{ readonly id: string; readonly data: string }>(),
-    'pty:resize': payload<{
-      readonly id: string
-      readonly cols: number
-      readonly rows: number
-    }>(),
     'pty:kill': payload<{ readonly id: string }>(),
     'terminal:paste-image': payload<{
       readonly id: string

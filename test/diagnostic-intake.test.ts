@@ -4,6 +4,7 @@ import {
   DiagnosticIntake,
   type DiagnosticIntakeOptions,
 } from '../src/main/diagnostics/diagnostic-intake'
+import { nativeStartupFailure } from '../src/main/diagnostics/native-terminal-startup'
 import type { DiagnosticJournalStatus } from '../src/main/diagnostics/diagnostic-journal'
 import type { RendererOwner } from '../src/main/renderer-resource-scopes'
 
@@ -11,6 +12,44 @@ const OWNER: RendererOwner = { id: 7, generation: 3 }
 const SENSITIVE = '/secret/project TOKEN=hvir-private terminal prompt'
 
 describe('DiagnosticIntake', () => {
+  it('records native startup stage, versions and compositing without raw failure details', () => {
+    const intake = fixture().intake
+    const facts = nativeStartupFailure(
+      new Error('native-package-integrity', { cause: SENSITIVE }),
+      {
+        getVersion: () => '0.3.0',
+        getGPUFeatureStatus: () => ({ gpu_compositing: 'enabled' }),
+      },
+      '43.8.1',
+    )
+    const stored = intake.record({ kind: 'application-native-terminal-failed', ...facts })
+    expect(stored).toMatchObject({
+      stage: 'native-package-integrity',
+      appVersion: '0.3.0',
+      electron: '43.8.1',
+      compositing: 'enabled',
+      severity: 'error',
+    })
+    expect(JSON.stringify(stored)).not.toContain(SENSITIVE)
+    expect(
+      nativeStartupFailure(
+        new Error(SENSITIVE),
+        {
+          getVersion: () => SENSITIVE,
+          getGPUFeatureStatus: () => {
+            throw new Error(SENSITIVE)
+          },
+        },
+        SENSITIVE,
+      ),
+    ).toEqual({
+      stage: 'construction',
+      appVersion: 'unknown',
+      electron: 'unknown',
+      compositing: 'unknown',
+    })
+  })
+
   it('qualifies renderer evidence with the exact main-owned generation and session', () => {
     const intake = fixture().intake
     const session = intake.startRenderer(OWNER)

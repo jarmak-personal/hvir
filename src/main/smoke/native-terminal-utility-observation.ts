@@ -53,12 +53,15 @@ export function observeNativeTerminalUtilities() {
 
 /** Observe one successfully sent physical input request, without copying/logging
  * its input body. Caller installs this only for the final destructive phase. */
-export function observeNativeInputSend(child: UtilityProcess, epoch: string) {
+export function observeNativeInputSend(
+  child: UtilityProcess,
+  epoch: string,
+  beforePaste: () => void,
+) {
   const original = Reflect.get(child, 'postMessage')
   const descriptor = Object.getOwnPropertyDescriptor(child, 'postMessage')
   let sent: { id: number; epoch: string } | undefined
   const wrapped: typeof original = function (this: UtilityProcess, ...args) {
-    const result: ReturnType<typeof original> = Reflect.apply(original, this, args)
     const message = args[0] as
       | {
           kind?: unknown
@@ -67,14 +70,15 @@ export function observeNativeInputSend(child: UtilityProcess, epoch: string) {
           command?: { kind?: unknown; input?: { kind?: unknown } }
         }
       | undefined
-    if (
+    const paste =
       message?.kind === 'request' &&
       message.epoch === epoch &&
       Number.isSafeInteger(message.id) &&
       message.command?.kind === 'input' &&
       message.command.input?.kind === 'paste'
-    )
-      sent = { id: message.id as number, epoch }
+    if (paste && !sent) beforePaste()
+    const result: ReturnType<typeof original> = Reflect.apply(original, this, args)
+    if (paste && !sent) sent = { id: message.id as number, epoch }
     return result
   }
   child.postMessage = wrapped

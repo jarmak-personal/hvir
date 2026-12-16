@@ -1,3 +1,4 @@
+import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
 import { app, type BrowserWindow } from 'electron'
 
 import {
@@ -30,6 +31,7 @@ export async function verifySessionsProjectionSmoke(options: {
   readonly providerId: HarnessProviderId
   readonly roots: readonly [HostPath, HostPath, HostPath]
   readonly addRetained: (root: HostPath, session: TerminalRecoverySession) => void
+  readonly native: NativeTerminalApplication
   readonly supervisor: PtySupervisor
   readonly host: ProjectHost
   readonly provider: HarnessProvider
@@ -238,6 +240,7 @@ export async function verifySessionsProjectionSmoke(options: {
   const overviewStatus = await verifySessionsOverview(
     win,
     [...roots, state.root],
+    options.native,
     supervisor,
   )
   const releasedAfterReturn = (await win.webContents.executeJavaScript(`
@@ -403,9 +406,10 @@ async function ensureSessionsLiveTerminal(
   win: BrowserWindow,
   supervisor: PtySupervisor,
 ): Promise<string> {
+  const before = supervisor.list().length
   const status = (await win.webContents.executeJavaScript(`
     new Promise((resolve, reject) => {
-      let menuOpened = false;
+      let launch = 'idle';
       const deadline = Date.now() + 15_000;
       const poll = () => {
         const live = [...document.querySelectorAll('.terminal-surface')].find((surface) =>
@@ -422,15 +426,15 @@ async function ensureSessionsLiveTerminal(
         }
         const failure = document.querySelector('.terminal-recovery-status')?.textContent?.trim();
         const add = document.querySelector('button[aria-label="New terminal"]');
-        if (!menuOpened && add instanceof HTMLButtonElement && !add.disabled) {
+        if (launch === 'idle' && add instanceof HTMLButtonElement && !add.disabled) {
           add.click();
-          menuOpened = true;
+          launch = 'menu';
         }
         const shell = [...document.querySelectorAll('.terminal-new-menu button')]
           .find((button) => button.querySelector('strong')?.textContent?.trim() === 'Shell');
-        if (menuOpened && shell instanceof HTMLButtonElement) {
+        if (launch === 'menu' && shell instanceof HTMLButtonElement && !shell.disabled) {
+          launch = 'requested';
           shell.click();
-          menuOpened = false;
         } else if (failure && !document.querySelector('.terminal-new-menu')) {
           return reject(new Error('Sessions live terminal failed: ' + failure));
         }
@@ -439,7 +443,9 @@ async function ensureSessionsLiveTerminal(
       poll();
     });
   `)) as string
-  if (supervisor.list().length < 1 || !status.startsWith('pid ')) {
+  const after = supervisor.list().length
+  if (after > before + 1) throw new Error('Sessions launched duplicate PTYs')
+  if (after < 1 || !status.startsWith('pid ')) {
     throw new Error(`Sessions overview lacked one supervised live PTY (${status})`)
   }
   return `live PTY ${status}`
@@ -448,6 +454,7 @@ async function ensureSessionsLiveTerminal(
 async function verifySessionsOverview(
   win: BrowserWindow,
   privateRoots: readonly HostPath[],
+  native: NativeTerminalApplication,
   supervisor: PtySupervisor,
 ): Promise<string> {
   const verification = win.webContents.executeJavaScript(`
@@ -466,7 +473,7 @@ async function verifySessionsOverview(
           detailEngines: detail?.querySelectorAll('.terminal-engine-host').length ?? 0,
           globalEngines: document.querySelectorAll('.terminal-engine-host').length,
           detailPresentation: detailInput?.__hvirTerminalDelivery?.presentation,
-          detailPaused: detailEngine?.__hvirTerminalPerformance?.paused,
+          detailVisible: detailEngine?.__hvirNativeTerminalAppearance?.visible,
           detailFocused: detailEngine === active || detailEngine?.contains(active),
           activeElement: active instanceof HTMLElement
             ? { tag: active.tagName, className: active.className }
@@ -586,13 +593,15 @@ async function verifySessionsOverview(
                   if (workspaceTerminals.length < 1) {
                     return reject(new Error('live cards lacked an existing workspace terminal surface'));
                   }
+                  const liveHandle = live.dataset.hvirSmokeSession;
+                  if (!liveHandle) return reject(new Error('missing live session handle'));
                   button('Interact', live)?.click();
                   const attached = () => {
                     const detail = document.querySelector('.sessions-terminal-detail');
                     const input = detail?.querySelector('.sessions-detail-terminal-container');
                     const engine = input?.querySelector('.terminal-engine-host');
                     const delivery = input?.__hvirTerminalDelivery;
-                    const performance = engine?.__hvirTerminalPerformance;
+                    const performance = engine?.__hvirNativeTerminalAppearance;
                     const background = document.querySelector('.sessions-overview');
                     const workspaceTerminal = workspaceTerminals.find(
                       (terminal) => terminal.engine === engine
@@ -607,7 +616,7 @@ async function verifySessionsOverview(
                       !workspaceTerminal ||
                       document.querySelectorAll('.terminal-engine-host').length !== engineCount ||
                       delivery?.presentation !== 'visible' ||
-                      performance?.paused ||
+                      !performance?.applied ||
                       !(document.activeElement === engine || engine.contains(document.activeElement))
                     ) {
                       return wait(attached, 'exact detail attachment');
@@ -638,14 +647,14 @@ async function verifySessionsOverview(
                         returnedOverview.hasAttribute('aria-hidden') ||
                         restoredEngine !== workspaceEngine ||
                         workspaceInput.__hvirTerminalDelivery?.presentation !== 'hidden' ||
-                        !restoredEngine.__hvirTerminalPerformance?.paused ||
+                        restoredEngine.__hvirNativeTerminalAppearance?.visible !== false ||
                         document.querySelectorAll('.terminal-engine-host').length !== engineCount
                       ) {
                         return wait(restored, 'workspace surface restoration');
                       }
                       const currentLive = [...returnedOverview.querySelectorAll('.session-card')]
                         .find((card) =>
-                          card.querySelector('.session-kind.shell') &&
+                          card.dataset.hvirSmokeSession === liveHandle &&
                           button('Interact', card)
                         );
                       if (!(currentLive instanceof HTMLElement)) {
@@ -723,7 +732,12 @@ async function verifySessionsOverview(
         )
       }),
     ])
-    const proof = await verifySessionsDetailInputAndResize(win, supervisor, sessionId)
+    const proof = await verifySessionsDetailInputAndResize(
+      win,
+      supervisor,
+      native,
+      sessionId,
+    )
     await win.webContents.executeJavaScript(
       `window.__hvirSessionsDetailProbeComplete = true`,
     )
@@ -756,6 +770,7 @@ async function waitForSessionsDetailProbe(win: BrowserWindow): Promise<string> {
 async function verifySessionsDetailInputAndResize(
   win: BrowserWindow,
   supervisor: PtySupervisor,
+  native: NativeTerminalApplication,
   sessionId: string,
 ): Promise<string> {
   const terminal = supervisor.get(sessionId)
@@ -799,13 +814,13 @@ async function verifySessionsDetailInputAndResize(
         detail.style.justifySelf = 'start';
       })()
     `)
-    const fitted = await waitForSessionsDetailFit(win, initial)
     const resized = await waitForSessionsDetailPtyFit(
       supervisor,
       terminal,
       () => output,
       () => exited,
-      fitted,
+      native,
+      initial,
     )
     supervisor.write(
       terminal.id,
@@ -912,32 +927,6 @@ async function waitForTerminalSize(
   return { rows: Number(match![1]), cols: Number(match![2]) }
 }
 
-async function waitForSessionsDetailFit(
-  win: BrowserWindow,
-  initial: { readonly rows: number; readonly cols: number },
-): Promise<{ readonly rows: number; readonly cols: number }> {
-  const deadline = Date.now() + 5_000
-  while (Date.now() <= deadline) {
-    const dimensions = (await win.webContents.executeJavaScript(`
-      (() => {
-        const engine = document.querySelector(
-          '.sessions-detail-terminal .terminal-engine-host',
-        );
-        const performance = engine?.__hvirTerminalPerformance;
-        return performance ? { rows: performance.rows, cols: performance.cols } : null;
-      })()
-    `)) as { readonly rows: number; readonly cols: number } | null
-    if (
-      dimensions &&
-      (dimensions.rows !== initial.rows || dimensions.cols !== initial.cols)
-    ) {
-      return dimensions
-    }
-    await delay(25)
-  }
-  throw new Error('Sessions detail terminal did not refit after its geometry changed')
-}
-
 async function waitForSessionsDetailPtyFit(
   supervisor: PtySupervisor,
   terminal: {
@@ -947,11 +936,23 @@ async function waitForSessionsDetailPtyFit(
   },
   output: () => string,
   exited: () => boolean,
-  expected: { readonly rows: number; readonly cols: number },
+  native: NativeTerminalApplication,
+  initial: { readonly rows: number; readonly cols: number },
 ): Promise<{ readonly rows: number; readonly cols: number }> {
   const deadline = Date.now() + 5_000
   let attempt = 0
+  let last = 'no narrower native grid'
   while (Date.now() <= deadline) {
+    // Restoring the short window can still deliver a height-only fit. Only the
+    // explicit 430px detail width should shrink the grid horizontally.
+    const { geometry } = await native.inspectRetained(terminal.id, {
+      id: terminal.ownerId,
+      generation: terminal.ownerGeneration,
+    })
+    if (geometry.columns >= initial.cols) {
+      await delay(25)
+      continue
+    }
     const marker = `sessions-detail-size-b-${attempt++}`
     supervisor.write(
       terminal.id,
@@ -960,13 +961,14 @@ async function waitForSessionsDetailPtyFit(
       terminal.ownerGeneration,
     )
     const dimensions = await waitForTerminalSize(output, exited, marker)
-    if (dimensions.rows === expected.rows && dimensions.cols === expected.cols) {
+    last = `native ${geometry.rows}x${geometry.columns}, PTY ${dimensions.rows}x${dimensions.cols}`
+    if (dimensions.rows === geometry.rows && dimensions.cols === geometry.columns) {
       return dimensions
     }
     await delay(25)
   }
   throw new Error(
-    `Sessions detail resize did not reach the exact PTY (${expected.rows}x${expected.cols})`,
+    `Sessions detail resize did not reach the exact PTY (${last})`,
   )
 }
 

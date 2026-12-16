@@ -1,10 +1,7 @@
-import {
-  nativeListeners,
-  terminalRuntimeEffectListener,
-} from './terminal-runtime-effects'
+import { paneListeners, terminalRuntimeEffectListener } from './terminal-runtime-effects'
 import { hostPathEquals, type HostConnectionState, type HostPath } from '../../../shared'
 import type { TerminalEventRouter } from './terminal-event-router'
-import { isNativeTerminalPane, type TerminalRuntimePane } from './terminal-pane'
+import type { TerminalPane } from './terminal-pane'
 import { createTerminalRuntimePane } from './terminal-pane-factory'
 import {
   applyLivePaneOptions,
@@ -27,26 +24,20 @@ import type {
 } from '../sessions/sessions-terminal-surface'
 import { TerminalSessionsSurfaceOwner } from './terminal-sessions-surface-owner'
 import {
-  bindStartedTerminalPane,
   publishTerminalIdentity,
   publishTerminalStarted,
   terminalStartedStatus,
   terminalStartRequest,
 } from './terminal-runtime-launch'
 
-const PTY_RESIZE_DEBOUNCE_MS = 75
-
 export class TerminalRuntime {
   private options: TerminalRuntimeOptions
   private currentSnapshot: TerminalRuntimeSnapshot
   private readonly listeners = new Set<() => void>()
   private readonly surface = new TerminalSurfaceAttachment()
-  private pane?: TerminalRuntimePane
+  private pane?: TerminalPane
   private paneDisposers: Array<() => void | Promise<void>> = []
   private eventRoute?: ReturnType<TerminalEventRouter['register']>
-  private resizeTimer?: number
-  private terminalSize = { cols: 80, rows: 24 }
-  private pendingInput = ''
   private startGeneration = 0
   private starting = false
   private started = false
@@ -55,7 +46,7 @@ export class TerminalRuntime {
   private appliedConnectionState: HostConnectionState
   private restartRequested = false
   private pendingReplacementId?: string
-  private activePtyId?: string
+  private boundPtyId?: string
   private activePtyInstanceId?: string
   private readonly sessionsSurface: TerminalSessionsSurfaceOwner
   private startController?: AbortController
@@ -108,7 +99,7 @@ export class TerminalRuntime {
   }
 
   get live(): boolean {
-    return !this.disposed && this.started && Boolean(this.activePtyId)
+    return !this.disposed && this.started && Boolean(this.boundPtyId)
   }
   snapshot = (): TerminalRuntimeSnapshot => this.currentSnapshot
 
@@ -125,13 +116,12 @@ export class TerminalRuntime {
     ) {
       throw new Error('Live terminal launch context cannot change')
     }
-    const typographyChanged = applyLivePaneOptions(this.pane, this.options, options)
+    applyLivePaneOptions(this.pane, this.options, options)
     if (!hostPathEquals(options.workspaceRoot, this.options.workspaceRoot)) {
       this.sessionsSurface.revoke('workspace-unavailable')
     }
     this.options = options
     this.interactions.updateAvailability(runtimeCanInteract(options))
-    if (typographyChanged) this.interactions.retainedBufferChanged()
   }
 
   synchronizeLifecycle(): void {
@@ -327,7 +317,7 @@ export class TerminalRuntime {
       if (reconnect && this.options.supportsResume && !this.options.harnessSessionId) {
         throw new Error('Exact harness session id unavailable; start a new terminal')
       }
-      const pane = await createTerminalRuntimePane(this.options)
+      const pane = await createTerminalRuntimePane()
       if (!this.isCurrent(generation)) {
         pane.dispose()
         return
@@ -336,7 +326,6 @@ export class TerminalRuntime {
       synchronizePanePresentationOptions(pane, this.options)
       this.installPaneListeners(pane)
       this.surface.mountPane(pane, container)
-      if (!isNativeTerminalPane(pane)) pane.redraw()
       this.installPtyListeners(sessionId, pane)
       this.surface.synchronize(this.options.presentation)
       const resume =
@@ -351,11 +340,10 @@ export class TerminalRuntime {
           this.options,
           sessionId,
           replacement,
-          this.terminalSize,
+          pane.viewport(),
           this.currentSnapshot.title,
           resume,
           !manualRestart && !reconnect && !this.hasStarted,
-          isNativeTerminalPane(pane) ? pane.viewport() : undefined,
         ),
       )
       if (!this.isCurrent(generation)) {
@@ -371,11 +359,12 @@ export class TerminalRuntime {
       }
       this.started = true
       this.hasStarted = true
-      this.activePtyId = result.id
+      this.boundPtyId = result.id
       this.activePtyInstanceId = result.instanceId
-      await bindStartedTerminalPane(pane, result.id, this.interactions)
-      if (!this.isCurrent(generation) || !this.started || this.activePtyId !== result.id)
+      await pane.bind(result.id)
+      if (!this.isCurrent(generation) || !this.started || this.boundPtyId !== result.id)
         return
+      this.interactions.bind(pane, result.id)
       const status = terminalStartedStatus(result, {
         replacement,
         fork: Boolean(fork),
@@ -383,13 +372,6 @@ export class TerminalRuntime {
         manualRestart,
         reconnect,
       })
-      if (this.pendingInput) {
-        window.hvir.send('pty:write', {
-          id: result.id,
-          data: this.pendingInput,
-        })
-        this.pendingInput = ''
-      }
       this.updateSnapshot({
         ...this.currentSnapshot,
         status,
@@ -418,7 +400,7 @@ export class TerminalRuntime {
     }
   }
 
-  private installPaneListeners(pane: TerminalRuntimePane): void {
+  private installPaneListeners(pane: TerminalPane): void {
     const onEvent = terminalRuntimeEffectListener(this.interactions.paneEvents, {
       title: (title) => {
         this.updateSnapshot({ ...this.currentSnapshot, title })
@@ -427,73 +409,20 @@ export class TerminalRuntime {
       bell: () => this.options.onBell(),
       live: () => this.started,
     })
-    if (isNativeTerminalPane(pane)) {
-      this.paneDisposers = nativeListeners(pane, this.options, onEvent, this.surface)
-      return
-    }
-    this.paneDisposers = [
-      pane.events.onData((data, source) => {
-        if (this.pane !== pane) return
-        if (source === 'user' && !this.surface.canFocus()) return
-        if (source === 'user') this.options.onInput(data)
-        if (this.started && this.activePtyId) {
-          window.hvir.send('pty:write', { id: this.activePtyId, data })
-        } else if (source === 'user') this.pendingInput += data
-      }),
-      pane.events.onClipboardPaste((fallbackData) => {
-        if (!this.surface.canFocus()) return
-        this.options.onInput(fallbackData)
-        if (this.started) {
-          window.hvir.send('terminal:paste-image', {
-            id: this.activePtyId!,
-            fallbackData,
-          })
-        } else this.pendingInput += fallbackData
-      }),
-      pane.events.onResize(({ cols, rows }) => {
-        if (this.pane !== pane) return
-        this.terminalSize = { cols, rows }
-        if (!this.surface.canFocus() || !this.started) return
-        if (this.resizeTimer !== undefined) window.clearTimeout(this.resizeTimer)
-        const interactionGeneration = this.surface.interactionGeneration
-        const ptyId = this.activePtyId
-        const ptyInstanceId = this.activePtyInstanceId
-        this.resizeTimer = window.setTimeout(() => {
-          this.resizeTimer = undefined
-          if (
-            !this.surface.canFocus() ||
-            interactionGeneration !== this.surface.interactionGeneration ||
-            !ptyId ||
-            ptyId !== this.activePtyId ||
-            (ptyInstanceId !== undefined && ptyInstanceId !== this.activePtyInstanceId)
-          ) {
-            return
-          }
-          window.hvir.send('pty:resize', {
-            id: ptyId,
-            ...this.terminalSize,
-          })
-        }, PTY_RESIZE_DEBOUNCE_MS)
-      }),
-      pane.events.onEvent(onEvent),
-      pane.events.onLink((target) => this.options.onLink(target)),
-    ]
+    this.paneDisposers = paneListeners(pane, () => this.options, onEvent, this.surface)
   }
 
-  private installPtyListeners(sessionId: string, pane: TerminalRuntimePane): void {
+  private installPtyListeners(sessionId: string, pane: TerminalPane): void {
     this.eventRoute = this.terminalEvents().register(
       sessionId,
       this.surface.presentation,
       {
-        onData: (data) => {
-          this.options.onOutput()
-          if (!isNativeTerminalPane(pane)) pane.write(data)
-        },
+        onData: () => this.options.onOutput(),
         onExit: (exitCode) => {
-          if (isNativeTerminalPane(pane)) pane.setReadonly()
+          pane.setReadonly()
           this.sessionsSurface.revoke('terminal-unavailable')
           this.started = false
-          this.activePtyId = undefined
+          // The read-only surface still owns the retained session until release.
           this.activePtyInstanceId = undefined
           this.interactions.revoke(false)
           this.updateSnapshot({
@@ -525,7 +454,6 @@ export class TerminalRuntime {
     revocationReason: SessionsTerminalSurfaceRevocationReason = 'terminal-unavailable',
   ): void {
     this.sessionsSurface.revoke(revocationReason)
-    const native = this.pane && isNativeTerminalPane(this.pane)
     const wasStarting = this.starting
     this.startController?.abort()
     this.startController = undefined
@@ -536,20 +464,17 @@ export class TerminalRuntime {
     for (const dispose of this.paneDisposers) void dispose()
     this.eventRoute = undefined
     this.paneDisposers = []
-    if (this.resizeTimer !== undefined) window.clearTimeout(this.resizeTimer)
-    this.resizeTimer = undefined
-    this.pendingInput = ''
     this.interactions.revoke(true)
     this.pane?.dispose()
     this.pane = undefined
     this.surface.releaseResources()
-    if (kill && (this.started || wasStarting || native)) {
+    if (kill && (this.boundPtyId || wasStarting)) {
       window.hvir.send('pty:kill', {
-        id: this.activePtyId ?? this.pendingReplacementId ?? this.options.sessionId,
+        id: this.boundPtyId ?? this.pendingReplacementId ?? this.options.sessionId,
       })
     }
     this.started = false
-    this.activePtyId = undefined
+    this.boundPtyId = undefined
     this.activePtyInstanceId = undefined
   }
 
