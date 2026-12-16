@@ -60,7 +60,7 @@ export async function createNativeTerminalApplication(
 ): Promise<NativeTerminalApplication> {
   const library = await nativeTerminalLibraryForStartup(app.isPackaged)
   if (process.platform !== 'darwin' && process.platform !== 'linux')
-    throw new Error('Native workbench development runtime requires macOS or Linux')
+    throw new Error('Native terminal runtime requires macOS or Linux')
   const linux =
     process.platform === 'linux'
       ? nativeTerminalLinuxOptionsFromEnvironment(

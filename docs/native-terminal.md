@@ -345,7 +345,10 @@ ownership without reconstructing a live parser from renderer replay.
 
 Native output consumes the existing decoded ProjectHost strings independently of renderer
 stream listeners. A source-owned ingress pauses the transport while bounded admitted work
-settles (128 KiB per session, 1 MiB aggregate); the native session encodes UTF-8 and feeds
+settles. Each session holds at most 128 KiB across its active call and one coalesced
+batch. With 32 states the aggregate maximum is 4 MiB of decoded output measured as UTF-8.
+At most 1 MiB may be in active calls. Paused sources wait in FIFO order for that credit,
+including when the PTY exits before its final batch can run. The native session encodes UTF-8 and feeds
 16 KiB pieces, draining terminal replies between pieces. Reply writes retain exact bytes
 and do not trigger user-input observation. The pinned node-pty Unix dependency includes
 a guarded, reproduced exit-drain correction: its existing 200 ms idle workaround

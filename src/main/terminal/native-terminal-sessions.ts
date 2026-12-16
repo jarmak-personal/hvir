@@ -19,6 +19,7 @@ import { validNativeTerminalScale } from '../../shared/native-terminal-presentat
 import { type HostPath } from '../../shared/host-path'
 
 interface SessionHost {
+  onLoss?(listener: (sessionId: string, handle: string) => void): void
   appearanceProducer(
     handle: string,
     instanceId: string,
@@ -103,7 +104,12 @@ export class NativeTerminalSessions {
       instanceId: string,
       streamSequence: number,
     ) => void,
-  ) {}
+  ) {
+    host.onLoss?.((sessionId, handle) => {
+      const record = this.sessions.get(sessionId)
+      if (record?.handle === handle) this.failed(record)
+    })
+  }
 
   resolve(sessionId: string): NativeTerminalSession | undefined {
     const record = this.sessions.get(sessionId)
@@ -190,13 +196,18 @@ export class NativeTerminalSessions {
       this.sessions.has(reservation.sessionId) ||
       this.sessions.size >= NATIVE_TERMINAL_LIMITS.states
     )
-      throw new Error('native-session-bound', {
-        cause: {
-          phase: this.sessions.get(reservation.sessionId)?.phase ?? 'absent',
-          stateLimit: this.sessions.size >= NATIVE_TERMINAL_LIMITS.states,
-          waitedForRetirement: retirement !== undefined,
+      throw new Error(
+        this.sessions.size >= NATIVE_TERMINAL_LIMITS.states
+          ? `Terminal limit reached (${NATIVE_TERMINAL_LIMITS.states}). Close a terminal, including an exited one, to free a slot.`
+          : 'native-session-bound',
+        {
+          cause: {
+            phase: this.sessions.get(reservation.sessionId)?.phase ?? 'absent',
+            stateLimit: this.sessions.size >= NATIVE_TERMINAL_LIMITS.states,
+            waitedForRetirement: retirement !== undefined,
+          },
         },
-      })
+      )
     if (!this.isRendererCurrent(reservation.ownerId, reservation.ownerGeneration))
       throw new Error('native-session-revoked')
     const abort = new AbortController()
@@ -394,7 +405,12 @@ export class NativeTerminalSessions {
             record.session.instanceId,
             encoded.subarray(offset, offset + NATIVE_TERMINAL_LIMITS.feedChunkBytes),
             (consumed, streamSequence) =>
-              this.outputPrefixApplied(record, producingSession, consumed, streamSequence),
+              this.outputPrefixApplied(
+                record,
+                producingSession,
+                consumed,
+                streamSequence,
+              ),
           ),
         )
       }

@@ -6,7 +6,7 @@ export function registerNativeTerminalRuntimeIpc(
   runtime?: NativeTerminalApplication,
 ): void {
   const requireRuntime = () => {
-    if (!runtime) throw new Error('Native development terminal runtime is not selected')
+    if (!runtime) throw new Error('Native terminal runtime is unavailable')
     return runtime
   }
   ipc.handle('native-terminal:attach', async ({ id }, context) => {

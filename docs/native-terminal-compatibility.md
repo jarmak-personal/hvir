@@ -7,6 +7,13 @@ observable behavior, executable baseline fixtures, native API fit and future pro
 are acceptance inputs, not a progress checklist or a claim that native compatibility passes.
 No user-visible difference is approved by this inventory.
 
+## Concurrent terminal states
+
+The shared native host admits 32 terminal states across workspaces. A terminal that
+has exited retains its read-only scrollback and still occupies one slot. Closing it
+releases that slot. At capacity, a new launch is refused before spawning a PTY.
+There is no automatic eviction of retained output.
+
 ## Baseline identities
 
 The inspected behavior baseline is hvir main `8874f7902fa1231c7e46200929ee71b5db532f82`.
