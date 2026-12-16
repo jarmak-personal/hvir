@@ -8,6 +8,12 @@ export const GNOME_COPIED_FILES_FORMAT = 'x-special/gnome-copied-files'
 export const URI_LIST_FORMAT = 'text/uri-list'
 export const MAX_NATIVE_FILE_CLIPBOARD_BYTES = 64 * 1024
 
+export const electronSystemClipboard = {
+  writeText: (text: string): void => {
+    void clipboard.writeText(text).catch(() => {})
+  },
+}
+
 export interface NativeFileClipboardSource {
   read(): Promise<readonly Pick<Electron.ClipboardItem, 'types' | 'getType'>[]>
 }

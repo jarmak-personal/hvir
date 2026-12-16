@@ -39,13 +39,15 @@ import {
   verifyExtensionContributions,
 } from './extension-contributions'
 import {
+  prepareExtensionReplacementFixtures,
+  verifyExtensionDocumentReplacement,
+} from './extension-document-replacement'
+import {
   EXTENSION_LIFECYCLE_PROBE_SCRIPT,
   startExtensionTimer,
   verifyHiddenExtensionLifecycle,
   verifyInitiallyHiddenExtension,
   verifyExtensionRenderResume,
-  prepareExtensionReplacementFixtures,
-  verifyExtensionDocumentReplacement,
   verifyExtensionEngineStartup,
 } from './extension-lifecycle'
 
