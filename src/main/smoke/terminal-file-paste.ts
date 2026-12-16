@@ -287,7 +287,12 @@ async function dispatchDiskBackedFilePaste(
           CSS.escape(${JSON.stringify(terminalId)}) + '"]'
       );
       const engine = surface?.querySelector('.terminal-engine-host');
-      if (!file || !(engine instanceof HTMLElement)) return null;
+      const textarea = engine?.querySelector('textarea');
+      if (!file || !(engine instanceof HTMLElement) || !(textarea instanceof HTMLTextAreaElement)) {
+        return null;
+      }
+      textarea.focus();
+      if (document.activeElement !== textarea) return null;
       const transfer = new DataTransfer();
       transfer.items.add(file);
       const event = new ClipboardEvent('paste', {
