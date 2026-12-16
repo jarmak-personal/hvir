@@ -72,10 +72,26 @@ export async function verifyNativeTerminalFailureLifetimes(
     if (launched.length !== 1) throw new Error('native-lifecycle-shell-identity')
     return launched[0]!
   }
+  async function closeOnlyShell(actor: ManagedPty, stage: string) {
+    await evaluate(
+      `const close=document.querySelector('.terminal-list-row.active .terminal-close-button');if(!(close instanceof HTMLButtonElement))throw new Error('native-lifecycle-close');close.click();return true;`,
+    )
+    await wait(
+      () => ptys.list().length === 0 && !native.sessions.get(actor.id),
+      stage + '-explicit-close',
+    )
+    await wait(
+      () =>
+        evaluate(
+          `return document.querySelectorAll('.native-terminal-pane canvas').length===0;`,
+        ),
+      stage + '-closed-canvas',
+    )
+  }
   async function parserProgress(
     actor: ManagedPty,
     owner: RendererOwner,
-    marker: 'HVIR_LOSS_PARSER' | 'HVIR_QUARANTINE_PARSER',
+    marker: 'HVIR_LOSS_PARSER' | 'HVIR_QUARANTINE_PARSER' | 'HVIR_RECOVERED_PARSER',
     stage: string,
   ): Promise<void> {
     const octal = [...(marker + '\n')]
@@ -598,20 +614,7 @@ export async function verifyNativeTerminalFailureLifetimes(
       )
         throw new Error('native-lifecycle-quarantine-authority')
       const original = actorReceipt(managed)
-      await evaluate(
-        `const close=document.querySelector('.terminal-list-row.active .terminal-close-button');if(!(close instanceof HTMLButtonElement))throw new Error('native-lifecycle-quarantine-close');close.click();return true;`,
-      )
-      await wait(
-        () => ptys.list().length === 0 && !native.sessions.get(original.id),
-        'quarantine-explicit-close',
-      )
-      await wait(
-        () =>
-          evaluate(
-            `return document.querySelectorAll('.native-terminal-pane canvas').length===0;`,
-          ),
-        'quarantine-close-canvas',
-      )
+      await closeOnlyShell(managed, 'quarantine')
       // The old immutable GPU references remain quarantined; explicit New shell
       // uses the existing provider route and receives a different native state.
       managed = await launchShell('quarantine-recovery')
@@ -814,12 +817,14 @@ export async function verifyNativeTerminalFailureLifetimes(
     // Electron's metrics serviceName is Chromium's service type on some hosts;
     // the fork option selects our child. Intersect that exact captured child and
     // ready epoch with the application's actual live Utility PID inventory.
-    const capturedUtility = utilityObservation.current(
-      app
-        .getAppMetrics()
-        .filter((metric) => metric.type === 'Utility')
-        .map((metric) => metric.pid),
-    )
+    const currentUtility = () =>
+      utilityObservation.current(
+        app
+          .getAppMetrics()
+          .filter((metric) => metric.type === 'Utility')
+          .map((metric) => metric.pid),
+      )
+    const capturedUtility = currentUtility()
     const utilityPid = capturedUtility.child.pid
     if (!utilityPid || utilityPid <= 0 || utilityPid === process.pid)
       throw new Error('native-lifecycle-ambiguous-utility')
@@ -883,12 +888,6 @@ export async function verifyNativeTerminalFailureLifetimes(
       ptys.get(managed.id)?.pid !== managed.pid
     )
       throw new Error('native-lifecycle-host-loss-silent-replacement')
-    await ptys.writeConfirmed(
-      managed.id,
-      owner.id,
-      "printf '\\110\\126\\111\\122\\137\\114\\117\\123\\124\\n'\r",
-      owner.generation,
-    )
     await wait(() => native.sessions.get(managed.id)?.unavailable === true, 'lost-state')
     await wait(
       () =>
@@ -897,22 +896,38 @@ export async function verifyNativeTerminalFailureLifetimes(
         ),
       'host-loss-visible',
     )
-    await evaluate(
-      `const close=document.querySelector('.terminal-close-button');if(!(close instanceof HTMLButtonElement))throw new Error('native-lifecycle-lost-close');close.click();return true;`,
+    await closeOnlyShell(managed, 'lost')
+    const fresh = await launchShell('host-recovery')
+    const freshState = native.sessions.get(fresh.id)
+    if (
+      !freshState ||
+      freshState.handle === handle ||
+      freshState.unavailable ||
+      freshState.readonly ||
+      fresh.instanceId === managed.instanceId ||
+      fresh.id === managed.id ||
+      fresh.providerId !== managed.providerId ||
+      fresh.profileId !== managed.profileId ||
+      !hostPathEquals(fresh.workspaceRoot, managed.workspaceRoot)
     )
-    await wait(
-      () => ptys.list().length === 0 && !native.sessions.get(managed.id),
-      'explicit-close',
+      throw new Error('native-lifecycle-host-recovery-identity')
+    await parserProgress(fresh, owner, 'HVIR_RECOVERED_PARSER', 'host-recovery-parser')
+    await wait(async () => {
+      const id = await evaluate<string | undefined>(
+        `const pane=document.querySelector('.terminal-surface.active .native-terminal-pane');return pane?.closest('[data-terminal-session]')?.getAttribute('data-terminal-session')===${JSON.stringify(fresh.id)}?pane.querySelector('[id^="native-terminal-"]')?.id.slice('native-terminal-'.length):undefined;`,
+      )
+      return !!id && !!native.targets.drawn(id, win.webContents.mainFrame)
+    }, 'host-recovery-drawn')
+    const replacementUtility = currentUtility()
+    if (
+      replacementUtility.epoch === capturedUtility.epoch ||
+      replacementUtility.child === capturedUtility.child
     )
-    await wait(
-      () =>
-        evaluate(
-          `return document.querySelectorAll('.native-terminal-pane canvas').length===0;`,
-        ),
-      'closed-canvas',
-    )
+      throw new Error('native-lifecycle-host-recovery-epoch')
+    await closeOnlyShell(fresh, 'recovered')
     return {
-      additionalLaunches: replacementOutcome === 'quarantined' ? 4 : 3,
+      additionalLaunches: replacementOutcome === 'quarantined' ? 5 : 4,
+      explicitHostRecovery: true,
       replacement,
       automaticQuarantineRecovery,
       explicitRestart: true,

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { NATIVE_TERMINAL_LIMITS } from '../src/shared/native-terminal'
 import {
   PtyTerminalOutput,
   PtyTerminalOutputBudget,
@@ -38,7 +39,8 @@ async function flush() {
 
 describe('supervisor-owned native PTY output ingress', () => {
   it('separates parsed and reply-dispatched progress without freeing physical tail credit', async () => {
-    const f = fixture(), physical = deferred()
+    const f = fixture(),
+      physical = deferred()
     f.terminal.output.mockReturnValueOnce(physical.promise)
     f.stream.output('tail')
     await flush()
@@ -163,9 +165,15 @@ describe('supervisor-owned native PTY output ingress', () => {
     }
     await flush()
     expect(budget.queuedBytes).toBe(1048576)
-    const rejected = fixture(budget)
-    rejected.stream.output('x')
-    expect(rejected.terminal.failed).toHaveBeenCalledOnce()
+    const waiting = fixture(budget)
+    waiting.stream.output('x')
+    expect(waiting.source.pause).toHaveBeenCalledOnce()
+    expect(waiting.terminal.failed).not.toHaveBeenCalled()
+    expect(waiting.terminal.output).not.toHaveBeenCalled()
+    const exiting = waiting.stream.exited({ exitCode: 0, signal: undefined })
+    await Promise.all([waiting.stream.dispose(), exiting])
+    expect(waiting.terminal.exited).not.toHaveBeenCalled()
+    expect(waiting.source.resume).toHaveBeenCalledOnce()
     const disposing = owners[0]!.f.stream.dispose()
     expect(budget.queuedBytes).toBe(1048576)
     expect(owners[0]!.f.terminal.dispose).not.toHaveBeenCalled()
@@ -173,15 +181,62 @@ describe('supervisor-owned native PTY output ingress', () => {
     await disposing
     await flush()
     expect(budget.queuedBytes).toBe(0)
+    expect(waiting.terminal.output).not.toHaveBeenCalled()
     const replacement = fixture(budget)
     replacement.stream.output('new')
     await flush()
     expect(replacement.terminal.output).toHaveBeenCalledExactlyOnceWith('new')
     await Promise.all([
       ...owners.map(({ f }) => f.stream.dispose()),
-      rejected.stream.dispose(),
+
       replacement.stream.dispose(),
     ])
+  })
+  it('bounds paused and active text together across retiring and new sources', async () => {
+    const budget = new PtyTerminalOutputBudget()
+    const streams = Array.from({ length: NATIVE_TERMINAL_LIMITS.states }, () =>
+      fixture(budget),
+    )
+    const chunk = 'x'.repeat(128 * 1024)
+    for (const f of streams) f.stream.output(chunk)
+    expect(budget.queuedBytes).toBe(streams.length * chunk.length)
+    const excess = fixture(budget)
+    excess.stream.output('x')
+    expect(excess.terminal.failed).toHaveBeenCalledOnce()
+    await Promise.all([...streams, excess].map((f) => f.stream.dispose()))
+    expect(budget.queuedBytes).toBe(0)
+  })
+  it('drains simultaneous paused transports in order before publishing exit', async () => {
+    const budget = new PtyTerminalOutputBudget()
+    const blocked = deferred()
+    const streams = Array.from({ length: NATIVE_TERMINAL_LIMITS.states }, () =>
+      fixture(budget),
+    )
+    const chunk = 'é'.repeat(32768)
+    for (const f of streams) {
+      f.terminal.output.mockReturnValueOnce(blocked.promise)
+      f.stream.output(chunk)
+    }
+    await flush()
+    expect(streams.filter((f) => f.terminal.output.mock.calls.length)).toHaveLength(16)
+    const waiting = streams.at(-1)!
+    waiting.stream.output('tail')
+    const ended = waiting.stream.exited({ exitCode: 0, signal: undefined })
+    expect(waiting.terminal.exited).not.toHaveBeenCalled()
+    for (const f of streams) {
+      expect(f.terminal.failed).not.toHaveBeenCalled()
+      expect(f.source.resume).not.toHaveBeenCalled()
+    }
+    blocked.resolve()
+    await ended
+    for (const f of streams) {
+      expect(f.terminal.output).toHaveBeenCalledExactlyOnceWith(
+        f === waiting ? chunk + 'tail' : chunk,
+      )
+      expect(f.source.resume).toHaveBeenCalledOnce()
+      await f.stream.dispose()
+    }
+    expect(budget.queuedBytes).toBe(0)
   })
   it('drains only admitted text before publishing natural exit and retaining parser history', async () => {
     const f = fixture(),

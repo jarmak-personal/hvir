@@ -1,12 +1,13 @@
 import { NativeTerminalEffectPolicy } from '../src/main/terminal/native-terminal-effect-policy'
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import { NativeTerminalSessions } from '../src/main/terminal/native-terminal-sessions'
-import { NativeTerminalAdmissionError } from '../src/shared/native-terminal'
-import { hostPath, LOCAL_HOST_ID, type HostId } from '../src/shared/host-path'
+import { nativeTerminalSessionsFixture as fixture } from './fixtures/native-terminal-sessions'
 import {
-  completeNativeTerminalFeed,
-  nativeTerminalStatus,
-} from './fixtures/native-terminal-host'
+  NATIVE_TERMINAL_LIMITS,
+  NativeTerminalAdmissionError,
+} from '../src/shared/native-terminal'
+import { hostPath, LOCAL_HOST_ID, type HostId } from '../src/shared/host-path'
+import { nativeTerminalStatus } from './fixtures/native-terminal-host'
 import { createPtySupervisorFixture } from './fixtures/pty-supervisor-fixture'
 
 function deferred<T>() {
@@ -18,67 +19,31 @@ function deferred<T>() {
   })
   return { promise, resolve, reject }
 }
-function fixture(effectPolicy?: NativeTerminalEffectPolicy) {
-  const reservation = {
-    sessionId: 'session',
-    instanceId: 'instance',
-    ownerId: 1,
-    ownerGeneration: 1,
-    workspaceRoot: hostPath(LOCAL_HOST_ID, '/project'),
-  }
-  const initial = nativeTerminalStatus()
-  const status = {
-    ...initial,
-    geometry: { ...initial.geometry, width: 640, height: 400, columns: 80, rows: 25 },
-  }
-  const host = {
-    prepare: vi.fn(() => Promise.resolve('handle')),
-    appearanceProducer: vi.fn(() => Promise.resolve(status)),
-    inspectProducer: vi.fn(() => Promise.resolve(status)),
-    resizeProducer: vi.fn(
-      (
-        _handle: string,
-        _instance: string,
-        serial: number,
-        width: number,
-        height: number,
-        backingScale: number,
-      ) =>
-        Promise.resolve({
-          ...status,
-          geometry: { ...status.geometry, serial, width, height, backingScale },
-        }),
-    ),
-    feed: vi.fn(completeNativeTerminalFeed),
-    drainEffectsProducer: vi.fn<
-      () => Promise<
-        import('../src/shared/native-terminal-effects').NativeTerminalEffectBatch
-      >
-    >(() => Promise.resolve({ effects: [], droppedEffects: 0, semanticGeneration: 0 })),
-    drainReplies: vi.fn(() => Promise.resolve(new Uint8Array())),
-    end: vi.fn(() => Promise.resolve()),
-  }
-  const current = vi.fn(() => true)
-  const sessions = new NativeTerminalSessions(host, current, undefined, effectPolicy)
-  const signal = new AbortController()
-  const writer = {
-    live: true,
-    parsed: vi.fn<(bytes: number) => void>(),
-    repliesDispatched: vi.fn<(bytes: number) => void>(),
-    writeReply: vi.fn((_bytes: Uint8Array) => Promise.resolve()),
-    writeControl: vi.fn((_bytes: Uint8Array) => Promise.resolve()),
-  }
-  const prepare = () =>
-    sessions.prepare(reservation, signal.signal, {
-      width: 640,
-      height: 400,
-      backingScale: 1,
-    })
-  return { reservation, host, sessions, signal, writer, prepare, current }
-}
 afterEach(() => vi.useRealTimers())
 
 describe('native supervisor session state', () => {
+  it('keeps exited scrollback until explicit close frees a slot at capacity', async () => {
+    const f = fixture()
+    const prepare = (id: number) =>
+      f.sessions.prepare(
+        { ...f.reservation, sessionId: `session-${id}`, instanceId: `instance-${id}` },
+        f.signal.signal,
+        { width: 640, height: 400, backingScale: 1 },
+      )
+    const states = []
+    for (let id = 0; id < NATIVE_TERMINAL_LIMITS.states; id++) {
+      const state = await prepare(id)
+      state.connect(f.writer)
+      states.push(state)
+    }
+    const first = states.shift()!
+    await first.exited({ exitCode: 0, signal: undefined })
+    await expect(prepare(100)).rejects.toThrow('Close a terminal')
+    expect(f.host.end).not.toHaveBeenCalled()
+    await first.dispose()
+    states.push(await prepare(100))
+    await Promise.all(states.map((state) => state.dispose()))
+  })
   it.each([false, true])(
     'rejects a nonretiring duplicate without closing its live/readonly state (readonly=%s)',
     async (readonly) => {

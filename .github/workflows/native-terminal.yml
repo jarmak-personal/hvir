@@ -316,7 +316,7 @@ jobs:
           for (const field of ['explicitRestart', 'readonlyInstanceRetired', 'splitClosed', 'documentReplacement', 'oldOwnerRejected',
             'samePtyOnDocumentReplacement', 'rejectedRefit', 'noReplacementGrantOnRefusal',
             'mainUnavailableCanResume', 'staleFailureIgnored', 'nativeHostLoss',
-            'lostReadRejected', 'explicitClose']) assert.equal(failure[field], true);
+            'lostReadRejected', 'explicitClose', 'explicitHostRecovery']) assert.equal(failure[field], true);
           const replacement = failure.replacement;
           assert(replacement && ['drawn', 'quarantined'].includes(replacement.outcome));
           const expected = replacement.expected, observed = replacement.observed;
@@ -362,7 +362,7 @@ jobs:
             assert.equal(grant.frameCurrent, true);
             assert(positive(grant.target) && positive(grant.attachment) && positive(grant.geometrySerial));
             assert(named(grant.nativeEpoch));
-            assert.equal(failure.additionalLaunches, 3);
+            assert.equal(failure.additionalLaunches, 4);
             assert.equal(pane.canvasPresent, true);
             assert.equal(pane.surfaceUnavailable, false);
             assert(observed.presentation.drawn && [0, 1].includes(observed.presentation.drawn.screen));
@@ -401,7 +401,7 @@ jobs:
             assert(positive(grant.attachment) && positive(grant.geometrySerial) && named(grant.nativeEpoch));
             assert(events.filter(event => event.operation === 'grant' || event.operation === 'status').every(event => event.target === grant.target));
             assert(events.some(event => event.operation === 'update' && event.state === 'fulfilled' && event.visible === true && event.sequence > grant.sequence));
-            assert.equal(failure.additionalLaunches, 4);
+            assert.equal(failure.additionalLaunches, 5);
             assert.equal(pane.canvasPresent, false);
             assert.equal(pane.surfaceUnavailable, true);
             assert.equal(observed.presentation.drawn, null);

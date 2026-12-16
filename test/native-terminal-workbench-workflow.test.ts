@@ -187,6 +187,7 @@ function executeQualification(
     | 'resource'
     | 'refit'
     | 'recovery'
+    | 'host-recovery'
     | 'ssh-input'
     | 'ssh-resource',
   timing?: TimingFixture,
@@ -217,7 +218,7 @@ const proof = {
   readonlySelection:{gestureBlur:{pointerId:1,heldMoveButtons:1,acknowledgedDrag:true,tabChangedFocus:true,nativeFocusCleanup:true,captureReleased:true,ptyWrites:0,ptyCount:0,selectedRangePreserved:true},rendererSamples:4,rendererMaxMs:20,readonlyDrag:true,readonlyCopy:true,bytes:Buffer.byteLength('HVIR_READONLY_SELECTION'),sha256:require('node:crypto').createHash('sha256').update('HVIR_READONLY_SELECTION').digest('hex'),isolatedOsClipboardReadback:process.env.RUNNER_OS==='Linux'&&process.env.HVIR_NATIVE_TERMINAL_ISOLATED_CLIPBOARD==='1'},
   readonlyQuery:{retainedAfterExit:true,matches:1,exactCopy:{bytes:Buffer.byteLength('HVIR_READONLY_SELECTION'),sha256:require('node:crypto').createHash('sha256').update('HVIR_READONLY_SELECTION').digest('hex')},frames:10,maximumFrameGapMs:20},
   nativeLifetimes:{samePty:true,sameNativeState:true,hiddenOutput:true,realSessionsHandoff:true,realHostQualified:false,hiddenInputRefusals:3,cycles:[0,1,2].map(cycle=>({cycle,canvases:1,queuedReplyBytes:0,serial:cycle+1}))},
-  nativeFailureLifetimes:{additionalLaunches:3,explicitRestart:true,readonlyInstanceRetired:true,explicitRecoveryDecision:true,pendingNativeInputLoss:{sent:true,rejected:true,observedEpoch:true},splitClosed:true,documentReplacement:true,oldOwnerRejected:true,samePtyOnDocumentReplacement:true,rejectedRefit:true,noReplacementGrantOnRefusal:true,mainUnavailableCanResume:true,staleFailureIgnored:true,nativeHostLoss:true,lostReadRejected:true,silentRelaunches:0,explicitClose:true,contextLoss:{eligible:true,parserPreserved:true},final:{livePtys:0,nativeSessionPresent:false,canvases:0},realHostQualified:false,hardwareQualified:false},
+  nativeFailureLifetimes:{additionalLaunches:4,explicitHostRecovery:true,explicitRestart:true,readonlyInstanceRetired:true,explicitRecoveryDecision:true,pendingNativeInputLoss:{sent:true,rejected:true,observedEpoch:true},splitClosed:true,documentReplacement:true,oldOwnerRejected:true,samePtyOnDocumentReplacement:true,rejectedRefit:true,noReplacementGrantOnRefusal:true,mainUnavailableCanResume:true,staleFailureIgnored:true,nativeHostLoss:true,lostReadRejected:true,silentRelaunches:0,explicitClose:true,contextLoss:{eligible:true,parserPreserved:true},final:{livePtys:0,nativeSessionPresent:false,canvases:0},realHostQualified:false,hardwareQualified:false},
   nativeSshLifetimes:{ordinaryTerminalUi:true,realSsh2Transport:true,realNativeParser:true,syntheticFilesystemMetadata:true,syntheticRemoteProgram:true,sameNamedHostPathsIsolated:true,hiddenOutputAndReply:true,ordinaryWorkspaceNavigation:true,ordinarySessionsHandoff:true,controlReconnectRetainedPty:true,terminalDisconnectRetainedParser:true,explicitUiClose:true,returnedInputLease:true,externalSshHostQualified:false,remoteOsPtyQualified:false,sharedNativeHostLossQualified:false,inputBytes:43,replyBytes:4,inputAndReplySha256:require('node:crypto').createHash('sha256').update('hvir-m13-ssh-input\\x1b[0nhvir-m13-ssh-return-input').digest('hex'),terminalStarts:1,remainingConnections:0,remainingChannels:0,remainingHostTransports:0},
   diagnosticPadding: 'x'.repeat(90000),
 };
@@ -252,6 +253,7 @@ if(process.env.HVIR_TEST_BAD_LIFETIME==='identity')proof.nativeLifetimes.sameNat
 if(process.env.HVIR_TEST_BAD_LIFETIME==='authority')proof.nativeFailureLifetimes.oldOwnerRejected=false;
 if(process.env.HVIR_TEST_BAD_LIFETIME==='resource')proof.nativeFailureLifetimes.final.canvases=1;
 if(process.env.HVIR_TEST_BAD_LIFETIME==='refit')proof.nativeFailureLifetimes.noReplacementGrantOnRefusal=false;
+if(process.env.HVIR_TEST_BAD_LIFETIME==='host-recovery')delete proof.nativeFailureLifetimes.explicitHostRecovery;
 if(process.env.HVIR_TEST_BAD_LIFETIME==='recovery')proof.nativeFailureLifetimes.silentRelaunches=1;
 const replacementOutcome=process.env.HVIR_TEST_REPLACEMENT_OUTCOME||'drawn';
 const expected={sessionId:'retained-session',instanceId:'retained-instance',pid:100,handle:'retained-handle',ownerId:1,previousOwnerGeneration:1,providerId:'fixture-shell-provider',profileId:null,workspaceRoot:{hostId:'local',path:'/fixture/root'}};
@@ -266,7 +268,7 @@ if(replacementOutcome==='quarantined')currentView.push(
 const observed={owner:{id:1,generation:2},retained:{id:expected.sessionId,instanceId:expected.instanceId,pid:100,ownerId:1,ownerGeneration:2,providerId:expected.providerId,profileId:expected.profileId,workspaceRoot:expected.workspaceRoot},native:{handle:expected.handle,workspaceRoot:expected.workspaceRoot,instanceId:expected.instanceId,ownerId:1,ownerGeneration:2,retiring:false,unavailable:false,inputUnavailable:false,inputClosed:false,readonly:false},presentation:{viewId:'current-view',issuedGrant:{viewId:'current-view',target:1,frameCurrent:true,attachment:2,nativeEpoch:'native-epoch',geometrySerial:8},drawn:replacementOutcome==='drawn'?{screen:0,geometrySerial:8}:null,observations:{startedBeforeReload:true,total:77,truncated:false,readFailed:false,currentView,mainSendIsNotReceiverDelivery:true}},dom:{panes:[{viewId:'native-terminal-current-view',sessionId:expected.sessionId,connected:true,paneUnavailable:false,surfaceUnavailable:replacementOutcome==='quarantined',inputDisabled:false,canvasPresent:replacementOutcome==='drawn'}]}};
 const recovery={uiClose:true,uiNew:true,newActors:1,original:{id:expected.sessionId,instanceId:expected.instanceId,pid:100,providerId:expected.providerId,profileId:expected.profileId,workspaceRoot:expected.workspaceRoot},actor:{id:'recovery-session',instanceId:'recovery-instance',pid:101,providerId:expected.providerId,profileId:expected.profileId,workspaceRoot:expected.workspaceRoot},rootMatched:true,providerOwned:true};
 const replacement=proof.nativeFailureLifetimes.replacement={outcome:replacementOutcome,expected,observed,parserProgress:replacementOutcome==='quarantined'?true:null,presentationRevoked:replacementOutcome==='quarantined'?true:null,inputRevoked:replacementOutcome==='quarantined'?true:null,unknownPhysicalReferencesRetained:replacementOutcome==='quarantined'?true:null,preShutdownReclamationQualified:false,explicitRecovery:replacementOutcome==='quarantined'?recovery:null};
-proof.nativeFailureLifetimes.additionalLaunches=replacementOutcome==='quarantined'?4:3;
+proof.nativeFailureLifetimes.additionalLaunches=replacementOutcome==='quarantined'?5:4;
 const replacementFault=process.env.HVIR_TEST_REPLACEMENT_FAULT;
 if(replacementFault==='mixed-update-rejection'||replacementFault==='mixed-demand-rejection')currentView.splice(3,0,{operation:replacementFault==='mixed-update-rejection'?'update':'demand',state:'rejected',viewId:'current-view',ownerId:1,ownerGeneration:2,visible:true,sequence:13});
 if(replacementFault==='mixed-prior-loss')currentView.unshift({operation:'status',state:'returned',viewId:'current-view',target:1,frameCurrent:true,mode:'unavailable',reason:'renderer-lost',sequence:8});
@@ -309,7 +311,7 @@ if(replacementFault==='global-canvas')observed.dom.panes[0].canvasPresent=false;
 if(replacementFault==='drawn-serial')observed.presentation.drawn.geometrySerial=7;
 if(replacementFault==='pane-loss')observed.dom.panes[0].paneUnavailable=true;
 if(replacementFault==='missing-producer-flag')delete observed.native.retiring;
-if(replacementFault==='launches')proof.nativeFailureLifetimes.additionalLaunches=3;
+if(replacementFault==='launches')proof.nativeFailureLifetimes.additionalLaunches=4;
 proof.largePaste={cases:['unicode','lnm'].map(name=>({name,paint:{frames:4,maxGapMs:20}}))};
 const timingMode=process.env.HVIR_CAPACITY_PERFORMANCE_GATE==='controlled'?'controlled':'evidence';
 const crossing=process.env.HVIR_TEST_TIMING_CROSSING;
@@ -581,6 +583,7 @@ describe('native workbench machine-readable workflow stream', () => {
     'resource',
     'refit',
     'recovery',
+    'host-recovery',
     'ssh-input',
     'ssh-resource',
   ] as const)('rejects false lifecycle evidence: %s', (kind) => {

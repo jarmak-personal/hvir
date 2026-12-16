@@ -1,22 +1,46 @@
+import { NATIVE_TERMINAL_LIMITS } from '../../shared/native-terminal'
 import type { PtyExit, PtyProcess } from '../project-host/project-host'
 import type { PtyPreparedTerminal, PtyTerminalInputPrefix } from './pty-contract'
 
 const SESSION_BYTES = 128 * 1024
-const TOTAL_BYTES = 1024 * 1024
+const TOTAL_BYTES = SESSION_BYTES * NATIVE_TERMINAL_LIMITS.states
+const ACTIVE_BYTES = 1024 * 1024
 
 /** Credits include the physically active native call, even after logical removal. */
 export class PtyTerminalOutputBudget {
   private bytes = 0
+  private active = 0
+  private readonly pending = new Map<() => void, number>()
   get queuedBytes(): number {
     return this.bytes
   }
-  reserve(bytes: number): boolean {
+  hold(bytes: number): boolean {
     if (bytes > TOTAL_BYTES - this.bytes) return false
     this.bytes += bytes
     return true
   }
-  release(bytes: number): void {
+  schedule(bytes: number, send: () => void): void {
+    // Updating a paused source's coalesced batch preserves its FIFO position.
+    this.pending.set(send, bytes)
+    this.dispatch()
+  }
+  cancel(bytes: number, send: () => void): void {
+    this.pending.delete(send)
     this.bytes -= bytes
+    this.dispatch()
+  }
+  release(bytes: number): void {
+    this.active -= bytes
+    this.bytes -= bytes
+    this.dispatch()
+  }
+  private dispatch(): void {
+    for (const [send, bytes] of this.pending) {
+      if (bytes > ACTIVE_BYTES - this.active) break
+      this.pending.delete(send)
+      this.active += bytes
+      send()
+    }
   }
 }
 
@@ -58,7 +82,7 @@ export class PtyTerminalOutput {
   output(decoded: string): void {
     if (!this.accepting || this.failed || !decoded) return
     const bytes = Buffer.byteLength(decoded, 'utf8')
-    if (bytes > SESSION_BYTES - this.bytes || !this.budget.reserve(bytes)) {
+    if (bytes > SESSION_BYTES - this.bytes || !this.budget.hold(bytes)) {
       this.fail(new Error('pty-native-output-bound'))
       return
     }
@@ -165,6 +189,9 @@ export class PtyTerminalOutput {
   }
   private start(): void {
     if (this.active || !this.text || this.failed || this.disposing) return
+    this.budget.schedule(this.textBytes, this.send)
+  }
+  private readonly send = (): void => {
     const text = this.text,
       bytes = this.textBytes
     this.text = ''
@@ -177,22 +204,23 @@ export class PtyTerminalOutput {
         this.budget.release(bytes)
         this.active = undefined
         this.start()
-        if (!this.active) {
-          this.resume()
-          if (!this.active && !this.text) {
-            const settled = this.idle
-            this.idle = undefined
-            this.draining = undefined
-            settled?.()
-          }
-        }
+        if (!this.active && !this.text) this.resume()
+        this.settleIdle()
       })
+  }
+  private settleIdle(): void {
+    if (this.active || this.text) return
+    const settled = this.idle
+    this.idle = undefined
+    this.draining = undefined
+    settled?.()
   }
   private clearPending(): void {
     this.bytes -= this.textBytes
-    this.budget.release(this.textBytes)
+    this.budget.cancel(this.textBytes, this.send)
     this.text = ''
     this.textBytes = 0
+    this.settleIdle()
   }
   private fail(error: unknown): void {
     if (this.failed || this.disposing) return

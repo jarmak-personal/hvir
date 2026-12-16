@@ -42,7 +42,7 @@ interface Pending {
   fail(error: Error): void
   cleanup(): void
 }
-/** One lazy utility generation. Failure is sticky; it never reconstructs lost state. */
+/** Only an explicit create can replace a failed utility. Lost states are never replayed. */
 export class NativeTerminalProcess implements NativeTerminalProcessPort {
   private generation = randomUUID()
   private child?: UtilityProcess
@@ -58,6 +58,9 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
   }>()
   private disposed = false
   private failure?: Error
+  private recovering?: Promise<void>
+  private endpointClosed?: Promise<void>
+  private notifyLoss?: (epoch: string) => void
   private exitedEpoch?: string
   private frameNotifications = false
   private stoppingChild?: UtilityProcess
@@ -96,6 +99,12 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
         ),
       })
   }
+  onLoss(listener: (epoch: string) => void): void {
+    this.notifyLoss = listener
+  }
+  invalidate(epoch: string): void {
+    if (this.epoch === epoch) this.lose(new Error('native-host-invalid'))
+  }
   get epoch(): string {
     return this.generation
   }
@@ -117,8 +126,9 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
     return this.child?.pid
   }
   async receive(ticket: string): Promise<Receipt> {
+    const epoch = this.epoch
     await this.start()
-    if (!this.endpoint || !this.child?.pid || !this.available)
+    if (this.epoch !== epoch || !this.endpoint || !this.child?.pid || !this.available)
       throw new Error('native-host-lost')
     return resource.receive(this.endpoint, this.child.pid, ticket, 5000)
   }
@@ -163,7 +173,8 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
     eligible?: (signal: AbortSignal) => Promise<void>,
     physicalInput = false,
   ): Promise<unknown> {
-    if (!this.available)
+    const recover = !this.disposed && !!this.failure && command.kind === 'create'
+    if (!this.available && !recover)
       return Promise.reject(this.failure ?? new Error('native-host-closed'))
     if (signal?.aborted) return Promise.reject(new Error('cancelled'))
     const state =
@@ -232,7 +243,8 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
                 },
               }
             : { ...command }
-    if (this.stopping && command.kind !== 'shutdown' && !cleanup) {
+    const barrier = recover ? this.recover() : this.stopping
+    if (barrier && command.kind !== 'shutdown' && !cleanup) {
       const reservation = { state, bytes: byteCount, feed, inputCredit }
       this.waiting.add(reservation)
       this.bytes += byteCount
@@ -242,7 +254,7 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
           inputCredit?.release()
         }
       }
-      return this.stopping
+      return barrier
         .then(() => {
           release()
           return this.submit(snapshot, signal, false, eligible, physicalInput)
@@ -330,6 +342,45 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
       )
     })
   }
+  /** Keep the old epoch unavailable until its physical work, transport and endpoint
+   * have settled. Concurrent creates share one barrier and normal admission limits. */
+  private recover(): Promise<void> {
+    if (this.recovering) return this.recovering
+    const child = this.child
+    this.recovering = (async () => {
+      if (child && !this.hasExited(this.epoch)) await this.awaitExit(child)
+      await Promise.all([
+        this.starting?.catch(() => undefined),
+        this.stopping?.catch(() => undefined),
+        this.endpointClosed,
+      ])
+      if (this.disposed || this.pending.size || (child && !this.hasExited(this.epoch)))
+        throw new Error('native-host-closed')
+      this.child = undefined
+      this.starting = undefined
+      this.endpointClosed = undefined
+      this.generation = randomUUID()
+      this.frameNotifications = false
+      this.failure = undefined
+    })().finally(() => {
+      this.recovering = undefined
+    })
+    return this.recovering
+  }
+  private awaitExit(child: UtilityProcess): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.off('exit', exited)
+        reject(new Error('native-stop-timeout'))
+      }, limits.requestMs)
+      const exited = (): void => {
+        clearTimeout(timer)
+        resolve()
+      }
+      child.once('exit', exited)
+      if (this.stoppingChild === child) child.kill()
+    })
+  }
   idle(): Promise<void> {
     if (this.stopping) return this.stopping
     if (!this.available || (!this.child && !this.starting)) return Promise.resolve()
@@ -344,18 +395,7 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
       const child = this.child
       if (child && !this.hasExited(this.epoch)) {
         this.stoppingChild = child
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            child.off('exit', exited)
-            reject(new Error('native-stop-timeout'))
-          }, limits.requestMs)
-          const exited = (): void => {
-            clearTimeout(timer)
-            resolve()
-          }
-          child.once('exit', exited)
-          child.kill()
-        })
+        await this.awaitExit(child)
       }
       this.child = undefined
       const endpoint = this.endpoint
@@ -396,11 +436,10 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
       await new Promise<void>((resolve, reject) => {
         this.ready = resolve
         this.startupFailure = reject
-        const timer = setTimeout(
-          () => this.lose(new Error('native-startup-timeout')),
-          limits.requestMs,
-        )
         const epoch = this.epoch
+        const timer = setTimeout(() => {
+          if (this.epoch === epoch) this.lose(new Error('native-startup-timeout'))
+        }, limits.requestMs)
         const child = spawnUtilityWorker(
           workerPath('native-terminal-worker.js', this.outputDirectory),
           'hvir-native-terminal',
@@ -408,6 +447,7 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
         this.child = child
         let spawnedPid: number | undefined
         child.once('spawn', () => {
+          if (this.child !== child || !this.available) return
           spawnedPid = child.pid
           try {
             this.observe?.({ kind: 'spawn', epoch, pid: child.pid })
@@ -423,7 +463,7 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
           })
         })
         child.on('message', (message: unknown) => {
-          if (this.child === child) this.message(message)
+          if (this.child === child && this.available) this.message(message)
         })
         child.once('error', () => {
           clearTimeout(timer)
@@ -598,6 +638,7 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
     if (this.failure || this.disposed) return
     this.failure = error
     this.terminate(error)
+    this.notifyLoss?.(this.epoch)
   }
   private terminate(error: Error): void {
     this.startupFailure?.(error)
@@ -616,7 +657,8 @@ export class NativeTerminalProcess implements NativeTerminalProcessPort {
     }
     this.child?.kill()
     if (this.endpoint) {
-      void resource.closeEndpoint(this.endpoint).catch(() => undefined)
+      this.endpointClosed = resource.closeEndpoint(this.endpoint)
+      void this.endpointClosed.catch(() => undefined)
       this.endpoint = undefined
     }
   }

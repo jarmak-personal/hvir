@@ -1,3 +1,9 @@
+import {
+  cleanupNativeTerminal,
+  generationEnded,
+  invalidateGeneration,
+  type NativeTerminalProcessPort,
+} from './native-terminal-cleanup'
 import { validNativeTerminalStatus as validStatus } from './native-terminal-status'
 import { applyNativeTerminalAppearance } from './native-terminal-appearance'
 import type { NativeTerminalAppearance } from '../../shared/native-terminal-appearance'
@@ -34,27 +40,13 @@ import {
   NATIVE_TERMINAL_LIMITS as limits,
   NativeTerminalAdmissionError,
   validNativeTerminalExtent,
-  type NativeTerminalCommand,
   type NativeTerminalSession,
   type NativeTerminalStatus,
   type NativeTerminalFrameInfo,
   type NativeTerminalRendererInfo,
 } from '../../shared/native-terminal'
 
-export interface NativeTerminalProcessPort {
-  request(
-    command: NativeTerminalCommand,
-    signal?: AbortSignal,
-    eligible?: (signal: AbortSignal) => Promise<void>,
-    physicalInput?: true,
-  ): Promise<unknown>
-  readonly epoch: string
-  readonly available: boolean
-  dispose(): void
-  idle?(): Promise<void>
-  /** Observed exit of the owned utility for this exact native generation. */
-  hasExited?(epoch: string): boolean
-}
+export type { NativeTerminalProcessPort } from './native-terminal-cleanup'
 export interface NativeTerminalAuthority {
   resolve(sessionId: string): NativeTerminalSession | undefined
   isRendererCurrent(ownerId: number, generation: number): boolean
@@ -102,6 +94,13 @@ export class NativeTerminalHost {
     private readonly process: NativeTerminalProcessPort,
     private readonly authority: NativeTerminalAuthority,
   ) {}
+  onLoss(listener: (sessionId: string, handle: string) => void): void {
+    this.process.onLoss?.((epoch) => {
+      for (const [handle, binding] of this.bindings) {
+        if (binding.epoch === epoch) listener(binding.session.sessionId, handle)
+      }
+    })
+  }
   async prepare(
     session: NativeTerminalSession,
     width: number,
@@ -121,14 +120,23 @@ export class NativeTerminalHost {
     signal?.throwIfAborted()
     this.preparing.add(session.instanceId)
     let value: unknown
+    // A create may wait for idle shutdown or recovery. Capture its generation at
+    // dispatch so an obsolete completion can never be adopted by a fresh host.
+    let epoch = this.process.epoch
     try {
-      value = await this.process.request({ kind: 'create', width, height }, signal)
+      value = await this.process.request(
+        { kind: 'create', width, height },
+        signal,
+        () => {
+          epoch = this.process.epoch
+          return Promise.resolve()
+        },
+      )
     } catch (error) {
       this.preparing.delete(session.instanceId)
       void this.idle().catch(() => undefined)
       throw error
     }
-    const epoch = this.process.epoch
     const prepared = (value ?? {}) as { state?: string; status?: NativeTerminalStatus }
     if (
       !prepared.state ||
@@ -136,7 +144,7 @@ export class NativeTerminalHost {
       !validStatus(prepared.status)
     ) {
       this.preparing.delete(session.instanceId)
-      this.process.dispose()
+      invalidateGeneration(this.process, epoch)
       throw new Error('native-prepare-invalid')
     }
     try {
@@ -145,7 +153,12 @@ export class NativeTerminalHost {
       if (this.disposed || !this.process.available || this.process.epoch !== epoch)
         throw new Error('native-host-lost')
     } catch (error) {
-      await this.cleanup({ kind: 'destroy', state: prepared.state }, epoch, () => false)
+      await cleanupNativeTerminal(
+        this.process,
+        { kind: 'destroy', state: prepared.state },
+        epoch,
+        () => false,
+      )
       this.preparing.delete(session.instanceId)
       await this.idle()
       throw error
@@ -650,8 +663,9 @@ export class NativeTerminalHost {
       }
       await this.retireBinding(binding)
       // An unparseable completion may conceal a real lease; stop this native host.
-      this.process.dispose()
+      invalidateGeneration(this.process, binding.epoch)
       binding.frameHeld = false
+      await this.finishRetirement(handle, binding)
       throw error
     }
     let released = false
@@ -660,7 +674,8 @@ export class NativeTerminalHost {
     const release = (): Promise<void> => {
       if (releasing) return releasing
       releasing = (async () => {
-        await this.cleanup(
+        await cleanupNativeTerminal(
+          this.process,
           { kind: 'release', state: binding.state, lease: metadata.lease },
           binding.epoch,
           () => false,
@@ -709,7 +724,7 @@ export class NativeTerminalHost {
             )
               throw new Error('native-frame-retirement-stale')
           }
-          if (this.process.hasExited?.(binding.epoch)) {
+          if (generationEnded(this.process, binding.epoch)) {
             await release()
             return 'actor-ended'
           }
@@ -736,7 +751,7 @@ export class NativeTerminalHost {
           if (
             outcome === 'actor-ended' ||
             binding.nativeDestroyed ||
-            this.process.hasExited?.(binding.epoch)
+            generationEnded(this.process, binding.epoch)
           )
             return 'actor-ended'
           // Cleanup may settle after a physical process exit. That is not recovery.
@@ -802,14 +817,19 @@ export class NativeTerminalHost {
     this.process.dispose()
   }
   private async idle(): Promise<void> {
-    if (!this.disposed && !this.bindings.size && !this.preparing.size)
+    if (
+      !this.disposed &&
+      !this.preparing.size &&
+      ![...this.bindings.values()].some((binding) => binding.epoch === this.process.epoch)
+    )
       await this.process.idle?.()
   }
   private retireBinding(binding: Binding): Promise<void> {
     if (binding.retiring) return binding.retiring
     binding.closing = true
     binding.abort.abort()
-    binding.retiring = this.cleanup(
+    binding.retiring = cleanupNativeTerminal(
+      this.process,
       { kind: 'destroy', state: binding.state },
       binding.epoch,
       () => binding.frameHeld,
@@ -828,7 +848,8 @@ export class NativeTerminalHost {
       await this.retireBinding(binding)
       if (binding.frameHeld) return
       if (!binding.nativeDestroyed) {
-        await this.cleanup(
+        await cleanupNativeTerminal(
+          this.process,
           { kind: 'destroy', state: binding.state },
           binding.epoch,
           () => false,
@@ -839,61 +860,6 @@ export class NativeTerminalHost {
       await this.idle()
     })()
     return binding.finishing
-  }
-  /** Ownership-affecting work is coalesced per state/lease, never forgotten on
-   * proven-unsent pressure. The process reserves cleanup credit within 64/8;
-   * remaining contenders yield with bounded admission time before host failure. */
-  private async cleanup(
-    command:
-      | { kind: 'destroy'; state: string }
-      | { kind: 'release'; state: string; lease: string },
-    epoch: string,
-    mayKeepHeldRecord: () => boolean,
-  ): Promise<'complete' | 'held'> {
-    const deadline = Date.now() + limits.requestMs
-    let failure: unknown
-    let terminationDeadline = deadline
-    for (;;) {
-      // An owned, epoch-qualified OS exit is physical evidence, not a C reply.
-      if (this.process.hasExited?.(epoch)) return 'complete'
-      if (failure) {
-        if (Date.now() >= terminationDeadline)
-          throw new Error('native-cleanup-failed', { cause: failure })
-        await new Promise<void>((resolve) => setTimeout(resolve, 16))
-        continue
-      }
-      try {
-        const value = await this.process.request(command)
-        if (!value || typeof value !== 'object' || !('result' in value))
-          throw new Error('native-cleanup-invalid')
-        if (value.result === 0 || (command.kind === 'release' && value.result === 9))
-          return 'complete'
-        if (command.kind === 'destroy' && value.result === 6) {
-          if (mayKeepHeldRecord()) return 'held'
-          if (Date.now() < deadline) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 16))
-            continue
-          }
-        }
-        throw new Error('native-cleanup-unconfirmed')
-      } catch (error) {
-        if (
-          error instanceof NativeTerminalAdmissionError &&
-          this.process.available &&
-          Date.now() < deadline
-        ) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 16))
-          continue
-        }
-        this.process.dispose()
-        if (this.process.hasExited) {
-          failure = error
-          terminationDeadline = Date.now() + limits.requestMs
-          continue
-        }
-        throw new Error('native-cleanup-failed', { cause: error })
-      }
-    }
   }
   private require(handle: string, ownerId: number, generation: number): Binding {
     const binding = this.bindings.get(handle)

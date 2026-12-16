@@ -1,8 +1,8 @@
 # Native terminal state and presentation
 
-The native host and macOS presentation adapters implement the state, resource,
-and presentation boundaries for epic #1090. Normal sessions continue using the
-existing terminal runtime until M7 wires these adapters to the PTY supervisor.
+The PTY supervisor prepares native terminal state before launching a local or SSH
+session. The native host owns the parser. The macOS and Linux adapters present
+its frames without creating another PTY.
 The production preload owns a sandboxed GPU canvas receiver; native presentation
 requests require an already authorized prepared state and a current main-issued
 view grant.
@@ -12,7 +12,9 @@ session resolver. Renderer generations and attachment serials authorize current
 presentation operations; they do not own parser lifetime. Trusted PTY output can
 continue while a renderer is absent. Reattachment renews presentation authority
 without creating another parser. A native host failure makes its existing states
-unavailable; it never relaunches a harness or reconstructs terminal state.
+unavailable. After the failed utility exits and its resources settle, a new
+terminal launch can start a fresh utility. The new utility cannot attach to a
+lost state. Only an explicit user action can restart or resume a harness.
 
 One lazy Electron utility process shares multiple native states. Its JavaScript
 scheduler admits at most 64 commands / 1 MiB, including physically active jobs,
