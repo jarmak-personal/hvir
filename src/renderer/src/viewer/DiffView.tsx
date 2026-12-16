@@ -240,7 +240,7 @@ function InteractiveDiff({
     merge.dom.addEventListener('touchstart', markNavigation, { passive: true })
     merge.dom.addEventListener('wheel', markNavigation, { passive: true })
     merge.dom.addEventListener('keydown', markKeyboardNavigation)
-    restoreCodePosition(merge.b, merge.dom, restorePosition, 'diff')
+    restoreCodePosition(merge.b, merge.dom, restorePosition, 'diff', merge.a)
     return () => {
       // Effects may receive changed inputs in the same commit that replaces these editors.
       editors.active = false

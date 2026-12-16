@@ -44,9 +44,19 @@ describe('CodeMirror scroll restoration', () => {
           readonly write: (value: never) => void
         }
       | undefined
+    let remeasures = 0
+    let peerRemeasures = 0
     const view = {
       state: { doc: { lines: 20, line: () => ({ from: 120 }) } },
-      requestMeasure: (next: typeof request) => (request = next),
+      requestMeasure: (next?: typeof request) => {
+        if (next) request = next
+        else remeasures++
+      },
+    }
+    const peerView = {
+      requestMeasure: () => {
+        peerRemeasures++
+      },
     }
     const root = { scrollTop: 0 }
     const measured = {
@@ -63,15 +73,19 @@ describe('CodeMirror scroll restoration', () => {
     expect(root.scrollTop).toBe(0)
     request?.write(request.read(measured) as never)
     expect(root.scrollTop).toBe(320)
+    expect(remeasures).toBe(1)
 
     restoreCodePosition(
       view as never,
       root as never,
       { mode: 'source', line: 13, scrollTop: 320 },
       'diff',
+      peerView as never,
     )
     request?.write(request.read(measured) as never)
     expect(root.scrollTop).toBe(708)
+    expect(remeasures).toBe(2)
+    expect(peerRemeasures).toBe(1)
   })
 })
 

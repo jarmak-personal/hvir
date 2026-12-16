@@ -64,6 +64,13 @@ export async function verifyDiffReadability(
         const modeButton = mode => [...document.querySelectorAll('.mode-control button')]
           .find(node => node.textContent?.trim() === mode);
         try {
+          // Wait until every queued agent:document-opened tab has landed so a late
+          // tab open cannot steal active-tab focus while switching modes below.
+          await waitFor(
+            () => fixtures.every(fixture => [...document.querySelectorAll('.viewer-tab .tab-main')]
+              .some(node => node.getAttribute('title') === fixture.path.path)),
+            'Diff fixture tabs missing',
+          );
           for (const theme of ['dark', 'light']) {
             if (document.documentElement.dataset.theme !== theme) document.querySelector('.theme-toggle')?.click();
             await waitFor(() => document.documentElement.dataset.theme === theme, 'Diff theme did not change');
@@ -72,7 +79,11 @@ export async function verifyDiffReadability(
                 .find(node => node.getAttribute('title') === fixture.path.path), 'Diff fixture tab missing');
               tab.click();
               await waitFor(() => document.querySelector('.viewer-tab.active .tab-main')?.getAttribute('title') === fixture.path.path, 'Diff fixture did not activate');
-              modeButton('diff')?.click();
+              const diffButton = await waitFor(() => {
+                const button = modeButton('diff');
+                return button && !button.disabled ? button : undefined;
+              }, 'Diff mode button missing');
+              if (diffButton.getAttribute('aria-pressed') !== 'true') diffButton.click();
               const select = await waitFor(() => document.querySelector('.diff-base-select'), 'Diff base control missing');
               const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
               setter.call(select, 'working-tree');

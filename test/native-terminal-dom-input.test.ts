@@ -794,4 +794,20 @@ describe('native browser input transactions', () => {
       await expect(f.input.dispose()).resolves.toBeUndefined()
     },
   )
+  it('syncs native focus when re-enabled while the textarea is already focused', async () => {
+    const f = fixture()
+    f.input.focus()
+    await f.settle()
+    f.input.setEnabled(false)
+    await f.settle()
+    f.port.input.mockClear()
+    const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(f.text)
+    try {
+      f.input.setEnabled(true)
+      await f.settle()
+    } finally {
+      active.mockRestore()
+    }
+    expect(f.ops()).toContainEqual({ kind: 'focus', focused: true })
+  })
 })
