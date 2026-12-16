@@ -360,37 +360,23 @@ export class ElectronExtensionGuestSurface implements ExtensionGuestSurfacePort 
           transitionStage = 'state-command'
           attemptedState = state
           try {
-            // A late freeze can overtake native embedder show. Chromium active
-            // only unfreezes; publish visible state for a placed ordinary view.
+            // A late freeze can overtake native embedder show. In Electron 45 /
+            // Chromium 156, Page.setWebLifecycleState('frozen') sets WebContents
+            // visibility to hidden and 'active' only unfreezes without restoring
+            // visibility, so re-sync child-frame visibility from the embedder.
             const restoreDrawing =
               state === 'active' &&
               record.visible &&
               record.view.role !== 'updater' &&
               record.owner &&
               this.windowVisible(record.owner)
-            let command: Promise<unknown>
-            try {
-              if (restoreDrawing) guest.setBackgroundThrottling(false)
-              // Pinned Electron dispatches this browser command synchronously.
-              // Its lifecycle and scheduler messages use the same ordered pipe.
-              command = this.sendEngineCommand(
-                record,
-                guest,
-                'Page.setWebLifecycleState',
-                { state },
-              )
-              // Restoration may throw before the issued command is awaited.
-              void command.catch(() => undefined)
-            } finally {
-              // Never retain the window-wide compositor override across a yield.
-              // Setting true on an already-throttled hidden widget can show it.
-              if (
-                restoreDrawing &&
-                !guest.isDestroyed() &&
-                !guest.getBackgroundThrottling()
-              )
-                guest.setBackgroundThrottling(true)
-            }
+            const command = this.sendEngineCommand(
+              record,
+              guest,
+              'Page.setWebLifecycleState',
+              { state },
+            )
+            void command.catch(() => undefined)
             let withdrawal: Promise<unknown> | undefined
             if (restoreDrawing) {
               record.withdrawActiveDrawing = () => {
@@ -419,6 +405,17 @@ export class ElectronExtensionGuestSurface implements ExtensionGuestSurfacePort 
               if (withdrawal) {
                 attemptedState = 'frozen'
                 await withdrawal
+              } else if (
+                restoreDrawing &&
+                record.visible &&
+                record.owner &&
+                this.windowVisible(record.owner) &&
+                !guest.isDestroyed() &&
+                !guest.mainFrame.isDestroyed() &&
+                !guest.mainFrame.detached &&
+                guest.mainFrame.visibilityState !== 'visible'
+              ) {
+                await this.resyncEmbedderVisibility(record, guest)
               }
             } finally {
               record.withdrawActiveDrawing = undefined
@@ -604,6 +601,27 @@ export class ElectronExtensionGuestSurface implements ExtensionGuestSurfacePort 
   ): Promise<unknown> {
     this.assertLiveGuest(record, guest)
     return Promise.race([guest.debugger.sendCommand(method, parameters), record.revoked])
+  }
+
+  private async resyncEmbedderVisibility(
+    record: SurfaceRecord,
+    guest: WebContents,
+  ): Promise<void> {
+    this.assertLiveGuest(record, guest)
+    const host = guest.hostWebContents
+    if (!host || host.isDestroyed()) return
+    const resync = host.executeJavaScript(`(() => {
+      for (const element of document.querySelectorAll('webview')) {
+        if (element.getAttribute('partition') !== ${JSON.stringify(record.view.partition)}) continue;
+        const previous = element.style.visibility;
+        element.style.visibility = 'hidden';
+        void element.offsetHeight;
+        element.style.visibility = previous;
+      }
+      return undefined;
+    })()`)
+    void resync.catch(() => undefined)
+    await Promise.race([resync, record.revoked])
   }
 
   private async assertEngineTarget(

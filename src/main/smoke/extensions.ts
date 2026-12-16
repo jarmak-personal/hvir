@@ -393,9 +393,11 @@ export async function verifyExtensionScenario(
   const nextOwner = scopes.currentOwner(win.webContents.id)
   await waitFor(
     async () =>
-      !!(await win.webContents.executeJavaScript(
-        'window.hvir && document.querySelector(".app-shell")',
-      )),
+      Boolean(
+        await win.webContents.executeJavaScript(
+          'Boolean(window.hvir && document.querySelector(".app-shell"))',
+        ),
+      ),
     'replacement workbench',
   )
   await click(win, 'Open settings')

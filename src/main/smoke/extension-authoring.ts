@@ -138,9 +138,11 @@ export async function verifyExtensionAuthoring(
   await selected('Remove')
   await controls.wait(
     async () =>
-      !!(await win.webContents.executeJavaScript(
-        'document.querySelector(".modal-backdrop.nested")',
-      )),
+      Boolean(
+        await win.webContents.executeJavaScript(
+          'Boolean(document.querySelector(".modal-backdrop.nested"))',
+        ),
+      ),
     'clock removal decision',
   )
   await controls.click('Confirm remove')
@@ -222,9 +224,11 @@ export async function verifyExtensionAuthoring(
     }).click('Remove')
     await controls.wait(
       async () =>
-        !!(await win.webContents.executeJavaScript(
-          'document.querySelector(".modal-backdrop.nested")',
-        )),
+        Boolean(
+          await win.webContents.executeJavaScript(
+            'Boolean(document.querySelector(".modal-backdrop.nested"))',
+          ),
+        ),
       'added clock removal decision',
     )
     await controls.click('Confirm remove')
