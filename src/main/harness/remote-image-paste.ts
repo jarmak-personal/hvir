@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import {
-  hostPathEquals,
-  LOCAL_HOST_ID,
-  type HostPath,
-} from '../../shared'
+import { hostPathEquals, LOCAL_HOST_ID, type HostPath } from '../../shared'
 import type { ProjectHost } from '../project-host'
 import type { ManagedPty, PtySupervisor } from '../pty/pty-supervisor'
 import type {
@@ -41,7 +37,11 @@ export interface ClipboardPng {
 }
 
 export interface ClipboardPngSource {
-  read(): ClipboardPng | 'too-large' | undefined
+  read():
+    | ClipboardPng
+    | 'too-large'
+    | undefined
+    | Promise<ClipboardPng | 'too-large' | undefined>
 }
 
 type ImagePastePtys = Pick<PtySupervisor, 'get' | 'isOwnedBy' | 'write' | 'onExit'>
@@ -62,11 +62,7 @@ export type RemoteImagePasteOutcome =
   | { readonly outcome: 'path-inserted' }
   | {
       readonly outcome: 'failed'
-      readonly reason:
-        | 'busy'
-        | 'image-too-large'
-        | 'target-changed'
-        | 'transfer-failed'
+      readonly reason: 'busy' | 'image-too-large' | 'target-changed' | 'transfer-failed'
     }
 
 interface ImagePasteTarget {
@@ -133,16 +129,35 @@ export class RemoteImagePasteCoordinator {
       return { outcome: 'failed', reason: 'busy' }
     }
 
+    this.activeTerminals.add(terminalId)
     let image: ClipboardPng | 'too-large' | undefined
     try {
-      image = this.options.clipboard.read()
+      image = await this.options.clipboard.read()
     } catch {
       return { outcome: 'failed', reason: 'transfer-failed' }
+    } finally {
+      this.activeTerminals.delete(terminalId)
+    }
+    if (this.disposed) return { outcome: 'failed', reason: 'target-changed' }
+    const currentTarget = this.resolveTarget(terminalId, owner)
+    if (
+      !currentTarget ||
+      currentTarget === 'forward-key' ||
+      currentTarget.instanceId !== target.instanceId ||
+      currentTarget.host !== target.host ||
+      currentTarget.providerId !== target.providerId ||
+      currentTarget.capabilityRevision !== target.capabilityRevision
+    ) {
+      return { outcome: 'failed', reason: 'target-changed' }
     }
     if (!image) return { outcome: 'forward-key' }
     if (image === 'too-large') return { outcome: 'failed', reason: 'image-too-large' }
     if (!boundedImage(image)) return { outcome: 'failed', reason: 'image-too-large' }
-    if (!this.hasHostCapacity(target.host, image.bytes.byteLength)) {
+    if (
+      this.activeTerminals.has(terminalId) ||
+      this.activeTerminals.size >= REMOTE_IMAGE_PASTE_MAX_CONCURRENT ||
+      !this.hasHostCapacity(target.host, image.bytes.byteLength)
+    ) {
       return { outcome: 'failed', reason: 'busy' }
     }
 
@@ -317,9 +332,7 @@ export class RemoteImagePasteCoordinator {
 
   private retire(state: ImagePasteState, awaitPending = false): Promise<void> {
     if (state.retired) {
-      return awaitPending && state.cleanupTask
-        ? state.cleanupTask
-        : Promise.resolve()
+      return awaitPending && state.cleanupTask ? state.cleanupTask : Promise.resolve()
     }
     state.retired = true
     state.controller.abort()

@@ -594,7 +594,10 @@ export function nativeSelectionBrowser(
       return true
     }, 'clipboard')
     if (isolated) {
-      await wait(() => digest(clipboard.readText()) === digest(expected), 'os-clipboard')
+      await wait(
+        async () => digest(await clipboard.readText()) === digest(expected),
+        'os-clipboard',
+      )
     }
     return { bytes: Buffer.byteLength(expected), sha256: digest(expected) }
   }

@@ -1,4 +1,4 @@
-import { clipboard } from 'electron'
+import { clipboard, nativeImage } from 'electron'
 
 import {
   REMOTE_IMAGE_PASTE_MAX_BYTES,
@@ -10,12 +10,29 @@ import {
   type RemoteImagePasteCoordinatorOptions,
 } from './remote-image-paste'
 
+export interface ClipboardImageReader {
+  read(): Promise<readonly Pick<Electron.ClipboardItem, 'types' | 'getType'>[]>
+}
+
 /** Reads the application host clipboard only when called for an explicit gesture. */
 export class ElectronClipboardPngSource implements ClipboardPngSource {
-  constructor(private readonly source: Pick<typeof clipboard, 'readImage'> = clipboard) {}
+  constructor(
+    private readonly source: ClipboardImageReader = clipboard,
+    private readonly decodeImage: (buffer: Buffer) => Electron.NativeImage = (buffer) =>
+      nativeImage.createFromBuffer(buffer),
+  ) {}
 
-  read(): ClipboardPng | 'too-large' | undefined {
-    const image = this.source.readImage()
+  async read(): Promise<ClipboardPng | 'too-large' | undefined> {
+    const items = await this.source.read()
+    const item = items.find((candidate) => candidate.types.includes('image/png'))
+    if (!item) return undefined
+    const blob = await item.getType('image/png')
+    if (blob.size === 0) return undefined
+    if (blob.size > REMOTE_IMAGE_PASTE_MAX_BYTES) return 'too-large'
+    const raw = Buffer.from(await blob.arrayBuffer())
+    if (raw.byteLength === 0) return undefined
+    if (raw.byteLength > REMOTE_IMAGE_PASTE_MAX_BYTES) return 'too-large'
+    const image = this.decodeImage(raw)
     if (image.isEmpty()) return undefined
     const { width, height } = image.getSize(1)
     if (

@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url'
 import { ElectronClipboardFileSource } from '../project-file-operations/electron-clipboard-files'
 import { writeMacFilePasteboard } from './macos-file-pasteboard'
-import { clipboard, dialog, type BrowserWindow } from 'electron'
+import { ClipboardItem, clipboard, dialog, type BrowserWindow } from 'electron'
 import { joinHostPath, type HostPath } from '../../shared'
 import type { ProjectHost } from '../project-host'
 
@@ -217,17 +217,20 @@ export async function setFileClipboard(
   if (process.platform === 'darwin') {
     await writeMacFilePasteboard(localHost, clipboardSource)
   } else {
-    clipboard.writeBuffer(
-      clipboardFormat,
-      Buffer.from(`${pathToFileURL(clipboardSource.path).href}\r\n`),
-    )
+    await clipboard.write([
+      new ClipboardItem({
+        [clipboardFormat]: new Blob([`${pathToFileURL(clipboardSource.path).href}\r\n`], {
+          type: clipboardFormat,
+        }),
+      }),
+    ])
   }
   if (process.platform === 'darwin') {
     await waitForMacClipboardFileList(clipboardSource.path)
   } else if (
-    !new ElectronClipboardFileSource().readPaths().includes(clipboardSource.path)
+    !(await new ElectronClipboardFileSource().readPaths()).includes(clipboardSource.path)
   ) {
-    const availableFormats = clipboard.availableFormats()
+    const availableFormats = (await clipboard.read()).flatMap((item) => item.types)
     throw new Error(
       `smoke clipboard did not retain reviewed ${clipboardFormat} file-list data; available=${availableFormats.join(',')}`,
     )
@@ -237,7 +240,7 @@ export async function setFileClipboard(
 async function waitForMacClipboardFileList(expectedPath: string): Promise<void> {
   const source = new ElectronClipboardFileSource()
   for (;;) {
-    if (source.readPaths().includes(expectedPath)) return
+    if ((await source.readPaths()).includes(expectedPath)) return
     await new Promise<void>((resolve) => setTimeout(resolve, 25))
   }
 }

@@ -48,11 +48,17 @@ import { NativeTerminalPresentationTargets } from './native-terminal-presentatio
 import { NativeTerminalSelection } from './native-terminal-selection'
 import { nativeTerminalLibraryForStartup } from './native-terminal-package'
 
+const electronSystemClipboard = {
+  writeText: (text: string): void => {
+    void clipboard.writeText(text).catch(() => {})
+  },
+}
+
 /** Resolve the trusted runtime before loading either native addon. */
 export async function createNativeTerminalApplication(
   ptys: PtySupervisor,
   isCurrent: (owner: RendererOwner) => boolean,
-  systemClipboard: { writeText(text: string): void } = clipboard,
+  systemClipboard: { writeText(text: string): void } = electronSystemClipboard,
   createImports = (
     ...args: ConstructorParameters<typeof NativeTerminalFrameImports>
   ): Pick<NativeTerminalFrameImports, 'acquire'> =>
@@ -92,7 +98,8 @@ export async function createNativeTerminalApplication(
     effects,
     (session, handle, batch) => application?.parsed(session, handle, batch),
     linux
-      ? (handle, instanceId, sequence) => presenter.outputParsed(handle, instanceId, sequence)
+      ? (handle, instanceId, sequence) =>
+          presenter.outputParsed(handle, instanceId, sequence)
       : undefined,
   )
   const targets = new NativeTerminalPresentationTargets()

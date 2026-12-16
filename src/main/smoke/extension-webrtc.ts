@@ -64,8 +64,15 @@ export async function verifyExtensionWebRtc(guest: WebContents): Promise<void> {
         ${setup.replace('const connection = ', 'connection = ')}
         await new Promise((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error('RTC engine did not refuse')), 3000);
-          const done = () => { if (connection.connectionState === 'failed') { clearTimeout(timer); resolve() } };
-          connection.addEventListener('connectionstatechange', done); done();
+          const done = () => {
+            if (connection.connectionState === 'failed' || connection.iceConnectionState === 'failed') {
+              clearTimeout(timer);
+              resolve();
+            }
+          };
+          connection.addEventListener('connectionstatechange', done);
+          connection.addEventListener('iceconnectionstatechange', done);
+          done();
         });
         return { refused: true, state: 'failed' };
       } catch (error) {
@@ -87,7 +94,15 @@ export async function verifyExtensionWebRtc(guest: WebContents): Promise<void> {
         const Constructor = frame.contentWindow.RTCPeerConnection;
         const connection = new Constructor(${smokeScriptValue(configuration)});
         connection.createDataChannel('fresh-realm'); await connection.setLocalDescription(await connection.createOffer());
-        outcome = await new Promise((resolve) => { const finish = () => resolve(connection.connectionState); connection.addEventListener('connectionstatechange', finish, { once: true }); if (connection.connectionState === 'failed') finish(); setTimeout(() => resolve(connection.connectionState), 1000) });
+        const failed = () => connection.connectionState === 'failed' || connection.iceConnectionState === 'failed';
+        outcome = await new Promise((resolve) => {
+          const finish = () => resolve(failed() ? 'failed' : connection.connectionState);
+          const onState = () => { if (failed()) finish(); };
+          connection.addEventListener('connectionstatechange', onState);
+          connection.addEventListener('iceconnectionstatechange', onState);
+          if (failed()) finish();
+          setTimeout(finish, 1000);
+        });
         connection.close();
       } catch (error) { if (error.name !== 'NotAllowedError') throw error; outcome = 'refused' }
       frame.remove(); return outcome;

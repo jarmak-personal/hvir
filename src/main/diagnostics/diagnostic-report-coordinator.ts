@@ -191,16 +191,22 @@ export class DiagnosticReportCoordinator {
     return this.commitCapture(record, revision, previous, artifact)
   }
 
-  copy(owner: RendererOwner, reportId: string): DiagnosticReportActionResult {
+  async copy(
+    owner: RendererOwner,
+    reportId: string,
+  ): Promise<DiagnosticReportActionResult> {
     const record = this.current(owner, reportId)
     if (!record?.artifact)
       return failure(this.accepts(owner) ? 'report-not-found' : 'stale-renderer')
+    const revision = record.revision
     try {
-      this.actions.copy(
+      await this.actions.copy(
         serializeDiagnosticReportArtifact(record.artifact),
         record.artifact.screenshot,
       )
-      return { ok: true, outcome: 'copied' }
+      return this.matches(record, revision)
+        ? { ok: true, outcome: 'copied' }
+        : failure('stale-renderer')
     } catch {
       return failure('action-unavailable')
     }

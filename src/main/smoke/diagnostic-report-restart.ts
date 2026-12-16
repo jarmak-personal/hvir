@@ -93,7 +93,7 @@ export async function verifyDiagnosticRestart(
       openReport();
     })
   `)) as string
-  const copied = clipboard.readText()
+  const copied = await clipboard.readText()
   const artifact = JSON.parse(copied) as {
     report?: {
       notice?: string

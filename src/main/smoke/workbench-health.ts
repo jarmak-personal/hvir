@@ -130,7 +130,7 @@ export async function verifyWorkbenchHealthFault(
     masked: string
     src: string
   }
-  const copied = clipboard.readText()
+  const copied = await clipboard.readText()
   if (`${reviewed.history}${reviewed.preview}${copied}`.includes(SENTINEL)) {
     throw new Error('Reviewed diagnostic artifact exposed fault context')
   }

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { BrowserWindow, clipboard, dialog, nativeImage } from 'electron'
+import { BrowserWindow, ClipboardItem, clipboard, dialog, nativeImage } from 'electron'
 
 import {
   MAX_DIAGNOSTIC_REPORT_SCREENSHOT_BYTES,
@@ -17,7 +17,7 @@ export interface DiagnosticReportActions {
     owner: RendererOwner,
     masks: readonly DiagnosticCaptureMask[],
   ): Promise<DiagnosticReportScreenshot>
-  copy(serialized: string, screenshot?: DiagnosticReportScreenshot): void
+  copy(serialized: string, screenshot?: DiagnosticReportScreenshot): Promise<void> | void
   selectSave(owner: RendererOwner): Promise<HostPath | undefined>
   writeSave(path: HostPath, serialized: string): Promise<void>
 }
@@ -65,11 +65,15 @@ export class ElectronDiagnosticReportActions implements DiagnosticReportActions 
     }
   }
 
-  copy(serialized: string, screenshot?: DiagnosticReportScreenshot): void {
-    clipboard.write({
-      text: serialized,
-      ...(screenshot ? { image: nativeImage.createFromDataURL(screenshot.dataUrl) } : {}),
-    })
+  async copy(serialized: string, screenshot?: DiagnosticReportScreenshot): Promise<void> {
+    const items: Record<string, string | Blob> = {
+      'text/plain': serialized,
+    }
+    if (screenshot) {
+      const png = nativeImage.createFromDataURL(screenshot.dataUrl).toPNG()
+      items['image/png'] = new Blob([new Uint8Array(png)], { type: 'image/png' })
+    }
+    await clipboard.write([new ClipboardItem(items)])
   }
 
   async selectSave(owner: RendererOwner): Promise<HostPath | undefined> {

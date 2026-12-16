@@ -6,48 +6,59 @@ import { verifyDiffReadability } from '../src/main/smoke/diff-readability'
 import { verifyDiffCopy } from '../src/main/smoke/diff-copy'
 
 const native = vi.hoisted(() => {
-  const data: {
-    text?: string
-    html?: string
-    rtf?: string
-    image?: unknown
-    bookmark?: string
-  } = {}
-  return { image: { isEmpty: () => false }, data }
+  const data: Record<string, Blob | { title: string; url: string }> = {}
+  return {
+    image: new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+    data,
+  }
 })
 vi.mock('electron', () => ({
+  ClipboardItem: class FakeClipboardItem {
+    readonly types: string[]
+    constructor(readonly entries: Record<string, Blob | { title: string; url: string }>) {
+      this.types = Object.keys(entries)
+    }
+    getType(type: string) {
+      if (!(type in this.entries)) return Promise.reject(new Error(`Missing ${type}`))
+      return Promise.resolve(this.entries[type])
+    }
+  },
   clipboard: {
-    readText: () => native.data.text ?? '',
-    readHTML: () => native.data.html ?? '',
-    readRTF: () => native.data.rtf ?? '',
-    readImage: () => native.data.image ?? { isEmpty: () => true },
-    readBookmark: () => ({
-      title: native.data.bookmark ?? '',
-      url: native.data.bookmark ? (native.data.text ?? '') : '',
-    }),
-    availableFormats: () => [
-      ...('text' in native.data ? ['text/plain'] : []),
-      ...('html' in native.data ? ['text/html'] : []),
-      ...('rtf' in native.data ? ['text/rtf'] : []),
-      ...('image' in native.data ? ['image/png'] : []),
-    ],
+    read: () => {
+      const types = Object.keys(native.data)
+      if (types.length === 0) return Promise.resolve([])
+      const snapshot = { ...native.data }
+      return Promise.resolve([
+        {
+          types,
+          getType: (type: string) => Promise.resolve(snapshot[type]),
+        },
+      ])
+    },
     clear: () => {
       native.data = {}
     },
-    write: (data: typeof native.data) => {
-      native.data = data
+    write: (
+      items: Array<{ entries: Record<string, Blob | { title: string; url: string }> }>,
+    ) => {
+      native.data = items.length > 0 ? { ...items[0]!.entries } : {}
+      return Promise.resolve()
     },
   },
 }))
 vi.mock('../src/main/smoke/diff-copy', () => ({ verifyDiffCopy: vi.fn() }))
 
+function textBlob(value: string, type: string): Blob {
+  return new Blob([value], { type })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   native.data = {
-    text: 'prior clipboard',
-    html: '<b>prior clipboard</b>',
-    rtf: '{\\rtf1 prior clipboard}',
-    image: native.image,
+    'text/plain': textBlob('prior clipboard', 'text/plain'),
+    'text/html': textBlob('<b>prior clipboard</b>', 'text/html'),
+    'text/rtf': textBlob('{\\rtf1 prior clipboard}', 'text/rtf'),
+    'image/png': native.image,
   }
 })
 
@@ -60,7 +71,9 @@ describe('diff readability owned resources', () => {
   )(
     'restores the $kind clipboard and disposable Git/filesystem state after $outcome',
     async ({ outcome, kind }) => {
-      if (kind === 'text-only') native.data = { text: 'prior clipboard' }
+      if (kind === 'text-only') {
+        native.data = { 'text/plain': textBlob('prior clipboard', 'text/plain') }
+      }
       const original = { ...native.data }
       const failure = new Error('named acceptance failure')
       const files = new Set<string>()
@@ -95,7 +108,7 @@ describe('diff readability owned resources', () => {
       }
       vi.mocked(verifyDiffCopy).mockImplementation(async () => {
         await Promise.resolve()
-        native.data = { text: 'copied fixture' }
+        native.data = { 'text/plain': textBlob('copied fixture', 'text/plain') }
         if (outcome !== 'success') throw failure
       })
       const result = verifyDiffReadability(
@@ -125,14 +138,22 @@ describe('diff readability owned resources', () => {
     },
   )
 
-  it.each([
+  it.each<Record<string, Blob | { title: string; url: string }>>([
     {},
-    { html: '<b>HTML only</b>' },
-    { image: native.image },
-    { text: '' },
-    { html: '' },
+    { 'text/html': textBlob('<b>HTML only</b>', 'text/html') },
+    { 'image/png': native.image },
+    { 'text/plain': textBlob('', 'text/plain') },
+    { 'text/html': textBlob('', 'text/html') },
     ...(process.platform === 'darwin'
-      ? [{ text: 'https://example.test/page', bookmark: 'prior bookmark' }]
+      ? [
+          {
+            'text/plain': textBlob('https://example.test/page', 'text/plain'),
+            'electron application/bookmark': {
+              title: 'prior bookmark',
+              url: 'https://example.test/page',
+            },
+          },
+        ]
       : []),
   ])(
     'restores %o exactly after startup failure without introducing formats',

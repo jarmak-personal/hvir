@@ -1,5 +1,6 @@
 import { captureActivePresentationVisuals } from './presentation-visual'
-import { clipboard, type BrowserWindow } from 'electron'
+import type { BrowserWindow } from 'electron'
+import { captureClipboardRestore } from './clipboard-restore'
 import type { SmokeFailureCheckpoint } from './failure-evidence.mts'
 import { verifyDiffCopy } from './diff-copy'
 import type { HostPath } from '../../shared'
@@ -17,25 +18,8 @@ export async function verifyDiffReadability(
   checkpoint: (checkpoint: SmokeFailureCheckpoint) => void,
 ): Promise<string> {
   const cleanup = new SmokeCleanup()
-  const originalFormats = clipboard.availableFormats()
-  const originalImage = originalFormats.includes('image/png')
-    ? clipboard.readImage()
-    : undefined
-  const originalBookmark =
-    process.platform === 'darwin' ? clipboard.readBookmark() : undefined
-  const originalClipboard = {
-    ...(originalFormats.includes('text/plain') ? { text: clipboard.readText() } : {}),
-    ...(originalFormats.includes('text/html') ? { html: clipboard.readHTML() } : {}),
-    ...(originalFormats.includes('text/rtf') ? { rtf: clipboard.readRTF() } : {}),
-    ...(originalImage && !originalImage.isEmpty() ? { image: originalImage } : {}),
-    ...(originalBookmark?.title && originalBookmark.url
-      ? { bookmark: originalBookmark.title }
-      : {}),
-  }
-  cleanup.defer('diff readability clipboard', () => {
-    clipboard.clear()
-    if (originalFormats.length > 0) clipboard.write(originalClipboard)
-  })
+  const restoreClipboard = await captureClipboardRestore()
+  cleanup.defer('diff readability clipboard', restoreClipboard)
   try {
     const fixtures = await createDiffReadabilityFixtures(host, root, cleanup)
     cleanup.defer('diff readability tabs', async () => {
