@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "source": {
+    "commit": "108cacb17ed8990840cd14abfce43d8ed8503ca1",
+    "tag": "vt-1.0.1",
+    "url": "https://codeload.github.com/ghostty-org/ghostty/tar.gz/108cacb17ed8990840cd14abfce43d8ed8503ca1",
+    "sha256": "2c276d3e62cb15fb38f0d7f621f199029d1d4df86538096c6bec2a107cad7159",
+    "applicationVersion": "1.4.1-dev",
+    "vtVersion": "1.0.1",
+    "embedAbi": 13
+  },
+  "zig": {
+    "version": "0.17.0",
+    "archives": {
+      "darwin-arm64": {
+        "url": "https://ziglang.org/download/0.17.0/zig-aarch64-macos-0.17.0.tar.xz",
+        "sha256": "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a"
+      },
+      "linux-x64": {
+        "url": "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz",
+        "sha256": "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
+      },
+      "linux-arm64": {
+        "url": "https://ziglang.org/download/0.17.0/zig-aarch64-linux-0.17.0.tar.xz",
+        "sha256": "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8"
+      }
+    }
+  },
+  "dependencies": {
+    "packages.txt": "8879c702f6fbda0661711a94e4cf8d4afdd9088bb8319a9bfe8d7bad9c68d750",
+    "packages.json": "cdfe144f222164f5e9bcba36618fada011411a22c9da8aaaecc1f0b0e0d2b187"
+  },
+  "patches": [
+    {
+      "file": "patches/0001-embedding-build.patch.txt",
+      "sha256": "03c0a22f0569a1b2455a424eb1b47ea9cf4123ed3d9cb98192197c58664a1ecf",
+      "purpose": "Install the selected full shared libraries, skip the unused Linux static output, link Metal/EGL explicitly, and expose the upstream embedding-hook ABI. No terminal, process or product implementation."
+    },
+    {
+      "file": "patches/0002-external-engine.patch.txt",
+      "sha256": "6b15720fda2658add5fcaab8fe2a71e5c58abd7ff85e19f1ff74ff8065d39070",
+      "purpose": "Generic external transport without Exec/PTY; same-state feed/encoding/geometry/metadata hooks, windowless Metal/EGL surfaces and immutable completed-resource quiescence. Hvir admission, identities, queues and resource ownership remain maintained C."
+    },
+    {
+      "file": "patches/0003-scale-geometry.patch.txt",
+      "sha256": "51848a2facf79975a333bd65ff1e969488829b50e6c2fe50bb53c652ccd059f1",
+      "purpose": "Apply same-Surface scale and error-aware geometry acknowledgements, preserve font state on allocation failure, and rearm released exports without manufacturing a renderer rebuild."
+    },
+    {
+      "file": "patches/0004-linux-presentation.patch.txt",
+      "sha256": "989b9750ef30d46d699a3697ffd3238eb4804f09084bde4dabf7d7ee58c4d553",
+      "purpose": "Configure generic external pixel export limits and initial presentation before rendering; reuse same-Surface presentation health, report bounded native renderer attribution, and bound readback allocation with truthful frame health. Linux device selection and product policy remain maintained C/TypeScript."
+    },
+    {
+      "file": "patches/0005-external-input.patch.txt",
+      "sha256": "8835d670af53bb681cf896a283a685727d18ce34d22d9932ecc3c14cb1f5076a",
+      "purpose": "Generic terminal-only rich input with fixed explicit user/control emission, shared native LNM/paste/mouse algorithms, read-only navigation, premutation sizing and IO/same-snapshot mutation fences. Hvir provider, permission, admission and PTY policy stay maintained C/TypeScript."
+    },
+    {
+      "file": "patches/0006-external-effects.patch.txt",
+      "sha256": "d0c2631a48e59c6b3953c6146c31d749fad58ff39ca47133ae345f1263ab0d08",
+      "purpose": "Copied generic parser effects with causal feed provenance, full OSC52 selection/protocol metadata and write-only external notifications, post-mutation semantic markers, same-state palette replies and snapshot-qualified OSC8 readback. Product authority, policy and queues remain maintained C/TypeScript."
+    },
+    {
+      "file": "patches/0007-external-selection.patch.txt",
+      "sha256": "127282752d44050bd5d72dbea0a468cafb9b85b3b539660bc3c2d1357e68a853",
+      "purpose": "Generic terminal-only native selection gestures, bounded resumable plaintext extraction with request-owned row mutation tracking and cancellation, current-viewport link/row readback, and actual render-snapshot screen metadata. Clipboard/navigation authority and application policy remain maintained C/TypeScript."
+    },
+    {
+      "file": "patches/0008-external-query.patch.txt",
+      "sha256": "b3d7782282755a033399b40966aac04341a26e81d457225fbf143258e0bc2052",
+      "purpose": "Generic same-Terminal bounded literal query continuations, compact native occurrence metadata, exact retained-cell write identity, parser-origin logical boundary tokens, and independent-screen bounded range/resolver cursors. Product authority, UI search state and clipboard policy remain maintained C/TypeScript."
+    },
+    {
+      "file": "patches/0009-external-appearance.patch.txt",
+      "sha256": "42e06c3db81ffcc3b313dc7171e800456c102ab960e645d311ecebdc5999f16e",
+      "purpose": "Typed per-Surface font, shaping, palette and cursor configuration with strict application failure, selective font-grid rebuild, platform-correct pixel metrics, retained DEC cursor overrides, and external-media restrictions across reload. Product settings, CSS family mapping and authority remain maintained C/TypeScript."
+    },
+    {
+      "file": "patches/0010-fontconfig-named-family-fallback.patch.txt",
+      "sha256": "7bc50663bab9df3286b21f2fb8f74df0d3844de5b8ca8ce630be53ba2a2dc8dd",
+      "purpose": "Preserve named Fontconfig faces and aliases across spacing preferences while providing a native monospace fallback before host default substitution; null-family and codepoint-only discovery stay unchanged."
+    },
+    {
+      "file": "patches/0011-linux-dependency-isolation.patch.txt",
+      "sha256": "31412fefe39f1fe5289f5552501eede8c44daa4cce44570f646988a9a3357638",
+      "purpose": "Localize Linux full-library bundled dependency definitions and internal calls through an anonymous export map while preserving Ghostty public/private exports and the existing embedding ABI; force LLVM/LLD so the map is enforced."
+    },
+    {
+      "file": "patches/0012-external-frame-retirement.patch.txt",
+      "sha256": "9186d1bd09f68fc98991df92098cec73a757061bdb371fa439749c862a0377b6",
+      "purpose": "Private render-thread producer-write retirement with exact request completion, GPU completion and callback-tail join, and destruction of all writable target aliases while preserving the held source lease. No product recovery, importer credit or fallback policy."
+    },
+    {
+      "file": "patches/0013-current-buffer-query.patch.txt",
+      "sha256": "acce71f3a9193c0b67472cd5fe2f5fc1aaf87680c71cc3928ead6892d83774e7",
+      "purpose": "Search the currently displayed native buffer with parser-owned screen-transition epochs, screen-qualified bounded query scans and certified reads, and renderer-owned selected-highlight revocation. Normal history, native cell identity, work bounds, and independent semantic/selection contracts remain unchanged."
+    },
+    {
+      "file": "patches/0014-external-feed-prefix.patch.txt",
+      "sha256": "479603461e011e7a40a8f278dc88b29d1c10b6991fa772397b4df50de3c671dd",
+      "purpose": "Drain the existing native effect queue between ordered parser-owned feed prefixes."
+    }
+  ],
+  "targets": {
+    "macos-arm64": {
+      "platform": "darwin",
+      "arch": "arm64",
+      "triple": "aarch64-macos",
+      "library": "libghostty.dylib"
+    },
+    "linux-x64": {
+      "platform": "linux",
+      "arch": "x64",
+      "triple": "x86_64-linux-gnu.2.35",
+      "library": "ghostty-internal.so"
+    },
+    "linux-arm64": {
+      "platform": "linux",
+      "arch": "arm64",
+      "triple": "aarch64-linux-gnu.2.35",
+      "library": "ghostty-internal.so"
+    }
+  }
+}

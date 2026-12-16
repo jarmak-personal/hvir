@@ -1,3 +1,4 @@
+import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
 import { app, type BrowserWindow } from 'electron'
 import { extensionSettingsControls } from './extension-settings-controls'
 import { join } from 'node:path'
@@ -72,6 +73,7 @@ export async function verifyAgentWorkbench(
   host: ProjectHost,
   sources: LiveSessionMetadataSources,
   supervisor: PtySupervisor,
+  native: Pick<NativeTerminalApplication, 'readRetained'>,
 ): Promise<boolean> {
   if (dependencies.mode !== 'agent-workbench') return false
   const { agents, extensions } = dependencies
@@ -488,6 +490,7 @@ export async function verifyAgentWorkbench(
     'view clears only report attention',
   )
   await verifyAgentReportNavigation(win, supervisor, {
+    native,
     openFile: () => command(['open', ...target, '--path', 'README.md']),
     openExtension: () =>
       command(['view', ...target, '--extension', installation, '--view', 'detail']),

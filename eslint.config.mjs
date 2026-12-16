@@ -3,6 +3,7 @@ import tseslint from 'typescript-eslint'
 import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 import prettier from 'eslint-config-prettier'
+import { nativeTerminalImportBoundary } from './scripts/native-terminal-import-boundary.mjs'
 import { smokeImportBoundary } from './scripts/smoke-import-boundary.mjs'
 
 // --- Seam enforcement (AGENTS.md "Respect the seams") ---------------------
@@ -49,6 +50,13 @@ const EXTENSION_PACKAGE_IMPORT_BAN = {
     "ImportDeclaration[source.value=/packages\\/(extension-reference|extension-authoring|skillager-extension)(\\/|$)/], ExportNamedDeclaration[source.value=/packages\\/(extension-reference|extension-authoring|skillager-extension)(\\/|$)/], ExportAllDeclaration[source.value=/packages\\/(extension-reference|extension-authoring|skillager-extension)(\\/|$)/], ImportExpression[source.value=/packages\\/(extension-reference|extension-authoring|skillager-extension)(\\/|$)/], TSImportType[source.value=/packages\\/(extension-reference|extension-authoring|skillager-extension)(\\/|$)/], CallExpression[callee.name='require'] > Literal.arguments[value=/packages\\/(extension-reference|extension-authoring|skillager-extension)(\\/|$)/]",
   message:
     'Core and public contracts never import extension example or Skillager package implementations; consume the public extension contract.',
+}
+
+const NATIVE_BUILD_TOOL_IMPORT_BAN = {
+  selector:
+    "ImportDeclaration[source.value=/scripts\\/(native-terminal|node-pty)(\\/|$)/], ExportNamedDeclaration[source.value=/scripts\\/(native-terminal|node-pty)(\\/|$)/], ExportAllDeclaration[source.value=/scripts\\/(native-terminal|node-pty)(\\/|$)/], ImportExpression[source.value=/scripts\\/(native-terminal|node-pty)(\\/|$)/], TSImportType[source.value=/scripts\\/(native-terminal|node-pty)(\\/|$)/], CallExpression[callee.name='require'] > Literal.arguments[value=/scripts\\/(native-terminal|node-pty)(\\/|$)/]",
+  message:
+    'Native terminal build and dependency patch tools are contributor-only; application source depends on runtime contracts and artifacts.',
 }
 
 const NATIVE_EXTENSION_IMPORT_BAN = {
@@ -116,6 +124,7 @@ function dependencyDirectionRules(
       'error',
       SPAWN_PTY_BAN,
       EXTENSION_PACKAGE_IMPORT_BAN,
+      NATIVE_BUILD_TOOL_IMPORT_BAN,
       NATIVE_EXTENSION_IMPORT_BAN,
       ...DYNAMIC_HOST_IMPORT_BANS,
       {
@@ -126,6 +135,11 @@ function dependencyDirectionRules(
   }
 }
 
+const PTY_PREPARATION_DIRECTIONS = dependencyDirectionRules(
+  '(^|/)terminal/native-terminal[^/]*(\\.[cm]?[jt]sx?)?$',
+  'The PTY supervisor consumes neutral preparation contracts, never concrete native terminal owners.',
+)
+
 export default tseslint.config(
   {
     ignores: [
@@ -133,6 +147,7 @@ export default tseslint.config(
       'dist/**',
       'node_modules/**',
       'coverage/**',
+      'packages/native-terminal/build/development/attempt-*/native/**',
       'packages/skillager-extension/skillager.js',
       'packages/skillager-extension/updater.js',
       'packages/skillager-extension/operations.js',
@@ -142,8 +157,14 @@ export default tseslint.config(
   js.configs.recommended,
   {
     files: ['src/**/*.{ts,tsx,mts,cts}', 'packages/**/*.{ts,tsx,mts,cts}'],
-    plugins: { 'smoke-ownership': { rules: { inward: smokeImportBoundary } } },
-    rules: { 'smoke-ownership/inward': 'error' },
+    plugins: {
+      'smoke-ownership': { rules: { inward: smokeImportBoundary } },
+      'native-terminal-ownership': { rules: { inward: nativeTerminalImportBoundary } },
+    },
+    rules: {
+      'smoke-ownership/inward': 'error',
+      'native-terminal-ownership/inward': 'error',
+    },
   },
 
   // Type-aware linting for all TypeScript source.
@@ -165,6 +186,7 @@ export default tseslint.config(
         'error',
         SPAWN_PTY_BAN,
         EXTENSION_PACKAGE_IMPORT_BAN,
+        NATIVE_BUILD_TOOL_IMPORT_BAN,
         NATIVE_EXTENSION_IMPORT_BAN,
         ...DYNAMIC_HOST_IMPORT_BANS,
       ],
@@ -193,6 +215,7 @@ export default tseslint.config(
         'error',
         SPAWN_PTY_BAN,
         EXTENSION_PACKAGE_IMPORT_BAN,
+        NATIVE_BUILD_TOOL_IMPORT_BAN,
         NATIVE_EXTENSION_IMPORT_BAN,
         ...DYNAMIC_HOST_IMPORT_BANS,
         {
@@ -573,6 +596,7 @@ export default tseslint.config(
         'error',
         SPAWN_PTY_BAN,
         EXTENSION_PACKAGE_IMPORT_BAN,
+        NATIVE_BUILD_TOOL_IMPORT_BAN,
         ...DYNAMIC_HOST_IMPORT_BANS.filter(
           (entry) => !entry.selector.includes('@hvir/extension-storage'),
         ),
@@ -587,6 +611,8 @@ export default tseslint.config(
       'src/main/project-host/local-agent-endpoint.ts',
       'src/agent-transport/endpoint-directory.ts',
       'src/agent-transport/reference-assets.ts',
+      // Application-owned installation bytes, never a project or caller path.
+      'src/main/terminal/native-terminal-package.ts',
     ],
     rules: {
       'no-restricted-imports': [
@@ -604,6 +630,7 @@ export default tseslint.config(
         'error',
         SPAWN_PTY_BAN,
         EXTENSION_PACKAGE_IMPORT_BAN,
+        NATIVE_BUILD_TOOL_IMPORT_BAN,
         ...DYNAMIC_HOST_IMPORT_BANS,
       ],
     },
@@ -616,6 +643,7 @@ export default tseslint.config(
         'error',
         SPAWN_PTY_BAN,
         EXTENSION_PACKAGE_IMPORT_BAN,
+        NATIVE_BUILD_TOOL_IMPORT_BAN,
         NATIVE_EXTENSION_IMPORT_BAN,
       ],
       'no-restricted-imports': [
@@ -642,16 +670,14 @@ export default tseslint.config(
     },
   },
 
-  // Seam exemption: only the supervisor may call host.spawnPty().
+  // Only the supervisor may spawn PTYs, through injected preparation contracts.
   {
     files: ['src/main/pty/pty-supervisor.ts'],
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        EXTENSION_PACKAGE_IMPORT_BAN,
-        NATIVE_EXTENSION_IMPORT_BAN,
-        ...DYNAMIC_HOST_IMPORT_BANS,
-      ],
+      ...PTY_PREPARATION_DIRECTIONS,
+      'no-restricted-syntax': PTY_PREPARATION_DIRECTIONS['no-restricted-syntax'].filter(
+        (restriction) => restriction !== SPAWN_PTY_BAN,
+      ),
     },
   },
 
@@ -690,6 +716,23 @@ export default tseslint.config(
       'scripts/installed-startup-probe.mts',
       'scripts/agent-installed-reference-probe.mts',
       'scripts/build-agent-client.mts',
+      'scripts/node-pty/apply.mjs',
+      'scripts/native-terminal/artifacts.mts',
+      'scripts/native-terminal/package.mts',
+      'scripts/native-terminal/package-artifacts.mts',
+      'scripts/native-terminal/relocate-package-inputs.mts',
+      'scripts/native-terminal/build.mts',
+      'scripts/native-terminal/bindings.mts',
+      'scripts/native-terminal/resource-probe.mts',
+      'scripts/native-terminal/run-electron-probe.mts',
+      'scripts/native-terminal/electron-probe.mts',
+      'scripts/native-terminal/presenter-probe.mts',
+      'scripts/native-terminal/source.mts',
+      'scripts/native-terminal/development-runtime.mts',
+      'scripts/native-terminal/development-process.mts',
+      'scripts/native-terminal/prepare-development.mts',
+      'scripts/native-terminal/qualify-development.mts',
+      'scripts/native-terminal/upgrade.mts',
       'scripts/assemble-agent-clients.mts',
       'scripts/probe-agent-client.mts',
       'scripts/probe-agent-ssh-client.mts',
@@ -702,13 +745,7 @@ export default tseslint.config(
       'scripts/prepare-extension-ui.mts',
       'scripts/prepare-extension-transport.mts',
       'scripts/prepare-skillager-extension.mts',
-      'scripts/check-terminal-runtime.mts',
       'scripts/agent-work-checkpoint-store.mts',
-      'scripts/ghostty-web-update/candidate-bundle.mts',
-      'scripts/ghostty-web-update/cli.mts',
-      'scripts/ghostty-web-update/github-delivery.mts',
-      'scripts/ghostty-web-update/github-release-source.mts',
-      'scripts/ghostty-web-update/repository-candidate.mts',
       'scripts/project-management/native-issue-worktrees.ts',
     ],
     rules: {

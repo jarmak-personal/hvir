@@ -117,6 +117,7 @@ work stay outside the renderer root.
 
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-045](adr/ADR-045-explicit-outside-project-viewing.md) | partial | Terminal file-link location restriction to the active workspace.
+> Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | ghostty-web and xterm.js engine selection, stable Linux embedding prerequisite, and the single TerminalPane interface as the required native boundary.
 
 `TerminalPane` isolates engine choice, terminal-focused layout, and typed file-link
 activation from the rest of the workbench.
@@ -200,6 +201,7 @@ Apple-silicon macOS targets.
 > Superseded by: [ADR-054](adr/ADR-054-isolated-extension-package-and-capability-boundary.md) | partial | General extension-platform prohibition only; trusted bundled harness providers and their separate SDK decision remain unchanged.
 > Superseded by: [ADR-053](adr/ADR-053-local-agent-workbench-access.md) | partial | Protected terminal environment vocabulary only: add instance endpoint and exact workspace/session targeting.
 > Superseded by: [ADR-058](adr/ADR-058-explicit-command-once-terminal-handoff.md) | partial | Explicit fresh ordinary-shell command handoff only; persistent profiles, trusted providers, protected environment, and exact harness recovery remain unchanged.
+> Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane as the named provider-blind terminal boundary.
 
 Trusted main-owned providers supply exact harness semantics; data-only profiles customize
 launches without opaque shell commands or third-party harness providers. General extension
@@ -207,7 +209,8 @@ packages use ADR-054's separate isolated capability boundary.
 
 ### [ADR-013 — User-activated loopback web panes over `ProjectHost` routes](adr/ADR-013-user-activated-loopback-web-panes.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane ownership of loopback recognition and typed terminal-link provenance.
 
 Explicit terminal-link activation creates a bounded, authenticated, workspace-owned route to
 a hostile isolated web pane while preserving remote loopback origins.
@@ -218,6 +221,7 @@ a hostile isolated web pane while preserving remote loopback origins.
 > Superseded by: [ADR-035](adr/ADR-035-bounded-osc52-clipboard-write.md) | partial | Expiry and removal metadata requirement for the named terminal-runtime.ts 600-line non-growth cap.
 > Superseded by: [ADR-040](adr/ADR-040-complete-source-budgets-and-dependency-policy.md) | partial | Architecture hotspot budgets paragraph: complete source budgets and extended dependency enforcement; authority/seam checks stay blocking.
 > Superseded by: [ADR-054](adr/ADR-054-isolated-extension-package-and-capability-boundary.md) | partial | Excluding a plugin platform or additional isolation boundary; capability ownership, inward dependencies, lifecycle, styles, and test discipline remain unchanged.
+> Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane facade stability and process placement for native terminal state and presentation.
 
 Feature ownership, inward dependency direction, typed resource lifetimes, explicit style
 order, seam checks, and blocking hotspot ratchets govern the existing process boundaries.
@@ -308,9 +312,10 @@ return without activation after comparable bounded Git activity or successful re
 
 ### [ADR-024 — Demand-driven terminal workspace lifecycle](adr/ADR-024-demand-driven-terminal-workspace-lifecycle.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-012](adr/ADR-012-harness-providers-launch-profiles.md) | partial | Bare Shell defaults implicitly launching a session in an empty workspace.
 > Supersedes: [ADR-008](adr/ADR-008-project-worktree-workspaces.md) | partial | Registration or discovery implying renderer terminal runtime materialization.
+> Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Renderer-side ownership of materialized terminal runtime and presentation behind TerminalPane.
 
 Registered worktrees allocate no terminal runtime by registration alone; explicit materialization,
 session, PTY, presentation, and focus lifecycles remain independently owned.
@@ -327,8 +332,9 @@ remain at their owning seams, while ADR-046 replaces hvir's development measure 
 
 ### [ADR-026 — Explicit SSH image paste through private remote materialization](adr/ADR-026-explicit-ssh-image-paste.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-017](adr/ADR-017-defer-direct-diagnostic-report-delivery.md) | partial | Remote image staging and PTY injection prohibition only for explicit image paste in an exact supported focused terminal.
+> Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane ownership of clipboard-paste gesture recognition and exact fallback-byte emission.
 
 An explicit paste gesture may privately stage a bounded local clipboard PNG on an SSH host and
 insert its path into an exact supported native harness composer, with no daemon, submission,
@@ -387,6 +393,7 @@ renderer remains provider-neutral and reported windows retain precedence.
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-043](adr/ADR-043-source-review-for-text-files.md) | partial | Markdown-only document, source-anchor, and batch scope; rendered capture remains Markdown-only.
 > Supersedes: [ADR-017](adr/ADR-017-defer-direct-diagnostic-report-delivery.md) | partial | PTY text delivery prohibition only for explicit prepared document-review payloads through revisioned atomic bracketed paste and exact PTY authority.
+> Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane as the named provider- and review-blind terminal boundary.
 
 Host-qualified Markdown review uses exact on-disk anchors, bounded local persistence, explicit
 payload bytes and destinations, and revisioned provider composer contracts through PTY authority.
@@ -409,8 +416,9 @@ changing navigation width, or overriding reduced-motion preferences.
 
 ### [ADR-035 — Bounded OSC 52 clipboard write](adr/ADR-035-bounded-osc52-clipboard-write.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-014](adr/ADR-014-modular-monolith-ownership.md) | partial | Expiry and removal metadata requirement for the named terminal-runtime.ts 600-line non-growth cap.
+> Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Renderer-only OSC 52 parsing, decoding, and forwarding through TerminalRuntime.
 
 A live terminal may place bounded, decoded OSC 52 text on the application-host clipboard without
 receiving any read access; valid text remains exact and main independently validates IPC authority
@@ -584,6 +592,7 @@ agent access, exact finite destructive confirmation and workspace-owned inert re
 > Supersedes: [ADR-007](adr/ADR-007-explicit-view-modes.md) | partial | Requiring rendered, source, or diff modes for every viewer tab; extension UI uses only its declared meaningful representations.
 > Supersedes: [ADR-012](adr/ADR-012-harness-providers-launch-profiles.md) | partial | General extension-platform prohibition only; trusted bundled harness providers and their separate SDK decision remain unchanged.
 > Supersedes: [ADR-014](adr/ADR-014-modular-monolith-ownership.md) | partial | Excluding a plugin platform or additional isolation boundary; capability ownership, inward dependencies, lifecycle, styles, and test discipline remain unchanged.
+> Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane as the named terminal capability owner at the extension boundary.
 
 Validated immutable packages run in isolated guests through a scoped public capability contract.
 Explicit revision and permission decisions retain separate authority; application-level viewing
@@ -860,7 +869,116 @@ filesystem or application IPC authority.
 A native folder selection authorizes one verified SSH download to that exact local directory,
 with operation-scoped authority and no additional confirmation.
 
+### [ADR-086 — Native terminal state and independent presentation](adr/ADR-086-native-terminal-state-and-presentation.md)
+
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-096](adr/ADR-096-native-terminal-cutover.md) | partial | Retention of the web engine as a compatibility route.
+> Superseded by: [ADR-087](adr/ADR-087-indeterminate-native-presentation-quarantine.md) | partial | Native presentation failure recovery and resource lifetime after indeterminate texture import or delivery.
+> Supersedes: [ADR-003](adr/ADR-003-swappable-terminal-pane.md) | partial | ghostty-web and xterm.js engine selection, stable Linux embedding prerequisite, and the single TerminalPane interface as the required native boundary.
+> Supersedes: [ADR-014](adr/ADR-014-modular-monolith-ownership.md) | partial | TerminalPane facade stability and process placement for native terminal state and presentation.
+> Supersedes: [ADR-024](adr/ADR-024-demand-driven-terminal-workspace-lifecycle.md) | partial | Renderer-side ownership of materialized terminal runtime and presentation behind TerminalPane.
+> Supersedes: [ADR-035](adr/ADR-035-bounded-osc52-clipboard-write.md) | partial | Renderer-only OSC 52 parsing, decoding, and forwarding through TerminalRuntime.
+> Supersedes: [ADR-012](adr/ADR-012-harness-providers-launch-profiles.md) | partial | TerminalPane as the named provider-blind terminal boundary.
+> Supersedes: [ADR-013](adr/ADR-013-user-activated-loopback-web-panes.md) | partial | TerminalPane ownership of loopback recognition and typed terminal-link provenance.
+> Supersedes: [ADR-026](adr/ADR-026-explicit-ssh-image-paste.md) | partial | TerminalPane ownership of clipboard-paste gesture recognition and exact fallback-byte emission.
+> Supersedes: [ADR-032](adr/ADR-032-explicit-document-review-handoff.md) | partial | TerminalPane as the named provider- and review-blind terminal boundary.
+> Supersedes: [ADR-054](adr/ADR-054-isolated-extension-package-and-capability-boundary.md) | partial | TerminalPane as the named terminal capability owner at the extension boundary.
+
+Use one shared native terminal host with one authoritative state per terminal, separate
+presentation/input attachments, real OS resource transfer, explicit failure and compatibility
+paths, and pinned private Ghostty patches. Existing terminal ADR mechanisms are revisable;
+retain user and trust outcomes on their merits. See the [native contract](native-terminal.md)
+and [compatibility inventory](native-terminal-compatibility.md).
+
+### [ADR-087 — Preserve terminal state through indeterminate presentation failures](adr/ADR-087-indeterminate-native-presentation-quarantine.md)
+
+> Lifecycle: Partially superseded
+> Supersedes: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Native presentation failure recovery and resource lifetime after indeterminate texture import or delivery.
+> Superseded by: [ADR-093](adr/ADR-093-native-producer-retirement-and-consumer-quarantine.md) | partial | Conditional producer-lease release after a proved writer-retirement fence while consumer resources remain quarantined.
+
+Keep authoritative terminal state alive when texture import or delivery cannot prove
+physical completion. Retain bounded immutable resources through application shutdown;
+only proven pre-import rejection may select same-state pixel compatibility.
+
+
+### [ADR-088 — Native terminal input and reply completion](adr/ADR-088-native-terminal-input-and-reply-completion.md)
+
+> Lifecycle: Active
+
+Encode against the same native Surface/parser while main retains provider and PTY authority.
+Distinguish parsed output, native feed IO, reply dispatch and input mutation/frame completion;
+keep browser focus/composition, readonly navigation and physical result capacity explicit.
+
+
+### [ADR-089 — Native terminal effect authority](adr/ADR-089-native-terminal-effect-authority.md)
+
+> Lifecycle: Active
+
+Copied native effects retain producer provenance and acquire current product authority only
+through existing policy owners; parser replies keep their sole consumer and native queries.
+
+
 ---
+
+### [ADR-090 — Native terminal selection and explicit clipboard](adr/ADR-090-native-terminal-selection-and-explicit-clipboard.md)
+
+> Lifecycle: Active
+
+Native selection reuses authoritative gestures and bounded exact reads, with asynchronous
+menu/copy lifetimes, current-viewport geometry qualification and existing host-correct
+clipboard/navigation owners.
+
+---
+
+### [ADR-091 — Native retained query authority](adr/ADR-091-native-retained-query-authority.md)
+
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-094](adr/ADR-094-current-buffer-native-search.md) | partial | Search source selection and query lifetime across normal/alternate screen transitions.
+
+Native retained queries own bounded search, occurrence identity and exact reads;
+parser-origin semantic boundaries retain current-body meaning through asynchronous
+pane capabilities without a renderer transcript or complete result mirror.
+
+### [ADR-092 — Native terminal appearance and measured metrics](adr/ADR-092-native-terminal-appearance-and-metrics.md)
+
+> Lifecycle: Active
+
+Existing settings feed bounded native configuration with applied serials, palette-preserving
+lifetimes and measured typography geometry before PTY notification.
+
+### [ADR-093 — Retire producer writes independently of quarantined consumers](adr/ADR-093-native-producer-retirement-and-consumer-quarantine.md)
+
+> Lifecycle: Active
+> Supersedes: [ADR-087](adr/ADR-087-indeterminate-native-presentation-quarantine.md) | partial | Conditional producer-lease release after a proved writer-retirement fence while consumer resources remain quarantined.
+
+An exact completed writer-retirement fence may release the producer's held lease while
+independently owned immutable consumer resources and import credits remain quarantined.
+Only a fresh authorized frame can restore visible presentation and input availability.
+
+### [ADR-094 — Search the current native terminal buffer](adr/ADR-094-current-buffer-native-search.md)
+
+> Lifecycle: Active
+> Supersedes: [ADR-091](adr/ADR-091-native-retained-query-authority.md) | partial | Search source selection and query lifetime across normal/alternate screen transitions.
+
+Native search uses retained normal history or current alternate-screen contents according
+to the displayed buffer. Parser-owned activation epochs revoke old queries, reads and
+highlights across screen transitions; the existing controller restarts current search intent.
+
+### [ADR-095 — Native terminal development setup](adr/ADR-095-native-terminal-development-setup.md)
+
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-096](adr/ADR-096-native-terminal-cutover.md) | partial | Legacy development command and packaged engine selection.
+
+Contributor installation prepares pinned native dependencies; the development launcher validates
+and selects them without changing packaged cutover or runtime ownership.
+
+### [ADR-096 — Native terminal as the sole engine](adr/ADR-096-native-terminal-cutover.md)
+
+> Lifecycle: Active
+> Supersedes: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Retention of the web engine as a compatibility route.
+> Supersedes: [ADR-095](adr/ADR-095-native-terminal-development-setup.md) | partial | Legacy development command and packaged engine selection.
+
+Use one native terminal engine with verified package assets and package-level rollback.
 
 ## 5. Architecture
 
@@ -902,7 +1020,7 @@ through typed IPC and never access the filesystem directly.
 | HTML render | webview / iframe (sandboxed) | **security req:** no node integration, strict CSP, block navigation |
 | File tree | custom tree + chokidar watcher | watcher off-thread; open tabs live-reload on external change |
 | Git engine | system `git` binary (simple-git / thin wrapper) | ADR-005; off-thread |
-| Terminals | ghostty-web → libghostty | ADR-003, swappable |
+| Terminals | libghostty | ADR-086, ADR-096 |
 | PTY | node-pty behind the **PTY supervisor** | spawned off-renderer; ADR-006 |
 | Harness integration | main-owned **harness provider registry** + launch profiles | ADR-006/012 |
 | Session recovery | exact harness resume via the active provider | ADR-006/012 |
@@ -926,29 +1044,13 @@ through typed IPC and never access the filesystem directly.
 
 ---
 
-## 6. The terminal risk (resolved for v1)
+## 6. Native terminal
 
-Embedding *Ghostty specifically* was the founding design's one load-bearing unknown.
-Phase 2 resolved the v1 delivery path; native embedding remains a future upgrade:
-
-- **Native libghostty** is usable but remains unversioned, with API signatures and the
-  embedding surface still moving; taking it directly would add native renderer and
-  packaging work on both primary platforms.
-- **`electron-libghostty`** is not a viable package today: its `0.0.0` tarball contains
-  only package metadata and no implementation.
-- **`ghostty-web`** is maintained, carries Ghostty's VT engine as WASM, and provides the
-  xterm-shaped browser surface the Electron renderer needs. Phase 2 verified it on
-  Linux and macOS.
-
-**Mitigation (ADR-003):** the terminal is behind a `TerminalPane` interface. Because
-`ghostty-web` is xterm.js-API-compatible, we inherit the entire mature xterm.js ecosystem
-*and* Ghostty's engine, and can fall back to plain xterm.js if needed — then upgrade to
-the full native libghostty widget when Linux embedding matures. The project never bets on
-an unstable API.
-
-**Current decision:** `ghostty-web` is the v1 engine behind `TerminalPane`; ADR-003 owns
-the durable choice and its fallback/revisit conditions. Historical spike execution is
-preserved in Git and the frozen implementation plan, not in the decision record.
+The [native contract](native-terminal.md) assigns state and presentation to the shared
+utility host and platform adapters. The PTY supervisor owns transport. The terminal
+uses Metal/IOSurface or EGL/DMA-BUF, with bounded pixel presentation for compatibility.
+The [build guide](native-terminal-build.md) covers the pinned embedding facade and patches.
+See [package verification and rollback](native-terminal-packaging.md) for installation.
 
 ---
 

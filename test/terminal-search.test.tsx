@@ -5,11 +5,14 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TerminalSearch } from '../src/renderer/src/terminal/TerminalSearch'
-import type {
-  TerminalPane,
-  TerminalRetainedBufferRange,
-  TerminalRetainedBufferSearch,
-} from '../src/renderer/src/terminal/terminal-pane'
+import type { TerminalPane } from '../src/renderer/src/terminal/terminal-pane'
+import { terminalPane } from './fixtures/terminal-pane'
+import {
+  retainedFixture,
+  type SearchBuffer,
+  type TerminalRetainedBufferRange,
+  type TerminalRetainedBufferSearch,
+} from './fixtures/terminal-retained-query'
 import { TerminalSearchController } from '../src/renderer/src/terminal/terminal-search-controller'
 
 let host: HTMLDivElement
@@ -70,7 +73,7 @@ describe('terminal search surface', () => {
       await vi.waitFor(() => expect(controller.snapshot().matchIndex).toBe(0))
     })
     refreshing = true
-    act(update)
+    await act(() => Promise.resolve().then(update))
     expect(controller.snapshot().pending).toBe(true)
     expect(button('Copy Match').disabled).toBe(false)
     expect(
@@ -82,10 +85,10 @@ describe('terminal search surface', () => {
         ?.disabled,
     ).toBe(false)
     const unchanged = controller.snapshot()
-    act(update)
+    await act(() => Promise.resolve().then(update))
     expect(controller.snapshot()).toBe(unchanged)
     retained = false
-    act(update)
+    await act(() => Promise.resolve().then(update))
     expect(host.querySelector('.terminal-search-status')?.textContent).toBe('1 match')
     expect(host.querySelector('.terminal-search-unavailable')?.textContent).toBe(
       'Selected match is no longer available',
@@ -100,7 +103,7 @@ describe('terminal search surface', () => {
       { ...range(10, 0, 10, 2), id: 3 },
     ]
     refreshing = false
-    act(update)
+    await act(() => Promise.resolve().then(update))
     expect(host.querySelector('.terminal-search-status')?.textContent).toBe('2 matches')
     expect(host.querySelector('.terminal-search-unavailable')).not.toBeNull()
     expect(controller.snapshot().matchIndex).toBeUndefined()
@@ -108,6 +111,62 @@ describe('terminal search surface', () => {
     act(() => root.unmount())
     controller.close()
   })
+
+  it.each(['close', 'query', 'replacement'] as const)(
+    'never commits delayed match text after %s revokes the copy intent',
+    async (change) => {
+      const pane = paneFixture(range(1, 0, 1, 3), 'hit')
+      const capability = pane.retained!
+      const result = await capability.search('hit', { caseSensitive: false })
+      let finish!: (text: string | undefined) => void
+      const read = vi.spyOn(result, 'read').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      )
+      const search = vi
+        .fn((text: string, options: { caseSensitive: boolean; signal?: AbortSignal }) =>
+          capability.search(text, options),
+        )
+        .mockResolvedValueOnce(result)
+      const bound = { ...pane, retained: { ...capability, search } }
+      const controller = new TerminalSearchController(vi.fn(), vi.fn())
+      controller.bind(bound)
+      const writeText = vi.fn(() => Promise.resolve())
+      const root = createRoot(host)
+      act(() => {
+        root.render(
+          <TerminalSearch
+            controller={controller}
+            canCopyRegion={false}
+            writeText={writeText}
+          />,
+        )
+        controller.open()
+        controller.setQuery('hit')
+      })
+      await act(async () => {
+        await vi.waitFor(() => expect(controller.snapshot().matchIndex).toBe(0))
+      })
+      act(() => button('Copy Match').click())
+      await act(async () => {
+        await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+      })
+      act(() => {
+        if (change === 'close') controller.close()
+        else if (change === 'query') controller.setQuery('other')
+        else controller.bind(paneFixture(range(2, 0, 2, 3), 'new'))
+      })
+      await act(() => {
+        finish('late exact text')
+        return Promise.resolve()
+      })
+      expect(writeText).not.toHaveBeenCalled()
+      act(() => root.unmount())
+      controller.close()
+    },
+  )
 
   it('keeps the exact current result and surface when clipboard writing fails', async () => {
     const match = range(7, 3, 8, 2)
@@ -304,59 +363,25 @@ function paneFixture(
   onUpdate: TerminalRetainedBufferSearch['onUpdate'] = () => () => undefined,
   matches: () => readonly TerminalRetainedBufferRange[] = () => [match],
 ): TerminalPane {
-  const listen = () => () => undefined
-  return {
-    mount: vi.fn(),
-    reparent: vi.fn(),
-    dispose: vi.fn(),
-    write: vi.fn(),
-    resize: vi.fn(),
-    setTheme: vi.fn(),
-    setTypography: vi.fn(),
-    setCursorDefaults: vi.fn(),
-    setLigatures: vi.fn(),
-    setPresentation: vi.fn(),
-    redraw: vi.fn(),
-    resolveEventProvenance: vi.fn(() => undefined),
-    activeEventScreen: vi.fn(() => 'normal' as const),
-    revealEventLocation: vi.fn(() => true),
-    searchRetainedBuffer: vi.fn<TerminalPane['searchRetainedBuffer']>((query, options) =>
-      Promise.resolve({
-        query,
-        caseSensitive: options.caseSensitive,
-        get matches() {
-          return matches()
-        },
-        get pending() {
-          return pending()
-        },
-        invalidated: false,
-        onUpdate,
-        resolve: (range) => (retained() && range === match ? match : undefined),
-        clearReveal: vi.fn(),
-        reveal: (candidate: TerminalRetainedBufferRange) => candidate === match,
-        extract: (candidate: TerminalRetainedBufferRange) =>
-          candidate === match ? text : undefined,
-        dispose: vi.fn(),
-      }),
-    ),
-    cancelRetainedBufferSearch: vi.fn(),
-    captureRetainedBufferBoundary: vi.fn(() => undefined),
-    extractRetainedBufferRange: vi.fn(() => Promise.resolve('')),
-    cancelRetainedBufferExtraction: vi.fn(),
-    hasSelection: vi.fn(() => false),
-    getSelection: vi.fn(() => ''),
-    paste: vi.fn(),
-    selectAll: vi.fn(),
-    clear: vi.fn(),
-    reset: vi.fn(),
-    focus: vi.fn(),
-    events: {
-      onData: listen,
-      onClipboardPaste: listen,
-      onEvent: listen,
-      onResize: listen,
-      onLink: listen,
-    },
-  }
+  const search = vi.fn<SearchBuffer>((query, options) =>
+    Promise.resolve({
+      query,
+      caseSensitive: options.caseSensitive,
+      get matches() {
+        return matches()
+      },
+      get pending() {
+        return pending()
+      },
+      invalidated: false,
+      onUpdate,
+      resolve: (range) => (retained() && range === match ? match : undefined),
+      clearReveal: vi.fn(),
+      reveal: (candidate: TerminalRetainedBufferRange) => candidate === match,
+      extract: (candidate: TerminalRetainedBufferRange) =>
+        candidate === match ? text : undefined,
+      dispose: vi.fn(),
+    }),
+  )
+  return terminalPane({ retained: retainedFixture(search) })
 }

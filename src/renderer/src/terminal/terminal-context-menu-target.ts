@@ -4,12 +4,12 @@ import type { TerminalPane } from './terminal-pane'
 /** Revocable access to one exact live terminal pane for its host-owned menu. */
 export interface TerminalContextMenuTarget {
   isCurrent(): boolean
-  hasSelection(): boolean
-  getSelection(): string | undefined
+  hasSelection(signal?: AbortSignal): Promise<boolean>
+  getSelection(signal?: AbortSignal): Promise<string | undefined>
   paste(data: string): boolean
-  selectAll(): boolean
-  clear(): boolean
-  reset(): boolean
+  selectAll(signal?: AbortSignal): Promise<boolean>
+  clear(signal?: AbortSignal): Promise<boolean>
+  reset(signal?: AbortSignal): Promise<boolean>
   focus(): boolean
   onRevoked(callback: () => void): Disposer
 }
@@ -22,27 +22,37 @@ function createTerminalContextMenuTarget(options: {
   readonly resetOwner: () => void
   readonly subscribe: (callback: () => void) => Disposer
 }): TerminalContextMenuTarget {
+  const selection = options.pane.selection
+  const current = () => options.isCurrent() && options.pane.selection === selection
   const act = (action: (pane: TerminalPane) => void): boolean => {
-    if (!options.isCurrent()) return false
+    if (!current()) return false
     action(options.pane)
     return true
   }
+  const selectionAction = async (
+    action: 'selectAll' | 'clear' | 'reset',
+    signal?: AbortSignal,
+  ): Promise<boolean> => {
+    if (!current()) return false
+    await selection[action](signal)
+    if (!current()) return false
+    if (action === 'clear') options.clearOwner()
+    if (action === 'reset') options.resetOwner()
+    return true
+  }
   return {
-    isCurrent: options.isCurrent,
-    hasSelection: () => options.isCurrent() && options.pane.hasSelection(),
-    getSelection: () => (options.isCurrent() ? options.pane.getSelection() : undefined),
+    isCurrent: current,
+    hasSelection: async (signal) =>
+      current() && (await selection.status(signal)).hasSelection && current(),
+    getSelection: async (signal) => {
+      if (!current()) return undefined
+      const text = await selection.read(signal)
+      return current() ? text : undefined
+    },
     paste: (data) => act((pane) => pane.paste(data)),
-    selectAll: () => act((pane) => pane.selectAll()),
-    clear: () =>
-      act((pane) => {
-        options.clearOwner()
-        pane.clear()
-      }),
-    reset: () =>
-      act((pane) => {
-        options.resetOwner()
-        pane.reset()
-      }),
+    selectAll: (signal) => selectionAction('selectAll', signal),
+    clear: (signal) => selectionAction('clear', signal),
+    reset: (signal) => selectionAction('reset', signal),
     focus: () =>
       act((pane) => {
         pane.focus()
@@ -50,7 +60,7 @@ function createTerminalContextMenuTarget(options: {
       }),
     onRevoked: (callback) =>
       options.subscribe(() => {
-        if (!options.isCurrent()) callback()
+        if (!current()) callback()
       }),
   }
 }

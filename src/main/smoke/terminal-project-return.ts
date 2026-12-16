@@ -1,3 +1,4 @@
+import { waitForTerminalBackground } from './terminal-renderer-lifecycle'
 import type { BrowserWindow } from 'electron'
 
 import type { HostPath } from '../../shared'
@@ -20,6 +21,7 @@ export async function verifyTerminalProjectReturn(
     terminal.ownerId,
     "printf '\\033]0;Project return buffer\\007\\033[41m\\033[2J\\033[Hproject-return-buffer\\033[0m'; IFS= read -r hvir_project_return\n",
   )
+  await waitForTerminalBackground(win, 'red')
   const status = (await win.webContents.executeJavaScript(`
       new Promise((resolve, reject) => {
         const sessionId = ${JSON.stringify(terminal.id)};
@@ -35,15 +37,6 @@ export async function verifyTerminalProjectReturn(
           const container = surface?.querySelector('.terminal-container');
           const engine = container?.querySelector('.terminal-engine-host');
           const canvas = engine?.querySelector('canvas');
-          const context = canvas?.getContext('2d');
-          const pixel = canvas && context
-            ? context.getImageData(
-                Math.floor(canvas.width / 2),
-                Math.floor(canvas.height / 2),
-                1,
-                1
-              ).data
-            : undefined;
           const title = document.querySelector(
             '.terminal-list-main[data-terminal-session="' + CSS.escape(sessionId) + '"] ' +
             '.terminal-list-title'
@@ -54,7 +47,6 @@ export async function verifyTerminalProjectReturn(
             container instanceof HTMLElement &&
             engine instanceof HTMLElement &&
             canvas instanceof HTMLCanvasElement &&
-            pixel && pixel[0] > 120 && pixel[1] < 160 &&
             title === 'Project return buffer' &&
             secondary instanceof HTMLButtonElement
           ) {
@@ -69,13 +61,13 @@ export async function verifyTerminalProjectReturn(
             '.project-tab.active .project-tab-main strong'
           )?.textContent?.trim();
           const delivery = container.__hvirTerminalDelivery;
-          const presentation = engine.__hvirTerminalPerformance;
+          const presentation = engine.__hvirNativeTerminalAppearance;
           if (
             activeProject === 'return-fixture' &&
             !surface.isConnected &&
             !engine.isConnected &&
             delivery?.presentation === 'hidden' &&
-            presentation?.paused
+            presentation?.visible === false
           ) {
             const primary = projectButton('hvir');
             if (!(primary instanceof HTMLButtonElement)) {
@@ -97,25 +89,15 @@ export async function verifyTerminalProjectReturn(
           const currentContainer = current?.querySelector('.terminal-container');
           const currentEngine = currentContainer?.querySelector('.terminal-engine-host');
           const currentCanvas = currentEngine?.querySelector('canvas');
-          const context = currentCanvas?.getContext('2d');
-          const pixel = currentCanvas && context
-            ? context.getImageData(
-                Math.floor(currentCanvas.width / 2),
-                Math.floor(currentCanvas.height / 2),
-                1,
-                1
-              ).data
-            : undefined;
           const delivery = currentContainer?.__hvirTerminalDelivery;
-          const presentation = currentEngine?.__hvirTerminalPerformance;
+          const presentation = currentEngine?.__hvirNativeTerminalAppearance;
           if (
             activeProject === 'hvir' &&
             currentEngine === engine &&
-            currentCanvas === canvas &&
+            currentCanvas instanceof HTMLCanvasElement &&
             current?.classList.contains('active') &&
             delivery?.presentation === 'visible' &&
-            presentation && !presentation.paused &&
-            pixel && pixel[0] > 120 && pixel[1] < 160 &&
+            presentation?.applied &&
             engine.contains(document.activeElement)
           ) {
             return resolve('same PTY session + retained buffer + focused owner');
@@ -126,6 +108,7 @@ export async function verifyTerminalProjectReturn(
         waitForBuffer();
       })
     `)) as string
+  await waitForTerminalBackground(win, 'red')
   supervisor.write(terminal.id, terminal.ownerId, '\n')
   const retained = supervisor
     .list()

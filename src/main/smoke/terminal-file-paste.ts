@@ -66,7 +66,7 @@ if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function') {
 `
 
 /**
- * Exercise Linux native clipboard formats through main IPC, ghostty-web, and
+ * Exercise Linux native clipboard formats through main IPC, the native terminal, and
  * the exact live PTY. Other local platforms retain the disk-backed Chromium
  * File proof for the synchronous webUtils fallback.
  */

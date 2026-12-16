@@ -3,7 +3,7 @@ import { hostPathEquals } from '../../shared'
 import type { PtySupervisor } from '../pty/pty-supervisor'
 import type { TerminalMoveSmokeHarness } from './terminal-move'
 
-/** Real Sessions launch, transfer, and borrowed-canvas lifecycle over the existing PTY fixture. */
+/** Real Sessions launch, transfer, and borrowed-view lifecycle over the existing PTY fixture. */
 export async function verifySessionsTerminalCommands({
   win,
   supervisor,
@@ -44,7 +44,7 @@ export async function verifySessionsTerminalCommands({
     await waitFor(() => button('Shell', document.querySelector('.sessions-launch-dialog')), 'shell-choice');
     button('Shell', document.querySelector('.sessions-launch-dialog')).click();
     await waitFor(() => document.querySelector('.sessions-detail-terminal.ready .terminal-engine-host canvas'), 'launched-surface');
-    window.__hvirSessionsCommandCanvas = document.querySelector('.sessions-detail-terminal canvas');
+    window.__hvirSessionsCommandView = document.querySelector('.sessions-detail-terminal [id^="native-terminal-"]');
     if (document.querySelector('.sessions-destination').getAttribute('aria-current') !== 'page') throw new Error('Launch left Sessions');
   `,
   )
@@ -87,12 +87,12 @@ export async function verifySessionsTerminalCommands({
         button('Change workspace', candidate) && candidate;
     }, 'move-confirmation-ready');
     button('Change workspace', dialog).click();
-    await waitFor(() => !document.querySelector('.terminal-move-dialog') && document.querySelector('.sessions-terminal-detail header p')?.textContent.includes('smoke-move-target') && document.querySelector('.sessions-detail-terminal.ready canvas') === window.__hvirSessionsCommandCanvas, 'transferred-surface');
+    await waitFor(() => !document.querySelector('.terminal-move-dialog') && document.querySelector('.sessions-terminal-detail header p')?.textContent.includes('smoke-move-target') && window.__hvirSessionsCommandView?.contains(document.querySelector('.sessions-detail-terminal.ready canvas')), 'transferred-surface');
     if (document.querySelector('.sessions-destination').getAttribute('aria-current') !== 'page') throw new Error('Move left Sessions');
     button('Close', document.querySelector('.sessions-terminal-detail')).click();
     await waitFor(() => !document.querySelector('.sessions-terminal-detail'));
-    if (window.__hvirSessionsCommandCanvas.closest('.sessions-terminal-detail')) throw new Error('Closed Interact retained its canvas');
-    delete window.__hvirSessionsCommandCanvas;
+    if (window.__hvirSessionsCommandView.closest('.sessions-terminal-detail')) throw new Error('Closed Interact retained its view');
+    delete window.__hvirSessionsCommandView;
   `,
   )
   const moved = supervisor.get(session.id)
@@ -107,7 +107,7 @@ export async function verifySessionsTerminalCommands({
     throw new Error(
       'Sessions transfer replaced its process or changed its launch directory',
     )
-  return 'Sessions cancellation + one root launch + same PTY/pid/canvas move + current Interact workspace + surface release'
+  return 'Sessions cancellation + one root launch + same PTY/pid/native view move + current Interact workspace + surface release'
 }
 
 async function rendererStep(win: BrowserWindow, action: string): Promise<void> {
@@ -125,11 +125,11 @@ async function rendererStep(win: BrowserWindow, action: string): Promise<void> {
         stop();
         const dialog = document.querySelector('.terminal-move-dialog');
         const sourceControl = document.querySelector('.sessions-change-workspace > button');
-        const boundary = stage === 'move-confirmation-ready' || stage === 'transferred-surface' ? {
+        const boundary = stage === 'launched-surface' || stage === 'move-confirmation-ready' || stage === 'transferred-surface' ? {
           dialogAbsent: !dialog,
           workspaceMatches: document.querySelector('.sessions-terminal-detail header p')?.textContent.includes('smoke-move-target') === true,
           readyCanvasPresent: !!document.querySelector('.sessions-detail-terminal.ready canvas'),
-          canvasMatches: document.querySelector('.sessions-detail-terminal.ready canvas') === window.__hvirSessionsCommandCanvas,
+          viewMatches: window.__hvirSessionsCommandView?.contains(document.querySelector('.sessions-detail-terminal.ready canvas')),
           sessionsSelected: document.querySelector('.sessions-destination')?.getAttribute('aria-current') === 'page',
           documentFocused: document.hasFocus(),
           sourceControlDisabled: sourceControl instanceof HTMLButtonElement ? sourceControl.disabled : null,

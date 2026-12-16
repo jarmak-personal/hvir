@@ -1,5 +1,7 @@
+import type { PtySupervisor } from '../pty/pty-supervisor'
 import { chooseExtensionWorkspace } from './extension-project-picker'
 import { extensionSettingsControls } from './extension-settings-controls'
+import { requestExtensionGuest } from './extension-guest-request'
 import { app, type BrowserWindow, type WebContents } from 'electron'
 import { joinHostPath, type HostPath } from '../../shared/host-path'
 import type { ExtensionManifest } from '../../shared/extensions/contract'
@@ -11,6 +13,7 @@ import type { ExtensionApplicationRuntime } from '../extensions/extension-applic
 import { verifyExtensionRailGeometry } from './extension-presentation-geometry'
 import { focusSmokeWindow } from './window-focus'
 import { smokeScriptValue } from './script-value'
+import { verifyExtensionViewerUpdaterRenewal } from './extension-viewer-updater'
 
 interface ContributionControls {
   click(name: string): Promise<void>
@@ -45,6 +48,7 @@ export async function verifyExtensionContributions(
   scopes: RendererResourceScopes,
   host: ProjectHost,
   source: HostPath,
+  supervisor: PtySupervisor,
   controls: ContributionControls,
 ): Promise<void> {
   const activation = extensions.activations!,
@@ -243,6 +247,7 @@ export async function verifyExtensionContributions(
   await new Promise((resolve) => setTimeout(resolve, 2200))
   if (observation()!.observedAt !== frozen)
     throw new Error('No-demand updater continued publishing')
+  await focusSmokeWindow(win, 'window')
   await controls.click('Restore terminal rail')
   try {
     await controls.wait(
@@ -251,37 +256,12 @@ export async function verifyExtensionContributions(
       'current observation renewed after restore',
     )
   } catch (error) {
-    try {
-      const current = observation(),
-        updaters = guests.snapshot(renderer).filter((view) => view.role === 'updater')
-      console.log(
-        '[smoke] updater restore state',
-        JSON.stringify({
-          window: win.isDestroyed()
-            ? { destroyed: true }
-            : {
-                focused: win.isFocused(),
-                visible: win.isVisible(),
-                minimized: win.isMinimized(),
-              },
-          foreground: extensions.surface.foreground(renderer),
-          demand: extensions.contributions!.connectorDemand(installationId),
-          updaterCount: updaters.length,
-          updaterFailed: updaters.some((view) => !!view.failure),
-          guestDestroyed: updaterGuest.isDestroyed(),
-          availability: current?.availability ?? null,
-          newerObservation: (current?.observedAt ?? 0) > frozen!,
-        }),
-      )
-    } catch {
-      console.log('[smoke] updater restore state unavailable')
-    }
+    logUpdaterDemandFailure('updater restore state', frozen)
     throw error
   }
   if (guests.snapshot(renderer).filter((view) => view.role === 'updater').length !== 1)
     throw new Error('Restore duplicated updater')
 
-  console.log('[smoke] shared visible updater pause/renew OK')
   await controls.click('Reference workspace')
   await controls.wait(
     () => guests.snapshot(renderer).some((view) => view.context?.surface === 'left'),
@@ -307,6 +287,7 @@ export async function verifyExtensionContributions(
   await controls.wait(() => leftGuest.isDestroyed(), 'left explicit native close')
 
   console.log('[smoke] left workspace selection/hide/reopen/close OK')
+  console.log('[smoke] top destination navigation starting')
   await controls.click('Reference library')
   await controls.wait(
     () =>
@@ -325,6 +306,7 @@ export async function verifyExtensionContributions(
   const topGuest = await controls.guest(top)
   await connected(topGuest)
   await subscribed(topGuest, 'top')
+  console.log('[smoke] top destination context request starting')
   const topContext = (await request(topGuest, 'top-context', 'context.read')) as {
     workspace?: unknown
     sessions?: unknown[]
@@ -363,13 +345,9 @@ export async function verifyExtensionContributions(
   )
   console.log('[smoke] controlled top destination navigation/close OK')
   const terminalIds = extensions.contexts!.terminalIds(renderer)
-  const bell = (await win.webContents.executeJavaScript(
-    `(() => { try { window.hvir.send('pty:write', {id:${smokeScriptValue(terminalIds[sessions[0]!.id])},data:${smokeScriptValue("printf '\\007'\r")}}); return {ok:true}; } catch (error) { return {ok:false,error:String(error),stack:String(error.stack)}; } })()`,
-  )) as { ok: boolean; error?: string; stack?: string }
-  if (!bell.ok)
-    throw new Error(`Inactive terminal bell send failed: ${bell.error}`, {
-      cause: bell.stack,
-    })
+  const inactive = terminalIds[sessions[0]!.id]
+  if (!inactive) throw new Error('Inactive smoke terminal missing')
+  supervisor.write(inactive, renderer.id, "printf '\\007'\r", renderer.generation)
   await controls.wait(
     () =>
       dom(
@@ -593,42 +571,15 @@ export async function verifyExtensionContributions(
   )
   await subscribed(detailGuest, 'viewer')
 
-  if (
-    !(await dom(
-      'document.querySelector(\'button[aria-label="Restore terminal rail"]\') !== null',
-    ))
-  )
-    throw new Error(
-      'Visible-viewer independent demand lacked compact-rail positive control',
-    )
-  const viewerObserved = observation()!.observedAt!
-  await controls.wait(
-    () => (observation()?.observedAt ?? 0) > viewerObserved,
-    'visible viewer refresh with compact rail',
-  )
-  await controls.click('Sessions')
-  await controls.wait(
-    () =>
-      observation()?.availability === 'stale' &&
-      dom(
-        `document.querySelector('[data-extension-view="${detail.id}"]')?.hidden === true`,
-      ),
-    'last ordinary contribution hidden with compact rail',
-  )
-  await new Promise((resolve) => setTimeout(resolve, 1200))
-  const viewerFrozen = observation()!.observedAt
-  await new Promise((resolve) => setTimeout(resolve, 2200))
-  if (observation()!.observedAt !== viewerFrozen)
-    throw new Error('Hidden last viewer retained updater refresh')
-  await win.webContents.executeJavaScript(
-    "document.querySelector('.project-tab-main').click()",
-  )
-  await controls.wait(
-    () =>
-      observation()?.availability === 'current' &&
-      observation()!.observedAt! > viewerFrozen!,
-    'visible ordinary viewer demand renewed',
-  )
+  await verifyExtensionViewerUpdaterRenewal({
+    win,
+    viewerId: detail.id,
+    controls,
+    dom,
+    observation,
+    failure: (baseline) =>
+      logUpdaterDemandFailure('viewer updater refresh state', baseline, detail.id),
+  })
   if (
     guests.snapshot(renderer).find((view) => view.role === 'updater')?.id !== updater.id
   )
@@ -699,6 +650,15 @@ export async function verifyExtensionContributions(
     }
   }
   if (placementCleanupFailure) throw placementCleanupFailure.reason
+  // Closing this separate destination needs its own current ordinary navigation.
+  await controls.click('Reference library')
+  await controls.wait(
+    () =>
+      dom(`document.querySelector('.extension-top-destination')?.hidden === false &&
+      [...document.querySelectorAll('.sessions-destination[aria-current="page"]')].some(button => button.textContent.trim() === 'Reference library') &&
+      [...document.querySelectorAll('button[aria-label="Close Reference library"]')].some(button => !button.disabled && button.checkVisibility())`),
+    'library destination current before ordinary close',
+  )
   await controls.click('Close Reference library')
   await beginAction('closed-action', 5000)
   await controls.wait(
@@ -776,6 +736,53 @@ export async function verifyExtensionContributions(
     '[smoke] static header/session items without guest, shared visible updater pause/renew, left/top navigation, exact-session popup/native Escape/focus, Settings action, hidden finite work and close/Disable cancellation OK',
   )
 
+  function logUpdaterDemandFailure(
+    stage: 'updater restore state' | 'viewer updater refresh state',
+    baseline: number | undefined,
+    viewerId?: string,
+  ): void {
+    try {
+      const current = observation(),
+        updaters = guests.snapshot(renderer).filter((view) => view.role === 'updater')
+      console.log(
+        '[smoke] ' + stage,
+        JSON.stringify({
+          atFailure: true,
+          window: win.isDestroyed()
+            ? { destroyed: true }
+            : {
+                focused: win.isFocused(),
+                visible: win.isVisible(),
+                minimized: win.isMinimized(),
+              },
+          foreground: extensions.surface.foreground(renderer),
+          demand: extensions.contributions!.connectorDemand(installationId),
+          updaterCount: updaters.length,
+          updaterIds: updaters.slice(0, 2).map((view) => view.id),
+          updaterFailed: updaters.some((view) => !!view.failure),
+          guestDestroyed: updaterGuest.isDestroyed(),
+          viewerId,
+          viewerDemand:
+            viewerId &&
+            guests
+              .visibleViewContributions()
+              .some(
+                ({ owner, view }) =>
+                  view.id === viewerId &&
+                  owner.id === renderer.id &&
+                  owner.generation === renderer.generation,
+              ),
+          availability: current?.availability ?? null,
+          observedAt: current?.observedAt ?? null,
+          baselineObservedAt: baseline ?? null,
+          newerObservation:
+            baseline !== undefined && (current?.observedAt ?? 0) > baseline,
+        }),
+      )
+    } catch {
+      console.log('[smoke] ' + stage + ' unavailable')
+    }
+  }
   function observation() {
     return extensions
       .contributions!.snapshot()
@@ -922,11 +929,20 @@ export async function verifyExtensionContributions(
     await win.webContents.executeJavaScript(
       "[...document.querySelectorAll('.terminal-new-menu strong')].find(node => node.textContent.trim() === 'Shell').closest('button').click()",
     )
+    // The extension context sees a live PTY before the renderer finishes binding
+    // the pane and focusing its input. A late launch focus would steal Tab.
     await controls.wait(
       () =>
-        extensions.contexts!.sessions(renderer).length > before &&
-        dom("!document.querySelector('.terminal-new-menu')"),
-      'exact live Shell and closed launch menu',
+        extensions.contexts!.sessions(renderer).length === before + 1 &&
+        dom(`(() => {
+          const live = document.querySelectorAll('.terminal-surface[data-terminal-status^="pid "]');
+          const active = [...live].find(surface => surface.matches('.active.visible'));
+          return live.length === ${before + 1} &&
+            !document.querySelector('.terminal-new-menu') &&
+            document.hasFocus() &&
+            active?.querySelector('.native-terminal-pane textarea') === document.activeElement;
+        })()`),
+      'new Shell bound and focused with launch menu closed',
     )
   }
   async function request(
@@ -934,9 +950,7 @@ export async function verifyExtensionContributions(
     id: string,
     capability: string,
   ): Promise<unknown> {
-    const result = (await guest.executeJavaScript(
-      `new Promise(resolve => { const unsubscribe = window.hvirExtension.onMessage(message => { if (message.kind === 'result' && message.id === ${JSON.stringify(id)}) { unsubscribe(); resolve(message) } }); window.hvirExtension.send({kind:'request',id:${JSON.stringify(id)},capability:${JSON.stringify(capability)}}); })`,
-    )) as { ok: boolean; value?: unknown; error?: string }
+    const result = await requestExtensionGuest(guest, id, capability)
     if (!result.ok) throw new Error(result.error)
     return result.value
   }

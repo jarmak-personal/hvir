@@ -1,3 +1,4 @@
+import { createNativeWorkbench } from './native-terminal-workbench'
 import { createSmokeWindow } from './window-lifetime'
 import { prepareAgentSmoke, verifyAgentWorkbench } from './agent-workbench'
 import { createSshHostChooserSmoke, verifySshHostChooserSmoke } from './ssh-host-chooser'
@@ -40,7 +41,6 @@ import {
 } from '../harness/harness-provider'
 import { sendRendererEvent } from '../renderer-event-delivery'
 import { registerIpcHandlers } from '../ipc'
-import type { RendererResourceScopes } from '../renderer-resource-scopes'
 import { PtySupervisor } from '../pty/pty-supervisor'
 import { SessionsObservationPort } from '../sessions/sessions-observation-port'
 import { createWorkerClient, workerPath } from '../worker-host'
@@ -48,10 +48,10 @@ import { createWorkspaceCleanup } from '../workspace-cleanup'
 import { SmokeCleanup } from './cleanup'
 import {
   reportSmokeFailureEvidence,
+  smokeOwnedResourceEvidence,
   smokeCleanupResource,
   type SmokeFailureCheckpoint,
   type SmokeFailurePhase,
-  type SmokeOwnedResourceEvidence,
 } from './failure-evidence.mts'
 import { recordRendererIsolationSelection } from './renderer-isolation'
 import { createSmokeImagePasteFallback } from './image-paste-fallback'
@@ -62,10 +62,7 @@ import { verifyGitWorkflow } from './git-workflow'
 import { verifyPlatformContracts } from './platform-contracts'
 import { verifyRendererAuthorityLifecycle } from './renderer-authority'
 import { createExternalMoveSmokeControl } from './external-file-move'
-import {
-  createRemoteProjectFileSmokeHost,
-  verifyProjectFileOperationsSmoke,
-} from './project-file-operations'
+import { verifyProjectFileOperationsSmoke } from './project-file-operations'
 import { verifyFocusedViewer } from './viewer-position'
 import { verifyViewerContent } from './viewer-content'
 import { verifyWorkbenchHealthScenario } from './workbench-health-scenario'
@@ -82,10 +79,7 @@ import { verifyWebPaneWorkflow } from './web-pane'
 import { verifyWorkspaceRemoteWorkflow } from './workspace-remote'
 import { workspaceCloseSmokeCommands } from './workspace-close'
 import {
-  asHostId,
-  hostPath,
   joinHostPath,
-  localPath,
   type Disposer,
   type EchoWorkerProtocol,
   type GitWorkerProtocol,
@@ -191,6 +185,11 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     cleanup.defer('filename search', () => filenameSearch.dispose())
     const externalMoveSmoke = createExternalMoveSmokeControl()
     const supervisor = new PtySupervisor()
+    const native = await createNativeWorkbench(
+      { ...dependencies, localHost: host },
+      supervisor,
+      cleanup,
+    )
     smokeSupervisor = supervisor
     cleanup.defer('supervised terminals', () => supervisor.disposeAllAndWait())
     const smokeCloseableRoot = joinHostPath(smokeRoot, '.hvir-smoke-closed-project')
@@ -202,12 +201,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     cleanup.defer('harness profile fixture', () =>
       host.exec('rm', ['-f', '--', harnessProfilesPath.path]).then(() => undefined),
     )
-    const smokeRemoteRoot = hostPath(asHostId('smoke-remote'), '/srv/hvir')
-    const smokeRemoteHost = createRemoteProjectFileSmokeHost({
-      localHost: host,
-      localRoot: smokeRoot,
-      remoteRoot: smokeRemoteRoot,
-    })
+    const { smokeRemoteRoot, smokeRemoteHost } = native
     const projectFixture = createSmokeProjectState(
       host,
       smokeRoot,
@@ -365,6 +359,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     const readiness = new SmokeRendererReadiness()
     const ipcRouter = registerIpcHandlers({
       ...dependencies,
+      ...native.ipc,
       echoWorker: worker,
       gitWorker: git,
       filenameSearch,
@@ -401,7 +396,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       harnessProbes: harnessProbeManager,
       remoteImagePaste: createSmokeImagePasteFallback(supervisor),
       // A scenario must not overwrite the clipboard of the machine running it.
-      systemClipboard: { writeText: () => undefined },
+      systemClipboard: native.systemClipboard ?? { writeText: () => undefined },
       updateAttention: () => undefined,
       updateWebPaneBindings: (owner, bindings) =>
         updateWebPaneBindings(owner.id, bindings),
@@ -417,7 +412,8 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       stopSmokeWatch = undefined
     })
     recordSmokePhase('watch-active')
-    prepareAgentSmoke(dependencies, host, sessionsObservation.context, supervisor)
+    const context = sessionsObservation.context
+    prepareAgentSmoke(dependencies, host, context, supervisor)
     const windowLifetime = await createSmokeWindow(
       dependencies,
       cleanup,
@@ -445,12 +441,13 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         win,
         dependencies,
         host,
-        sessionsObservation.context,
+        context,
         supervisor,
+        native.ipc.nativeTerminals,
       )
     )
       return 0
-    if (await verifyExtensionScenario(win, dependencies, host, sessionsObservation))
+    if (await verifyExtensionScenario(win, dependencies, host, context, supervisor))
       return 0
     if (mode === 'renderer-recovery') {
       const result = await verifyRendererRecoveryScenario({
@@ -472,6 +469,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     }
     if (mode === 'sessions-projection') {
       const result = await verifySessionsProjectionScenario({
+        native: native.ipc.nativeTerminals,
         win,
         initialOwner: rendererResources.currentOwner(win.webContents.id),
         resources: rendererResources,
@@ -491,9 +489,6 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         supervisor,
         host,
         provider: sessionsPresentationSmokeProvider,
-        captureDirectory: process.env.HVIR_SESSIONS_CAPTURE_DIR
-          ? localPath(process.env.HVIR_SESSIONS_CAPTURE_DIR)
-          : undefined,
       })
       console.log(`[smoke] Sessions projection OK (${result})`)
       console.log('HVIR_SMOKE_OK')
@@ -655,11 +650,18 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         supervisor,
         recordSmokeCheckpoint,
         smokeRoot,
+        native.ipc.nativeTerminals,
       )
       console.log(`[smoke] terminal presentation lifecycle OK (${presentation})`)
       console.log('HVIR_SMOKE_OK')
       return 0
     }
+    if (
+      await native.run(win, projectFixture, (state) =>
+        emit('project:state', setSmokeProjectState(state)),
+      )
+    )
+      return 0
     if (mode === 'terminal-lifecycle') {
       await verifyTerminalLifecycleScenario({
         win,
@@ -683,8 +685,8 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         liveReloadPath,
         defaultHarnessProviderId,
         smokeTerminalSessionHarness,
+        native.ipc.nativeTerminals,
       )
-      console.log('HVIR_SMOKE_OK')
       return 0
     }
     if (mode === 'native-host-worker') {
@@ -759,28 +761,5 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         throw cleanupError
       }
     }
-  }
-}
-
-function smokeOwnedResourceEvidence(
-  win: BrowserWindow | undefined,
-  supervisor: PtySupervisor | undefined,
-  watcherActive: boolean,
-  rendererResources: RendererResourceScopes,
-): SmokeOwnedResourceEvidence {
-  let rendererGeneration: number | null = null
-  if (win && !win.isDestroyed()) {
-    try {
-      rendererGeneration = rendererResources.currentOwner(win.webContents.id).generation
-    } catch {
-      // A revoked owner is represented by the closed null/false fields below.
-    }
-  }
-  return {
-    windowCount: win && !win.isDestroyed() ? 1 : 0,
-    ptyCount: supervisor?.list().length ?? 0,
-    watcherActive,
-    rendererOwnerActive: rendererGeneration !== null,
-    rendererGeneration,
   }
 }

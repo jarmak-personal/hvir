@@ -8,6 +8,12 @@ import { type ProjectState } from '../workspace-types'
 import { type OperationResult } from '../operation-result'
 import type { TerminalName } from '../terminal-title'
 import type { TerminalAttentionState } from '../terminal-attention'
+import type {
+  NativeTerminalPresentationAcknowledgement,
+  NativeTerminalViewGrant,
+  NativeTerminalPixelFrame,
+  NativeTerminalPresentationStatus,
+} from '../native-terminal-presentation'
 
 export interface TerminalCommandRequest {
   readonly ticket: string
@@ -33,6 +39,12 @@ export interface StartPtyRequest {
   readonly cwd: HostPath
   readonly cols: number
   readonly rows: number
+  readonly nativeViewport?: {
+    readonly width: number
+    readonly height: number
+    readonly backingScale: number
+    readonly appearance?: import('../native-terminal-appearance').NativeTerminalAppearance
+  }
   readonly title: string
   readonly position: number
   readonly active: boolean
@@ -164,7 +176,7 @@ export interface RebindTerminalProfileRequest {
 
 /**
  * Upper UTF-8 byte bound on text a terminal may place on the application host's
- * clipboard. ghostty-web bounds the encoded OSC payload it parses; this is the
+ * clipboard. The terminal parser bounds the encoded OSC payload it parses; this is the
  * independent bound main applies to decoded text that crosses IPC.
  */
 export const MAX_CLIPBOARD_WRITE_BYTES = 64 * 1024
@@ -209,15 +221,80 @@ export const terminalIpc = {
       Record<string, never>,
       string | undefined
     >(),
+    'native-terminal:attach': invoke<
+      { id: string },
+      {
+        viewId: string
+        instanceId?: string
+        inputUnavailable?: boolean
+        title?: { title: string; eventSerial: number }
+      }
+    >(),
+    'native-terminal:metadata': invoke<
+      { id: string },
+      import('../native-terminal-effects').NativeTerminalMetadata
+    >(),
+    'native-terminal:appearance': invoke<
+      {
+        viewId: string
+        appearance: import('../native-terminal-appearance').NativeTerminalAppearance
+      },
+      boolean
+    >(),
+    'native-terminal:update': invoke<
+      {
+        viewId: string
+        width: number
+        height: number
+        backingScale: number
+        visible: boolean
+      },
+      void
+    >(),
+    'native-terminal:demand': invoke<{ viewId: string }, boolean>(),
+    'native-terminal:detach': invoke<{ viewId: string }, void>(),
+    'native-terminal:key': invoke<
+      { viewId: string; key: number; modifiers: number; action: number; text: string },
+      void
+    >(),
+    'native-terminal:input': invoke<
+      {
+        viewId: string
+        input: import('../native-terminal-input').NativeTerminalInputOperation
+      },
+      import('../native-terminal-input').NativeTerminalInputCompletion
+    >(),
+    'native-terminal:selection': invoke<
+      import('../native-terminal-selection').NativeTerminalSelectionRequest,
+      import('../native-terminal-selection').NativeTerminalSelectionResponse
+    >(),
+    'native-terminal:query': invoke<
+      import('../native-terminal-query').NativeTerminalQueryRequest,
+      import('../native-terminal-query').NativeTerminalQueryResponse
+    >(),
+    'native-terminal:selection-read': invoke<
+      import('../native-terminal-selection').NativeTerminalSelectionReadRequest,
+      import('../native-terminal-selection').NativeTerminalSelectionResponse
+    >(),
+    'native-terminal:link': invoke<
+      import('../native-terminal-link').NativeTerminalLinkIntent,
+      import('../native-terminal-link').NativeTerminalLinkCapture
+    >(),
+    'native-terminal:link-read': invoke<
+      import('../native-terminal-selection').NativeTerminalSelectionReadRequest,
+      import('../native-terminal-link').NativeTerminalLinkActivation | undefined
+    >(),
     'pty:start': invoke<StartPtyRequest, StartPtyResponse>(),
   },
   send: {
-    'pty:write': payload<{ readonly id: string; readonly data: string }>(),
-    'pty:resize': payload<{
-      readonly id: string
-      readonly cols: number
-      readonly rows: number
-    }>(),
+    'native-terminal:query-cancel':
+      payload<import('../native-terminal-query').NativeTerminalQueryCancellation>(),
+    'native-terminal:selection-cancel':
+      payload<
+        import('../native-terminal-selection').NativeTerminalSelectionCancellation
+      >(),
+    'native-terminal:presentation-ack':
+      payload<NativeTerminalPresentationAcknowledgement>(),
     'pty:kill': payload<{ readonly id: string }>(),
     'terminal:paste-image': payload<{
       readonly id: string
@@ -226,6 +303,19 @@ export const terminalIpc = {
     'terminal:clipboard-write': payload<{ readonly text: string }>(),
   },
   event: {
+    'native-terminal:query-update':
+      payload<import('../native-terminal-query').NativeTerminalQueryUpdate>(),
+    'native-terminal:effect':
+      payload<import('../native-terminal-effects').NativeTerminalProductEvent>(),
+    'native-terminal:presentation-grant': payload<{
+      viewId: string
+      grant?: NativeTerminalViewGrant
+    }>(),
+    'native-terminal:presentation-pixels': payload<{
+      ticket: string
+      frame: NativeTerminalPixelFrame
+    }>(),
+    'native-terminal:presentation-status': payload<NativeTerminalPresentationStatus>(),
     'terminal:name-changed': payload<TerminalNameChanged>(),
     'terminal:command-requested': payload<TerminalCommandRequest>(),
     'terminal:command-revoked': payload<{ readonly ticket: string }>(),

@@ -94,7 +94,10 @@ jobs:
     needs: release-version-integrity
     if: always() && needs.release-version-integrity.result == 'skipped'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 60
+    env:
+      HVIR_NATIVE_TERMINAL_OZONE: x11
+      HVIR_NATIVE_TERMINAL_PRESENTATION: pixels
 
     steps:
       - name: Check out repository
@@ -106,13 +109,44 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Install native renderer prerequisites
+        run: sudo apt-get update && sudo apt-get install --yes pkg-config libegl-dev libgl1-mesa-dri xvfb
+
       - name: Install dependencies
         run: npm ci
+
+      - name: Prepare native Ghostty for Electron smoke
+        run: npm run native:prepare
+
+      - name: Allow sandboxed Electron user namespaces on restricted Ubuntu runners
+        run: |
+          restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -r "$restriction" && "$(<"$restriction")" == 1 ]]; then
+            electron="$GITHUB_WORKSPACE/node_modules/electron/dist/electron"
+            [[ -x "$electron" && "$electron" =~ ^/[a-zA-Z0-9_./-]+$ ]] || exit 1
+            # Mirror build/linux/hvir.apparmor for the unpackaged binary on this ephemeral VM.
+            sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile "hvir-ci-electron" "$electron" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
 
       - name: Run production Electron workflow
         env:
           HVIR_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/hvir-smoke-artifacts/production
-        run: xvfb-run -a npm run smoke
+        run: |
+          # Piped core handlers ignore RLIMIT_CORE and can hold deliberately
+          # crashed renderers open. Restore the hosted VM setting on exit.
+          ulimit -c 0
+          pattern=$(cat /proc/sys/kernel/core_pattern)
+          if [[ "$pattern" == '|'* ]]; then
+            trap 'printf "%s\n" "$pattern" | sudo tee /proc/sys/kernel/core_pattern >/dev/null' EXIT
+            echo core | sudo tee /proc/sys/kernel/core_pattern >/dev/null
+          fi
+          xvfb-run -a npm run smoke
 
       - name: Run development renderer Performance Timeline containment
         env:
@@ -138,7 +172,7 @@ jobs:
     needs: release-version-integrity
     if: always() && needs.release-version-integrity.result == 'skipped'
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository
@@ -152,6 +186,14 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Require macOS shader compiler
+        run: |
+          if ! xcrun metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcrun metal --version
+
+      - name: Prepare native Ghostty for Electron smoke
+        run: npm run native:prepare
 
       - name: Run focused unpackaged Electron scenarios
         env:

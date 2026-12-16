@@ -1,3 +1,4 @@
+import { registerNativeTerminalRuntimeIpc } from './ipc/features/native-terminal-runtime'
 import { MermaidRenderOwner } from './viewer/mermaid-render-owner'
 import { ElectronMermaidComputation } from './viewer/electron-mermaid-computation'
 import { registerMermaidIpc } from './ipc/features/mermaid'
@@ -20,6 +21,7 @@ import { registerProjectIpc } from './ipc/features/project'
 import { registerSessionsIpc } from './ipc/features/sessions'
 import { registerTerminalIpc } from './ipc/features/terminal'
 import { registerTerminalFilePasteIpc } from './ipc/features/terminal-file-paste'
+import { registerNativeTerminalPresentationIpc } from './ipc/features/native-terminal-presentation'
 import { registerWebPaneIpc } from './ipc/features/web-pane'
 import { ElectronClipboardFilePaste } from './terminal/electron-clipboard-file-paste'
 
@@ -52,6 +54,8 @@ export function registerIpcHandlers(
     registerWebPaneIpc(router, deps)
     registerTerminalIpc(router, deps)
     registerTerminalFilePasteIpc(router, new ElectronClipboardFilePaste())
+    registerNativeTerminalPresentationIpc(router, deps.nativeTerminalPresentation)
+    registerNativeTerminalRuntimeIpc(router, deps.nativeTerminals)
     router.assertComplete()
     return router
   } catch (error) {

@@ -501,6 +501,12 @@ export function SessionsOverview({
                                   role="listitem"
                                   aria-current={isSelected ? 'true' : undefined}
                                   aria-label={cardIdentity.accessibleName}
+                                  data-hvir-smoke-session={
+                                    typeof __HVIR_SMOKE_BUILD__ !== 'undefined' &&
+                                    __HVIR_SMOKE_BUILD__
+                                      ? row.handle
+                                      : undefined
+                                  }
                                   tabIndex={isSelected ? 0 : -1}
                                   ref={(element) => {
                                     if (element)

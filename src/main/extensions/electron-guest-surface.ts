@@ -33,6 +33,7 @@ interface SurfaceRecord {
   admittedWork: boolean
   owner?: RendererOwner
   lifecycle?: ExtensionGuestLifecycle
+  withdrawActiveDrawing?: () => void
   presentation?: Extract<ExtensionReply, { kind: 'presentation' }>
 }
 
@@ -390,7 +391,38 @@ export class ElectronExtensionGuestSurface implements ExtensionGuestSurfacePort 
               )
                 guest.setBackgroundThrottling(true)
             }
-            await command
+            let withdrawal: Promise<unknown> | undefined
+            if (restoreDrawing) {
+              record.withdrawActiveDrawing = () => {
+                if (withdrawal) return
+                // Chromium dispatches lifecycle commands in order. A withdrawn
+                // window can freeze while the active reply is still pending.
+                try {
+                  withdrawal = this.sendEngineCommand(
+                    record,
+                    guest,
+                    'Page.setWebLifecycleState',
+                    { state: 'frozen' },
+                  )
+                } catch (error) {
+                  withdrawal = Promise.reject(
+                    error instanceof Error
+                      ? error
+                      : new Error('Extension window withdrawal failed'),
+                  )
+                }
+                void withdrawal.catch(() => undefined)
+              }
+            }
+            try {
+              await command
+              if (withdrawal) {
+                attemptedState = 'frozen'
+                await withdrawal
+              }
+            } finally {
+              record.withdrawActiveDrawing = undefined
+            }
           } catch (error) {
             nativeRefusal = 'other'
             try {
@@ -612,6 +644,13 @@ export class ElectronExtensionGuestSurface implements ExtensionGuestSurfacePort 
     if (!record || record.guest?.isDestroyed()) return
     record.visible = visible
     record.lifecycle?.setVisible(visible)
+    if (
+      !visible &&
+      !record.admittedWork &&
+      record.owner &&
+      !this.windowVisible(record.owner)
+    )
+      record.withdrawActiveDrawing?.()
   }
 
   runnable(guestId: number, admitted: boolean): void {
@@ -628,10 +667,16 @@ export class ElectronExtensionGuestSurface implements ExtensionGuestSurfacePort 
       this.surfaces.get(record.view.id) !== record ||
       !record.lifecycle?.isActive ||
       !record.presentation ||
-      record.guest?.isDestroyed()
+      !record.guest ||
+      record.guest.isDestroyed() ||
+      record.guest.isCrashed()
     )
       return
-    record.guest?.send('extension-guest:reply', record.presentation)
+    // Activation may finish after the renderer frame has gone away but before
+    // WebContents destruction. A queued presentation belongs to that frame.
+    const frame = record.guest.mainFrame
+    if (frame.isDestroyed() || frame.detached) return
+    frame.send('extension-guest:reply', record.presentation)
     record.presentation = undefined
   }
 

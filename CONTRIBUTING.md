@@ -243,6 +243,9 @@ recovery never dispatches CI, merges PRs, closes issues or rewrites history.
 ## Develop locally
 
 Development requires Node 24 or newer; release CI uses Node 24.
+Native terminal branch setup and Ubuntu prerequisites are documented in
+[Native terminal development](docs/native-terminal-development.md). `npm ci` prepares
+the native dependency; `npm run dev` selects it automatically.
 
 ```sh
 npm ci
@@ -305,7 +308,7 @@ not launch Electron, require a display, or access the network.
 `terminal-move`, `workbench-layout`, `terminal-split`, `app-settings`, and `harness-profiles` groups in separate Electron processes with fresh project and user-data roots, then
 reports a result for every scheduled group. Direct single-process invocations require
 `HVIR_SMOKE_SCENARIO`; missing and invalid names fail with a selection diagnostic. Select one group locally with
-`npm run smoke:scenario -- <name>`; the complete name set is `pty-native`, `viewer-position`, `viewer-content`,
+`npm run smoke:scenario -- <name>`; the complete name set is `pty-native`, `native-terminal-workbench`, `viewer-position`, `viewer-content`,
 `git-workflow`, `workspace-remote`, `web-pane`, `extensions`, `agent-workbench`, `renderer-authority`, `platform-contracts`,
 `diagnostic-report-restart`, `renderer-recovery`, `sessions-projection`, `document-review`, `development-performance`,
 `terminal-presentation`, `terminal-lifecycle`, `native-host-worker`, `workbench-health`,
@@ -316,6 +319,17 @@ smoke:development-performance`; the restart scenario is reserved for the package
 fixture. `npm run smoke:macos` runs the focused PTY, viewer, Git, workspace/remote, web-pane,
 renderer-authority, platform-contract, renderer-recovery, terminal-presentation, and
 document-review, terminal-presentation, and terminal-lifecycle correctness groups.
+
+The `native-terminal-workbench` group is explicit and stays outside the default
+smoke groups. It uses the production sandbox and actual renderer/IPC/supervisor/ProjectHost
+path. See [the native development entry](docs/native-terminal.md#development-workbench-runtime)
+for the single Linux build/bind/qualify/manual sequence, trusted device/presentation selection,
+and required diagnostic artifacts. On macOS use
+`HVIR_NATIVE_TERMINAL_LIBRARY=/absolute/path/to/libghostty.dylib npm run smoke:native-terminal`.
+The receipt proves ANSI presentation, encoded keyboard input, acknowledged resize checked
+with `stty`, and retained output after exit. Linux software CI is compatibility evidence;
+Ubuntu24.04/NVIDIA is the first hardware desktop, with Intel and AMD still required.
+These development checks do not establish hardware or controlled performance acceptance.
 
 Viewer and Git evidence follows the same ownership rule. `viewer-position` proves CodeMirror
 virtualization, source/rendered/diff anchors, remounts, pending and empty diffs, scoped commands,
@@ -460,43 +474,9 @@ Use `npm run gauntlet` for the full release gate on a controlled machine; it inc
 [`docs/packaging.md`](docs/packaging.md) and
 [`docs/phase8-performance-gauntlet.md`](docs/phase8-performance-gauntlet.md).
 
-## Maintain the ghostty-web compatibility pin
+## Maintain libghostty
 
-The `Update ghostty-web compatibility artifact` workflow checks the public compatibility fork
-daily and by manual dispatch. It accepts only the newest immutable, published, non-prerelease
-`hvir-v<package-version>-<revision>` release with exactly one package tarball, checksum, and
-provenance record. Before changing a branch it verifies the release tag and source commit, every
-asset digest, the tarball checksum, provenance and package identity, npm lock integrity, a clean
-`npm ci`, and the existing terminal-runtime contract.
-
-Candidate installation and runtime checks run in an unprivileged preparation job that has no App
-credentials. A fresh publication job receives the short-lived App token, rechecks the exact base
-commit and pull-request state, independently revalidates the public immutable release, verifies
-the hashes and exact transformation of the fixed four-file candidate bundle, and publishes it
-without installing dependencies or executing candidate code.
-
-The workflow rebuilds `automation/ghostty-web-update` from current `main` and maintains at most
-one marked pull request. A newer release advances that same branch and pull request; closing an
-unwanted update suppresses that release until a newer one appears. Generated pull requests are
-the documented automated-dependency exception: they intentionally have no governing issue or
-closing relationship, never merge automatically, and pass through the ordinary pull-request,
-planning, verification, CodeQL, Electron, aggregate, branch-protection, and maintainer-review
-gates. Native
-packaging and assembly remain release-candidate gates.
-
-Repository administration must provide a dedicated GitHub App installed only on hvir. Grant the
-App repository metadata read, contents write, and pull-request write permissions only. Do not
-grant Actions, administration, secrets, environments, issue, or direct default-branch authority.
-Create a `ghostty-web-updates` environment restricted to `main`, put the App client ID in the
-`HVIR_GHOSTTY_WEB_APP_CLIENT_ID` environment variable, and put its private key in the
-`HVIR_GHOSTTY_WEB_APP_PRIVATE_KEY` environment secret. The workflow requests only the two write
-permissions from the short-lived installation token and revokes it at job cleanup.
-
-After provisioning or rotation, manually dispatch the workflow from `main`. When the fork's
-newest release is already pinned, a successful run must report a no-op without creating or
-changing a pull request. Missing credentials, malformed or transient release evidence, multiple
-owned pull requests, an incompatible artifact, or any candidate check fails closed without
-changing `main`.
+Use the [native build guide](docs/native-terminal-build.md) for pinned source, binding, patch and upgrade ownership.
 
 ## Protect the architecture
 

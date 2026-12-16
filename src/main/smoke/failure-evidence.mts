@@ -130,10 +130,6 @@ export const SMOKE_FAILURE_CHECKPOINTS = [
   'viewer-position-refresh-ready',
   'terminal-presentation-explicit-launch-awaiting',
   'terminal-presentation-explicit-launch-ready',
-  'terminal-presentation-engine-gestures-awaiting',
-  'terminal-presentation-engine-gestures-ready',
-  'terminal-presentation-engine-fit-awaiting',
-  'terminal-presentation-engine-fit-ready',
   'terminal-presentation-middle-click-close-awaiting',
   'terminal-presentation-middle-click-close-ready',
   'terminal-presentation-keyboard-awaiting',
@@ -162,14 +158,8 @@ export const SMOKE_FAILURE_CHECKPOINTS = [
   'terminal-presentation-hidden-reveal-ready',
   'terminal-presentation-focus-awaiting',
   'terminal-presentation-focus-ready',
-  'terminal-presentation-cursor-cadence-awaiting',
-  'terminal-presentation-cursor-cadence-ready',
   'terminal-presentation-input-awaiting',
   'terminal-presentation-input-ready',
-  'terminal-presentation-cursor-style-awaiting',
-  'terminal-presentation-cursor-style-ready',
-  'terminal-presentation-ligatures-awaiting',
-  'terminal-presentation-ligatures-ready',
   'terminal-presentation-context-menu-awaiting',
   'terminal-presentation-context-menu-ready',
   'terminal-presentation-typography-awaiting',
@@ -266,4 +256,28 @@ export function smokeCleanupResource(name: string): SmokeCleanupResource | null 
   return SMOKE_CLEANUP_RESOURCES.includes(name as SmokeCleanupResource)
     ? (name as SmokeCleanupResource)
     : null
+}
+
+export function smokeOwnedResourceEvidence(
+  win:
+    { isDestroyed(): boolean; readonly webContents: { readonly id: number } } | undefined,
+  supervisor: { list(): readonly unknown[] } | undefined,
+  watcherActive: boolean,
+  rendererResources: { currentOwner(id: number): { generation: number } },
+): SmokeOwnedResourceEvidence {
+  let rendererGeneration: number | null = null
+  if (win && !win.isDestroyed()) {
+    try {
+      rendererGeneration = rendererResources.currentOwner(win.webContents.id).generation
+    } catch {
+      // A revoked owner is represented by the closed null/false fields below.
+    }
+  }
+  return {
+    windowCount: win && !win.isDestroyed() ? 1 : 0,
+    ptyCount: supervisor?.list().length ?? 0,
+    watcherActive,
+    rendererOwnerActive: rendererGeneration !== null,
+    rendererGeneration,
+  }
 }

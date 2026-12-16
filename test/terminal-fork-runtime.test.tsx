@@ -6,17 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TerminalRuntimeRegistry } from '../src/renderer/src/terminal/terminal-runtime-registry'
 import { TerminalView } from '../src/renderer/src/terminal/TerminalView'
-import { ghosttyLifecycleRuntimeOptions as runtimeOptions } from './fixtures/ghostty-lifecycle-runtime-options'
-import { ghosttyState } from './fixtures/ghostty-terminal-pane-mock'
+import { terminalLifecycleRuntimeOptions as runtimeOptions } from './fixtures/terminal-lifecycle-runtime-options'
+import { paneState } from './fixtures/terminal-pane'
 
-vi.mock('ghostty-web', async () => {
-  const { ghosttyWebMock } = await import('./fixtures/ghostty-terminal-pane-mock')
-  return ghosttyWebMock
-})
+vi.mock(
+  '../src/renderer/src/terminal/terminal-pane-factory',
+  () => import('./fixtures/terminal-pane'),
+)
 
 describe('terminal fork runtime', () => {
   beforeEach(() => {
-    ghosttyState.instances.splice(0)
+    paneState.instances.splice(0)
     vi.stubGlobal(
       'ResizeObserver',
       class {

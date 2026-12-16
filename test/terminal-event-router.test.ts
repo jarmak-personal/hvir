@@ -238,6 +238,12 @@ interface MockTerminalEventHandlers extends TerminalEventHandlers {
 }
 
 class FakeHvirApi implements HvirApi {
+  readonly nativeTerminalPresentation = {
+    mount: vi.fn(),
+    unmount: vi.fn(),
+    setEligible: vi.fn(),
+    onStatus: vi.fn(() => () => undefined),
+  }
   rendererReady(): void {}
   resolveTerminalClipboardFilePaste(): string | undefined {
     return undefined
@@ -248,6 +254,7 @@ class FakeHvirApi implements HvirApi {
   }
   readonly diagnostics = {
     processSandboxed: true,
+    contextIsolated: true,
     recordRenderContainment: vi.fn(),
   }
   private readonly callbacks = new Map<IpcEventChannel, Set<(payload: unknown) => void>>()

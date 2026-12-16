@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EXTENSION_LIMITS } from '../src/shared/extensions/contract'
-import type { ExtensionGuestOwner } from '../src/main/extensions/guest-owner'
+import {
+  DEFAULT_EXTENSION_PRESENTATION,
+  type ExtensionGuestOwner,
+} from '../src/main/extensions/guest-owner'
 import {
   electron,
   deferred,
@@ -81,6 +84,70 @@ describe('Electron extension response, native teardown and closing capacity', ()
     expect(surface.foreground({ id: 99, generation })).toBe(false)
     expect(surface.windowVisible({ id: 99, generation })).toBe(false)
   })
+  it.each(['live', 'crashed', 'destroyed', 'detached'])(
+    'delivers a queued presentation only to a live guest frame (%s)',
+    async (state) => {
+      const data = await fixture()
+      try {
+        await turn()
+        data.surface.send(data.guest.id, {
+          kind: 'presentation',
+          presentation: DEFAULT_EXTENSION_PRESENTATION,
+        })
+        expect(data.guest.mainFrame.send).not.toHaveBeenCalled()
+        data.guest.isCrashed.mockReturnValue(state === 'crashed')
+        data.guest.mainFrame.isDestroyed.mockReturnValue(state === 'destroyed')
+        data.guest.mainFrame.detached = state === 'detached'
+        data.surface.visibility(data.guest.id, true)
+        await turn()
+        expect(data.guest.mainFrame.send).toHaveBeenCalledTimes(state === 'live' ? 1 : 0)
+        expect(data.guest.send).not.toHaveBeenCalled()
+      } finally {
+        await data.surface.destroy(data.view.id)
+      }
+    },
+  )
+  it.each([false, true])(
+    'withdraws a hidden guest during an active acknowledgement with admitted work %s',
+    async (admittedWork) => {
+      const pending = deferred<void>()
+      let visible = true
+      electron.windows.set(1, {
+        isDestroyed: () => false,
+        isVisible: () => visible,
+        isMinimized: () => false,
+      })
+      const data = await fixture((method, parameters) => {
+        if (method === 'Page.setWebLifecycleState' && parameters?.state === 'active')
+          return pending.promise
+        return Promise.resolve({ targetInfo: { targetId: 'target', type: 'webview' } })
+      })
+      try {
+        await turn()
+        data.surface.visibility(data.guest.id, true)
+        await turn()
+        expect(data.states()).toEqual(['frozen', 'active'])
+        expect(data.guest.getBackgroundThrottling()).toBe(true)
+
+        if (admittedWork) data.surface.runnable(data.guest.id, true)
+        visible = false
+        data.surface.visibility(data.guest.id, false)
+        data.surface.visibility(data.guest.id, false)
+        expect(data.states()).toEqual(
+          admittedWork ? ['frozen', 'active'] : ['frozen', 'active', 'frozen'],
+        )
+        expect(data.guest.getBackgroundThrottling()).toBe(true)
+
+        pending.resolve()
+        await turn()
+        expect(data.states().at(-1)).toBe(admittedWork ? 'active' : 'frozen')
+        expect(data.failed).not.toHaveBeenCalled()
+      } finally {
+        pending.resolve()
+        await data.surface.destroy(data.view.id)
+      }
+    },
+  )
   it('commit barrier releases observed bytes first, then activates only the exact committed main frame', async () => {
     let nativeCommitted = false
     const data = await fixture(

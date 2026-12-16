@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       source_sha:
-        description: Full merged release source commit SHA to package.
+        description: Full exact release source commit SHA to package.
         required: true
         type: string
       allow_merged_source:
@@ -44,7 +44,7 @@ jobs:
     environment: native-release-signing
 
     steps:
-      - name: Require an exact protected merged source
+      - name: Require an exact protected merged release source
         env:
           ALLOW_MERGED_SOURCE: ${{ inputs.allow_merged_source }}
           REF_TYPE: ${{ github.ref_type }}
@@ -55,7 +55,7 @@ jobs:
             exit 1
           fi
           if [ "$ALLOW_MERGED_SOURCE" != true ]; then
-            echo "::error::Signed packaging requires an explicitly selected merged source"
+            echo "::error::Release signing requires an explicitly selected merged source"
             exit 1
           fi
           if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -101,6 +101,24 @@ jobs:
           path: out/agent-client-downloads
       - name: Validate and assemble bundled client set
         run: node scripts/assemble-agent-clients.mts
+
+      - name: Download exact native terminal SDK
+        uses: actions/download-artifact@v8
+        with:
+          name: native-terminal-macos-arm64
+          path: out/native-download
+      - name: Download exact native terminal compiled bindings
+        uses: actions/download-artifact@v8
+        with:
+          name: native-terminal-bindings-macos-arm64
+          path: out/native-download
+      - name: Assemble exact bundled native terminal
+        run: |
+          mkdir out/native-sdk
+          tar -xf out/native-download/native-terminal-macos-arm64.tar.gz -C out/native-sdk
+          mkdir -p packages/native-terminal/build
+          tar -xf out/native-download/native-terminal-bindings-macos-arm64.tar.gz -C packages/native-terminal/build Release
+          node scripts/native-terminal/package.mts macos-arm64 out/native-sdk/artifact out/native-terminal
 
       - name: Require protected signing credentials
         env:
@@ -161,8 +179,14 @@ jobs:
           xcrun stapler staple "$package"
           xcrun stapler validate "$package"
 
+      - name: Move native developer inputs before installed acceptance
+        env:
+          HVIR_NATIVE_PACKAGE_ACCEPTANCE: '1'
+        run: node scripts/native-terminal/relocate-package-inputs.mts "$RUNNER_TEMP/native-package-inputs-unavailable"
+
       - name: Install, update, launch, and remove signed package
         env:
+          HVIR_NATIVE_PACKAGE_ACCEPTANCE: '1'
           HVIR_MACOS_PACKAGE_ACCEPTANCE: '1'
           HVIR_MACOS_PACKAGE_MODE: signed
           HVIR_MACOS_EXPECTED_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}

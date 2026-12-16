@@ -62,7 +62,9 @@ export async function ensureExplicitBareShellLaunch(
           const failure = active?.querySelector('.terminal-recovery-status')
             ?.textContent?.trim();
           if (failure) throw new Error('explicit Bare Shell failed: ' + failure);
-          return rows.length === 1 && surfaces.length === 1 && value.startsWith('pid ')
+          const engine = active?.querySelector('.native-terminal-pane');
+          return rows.length === 1 && surfaces.length === 1 && value.startsWith('pid ') &&
+            engine?.__hvirNativeTerminalAppearance?.applied && engine.querySelector('canvas')
             ? value
             : undefined;
         }, 'explicit Bare Shell did not become live');

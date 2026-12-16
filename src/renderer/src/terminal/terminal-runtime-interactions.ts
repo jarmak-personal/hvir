@@ -10,6 +10,7 @@ export class TerminalRuntimeInteractions {
   readonly search: TerminalSearchController
   private selected = false
   private pane?: TerminalPane
+  private selectionPane?: TerminalPane
   private readonly contextMenu: TerminalContextMenuOwner
 
   constructor(
@@ -37,7 +38,8 @@ export class TerminalRuntimeInteractions {
   }
 
   synchronizeAvailability(): void {
-    this.search.setAvailable(this.selected && this.canFocus())
+    if (!this.selected || !this.canFocus()) this.paneEvents.cancelNavigation()
+    this.search.setAvailable(Boolean(this.pane) && this.selected && this.canFocus())
   }
 
   attachSurface(container: HTMLElement): void {
@@ -51,34 +53,42 @@ export class TerminalRuntimeInteractions {
   }
 
   bind(pane: TerminalPane, ptyId: string): void {
-    this.pane = pane
-    this.search.bind(pane)
-    this.synchronizeAvailability()
+    if (pane.retained) {
+      this.pane = pane
+      this.search.bind(pane)
+      this.synchronizeAvailability()
+    }
+    this.selectionPane = pane
     this.contextMenu.bind(pane, ptyId, this.focusOwner, {
       clear: () => {
         this.search.close(false)
-        this.paneEvents.clear()
+        // Retained-native metadata is pruned by its ordered control fact.
+        if (!pane.retained) this.paneEvents.clear()
       },
       reset: () => {
         this.search.close(false)
-        this.paneEvents.clear()
+        if (!pane.retained) this.paneEvents.clear()
       },
     })
   }
 
   navigate(direction: TerminalSemanticRegionDirection): void {
     if (this.pane && this.selected && this.canFocus()) {
-      this.paneEvents.navigate(direction, this.pane)
+      void this.paneEvents.navigate(direction, this.pane)
     }
   }
 
-  retainedBufferChanged(): void {
-    this.search.retainedBufferChanged()
-  }
-
   revoke(clearRegions: boolean): void {
+    if (!clearRegions && this.selectionPane?.retained) {
+      this.search.close(false)
+      this.synchronizeAvailability()
+      return
+    }
     this.search.revoke()
-    this.contextMenu.revoke()
+    if (clearRegions || !this.selectionPane) {
+      this.contextMenu.revoke()
+      this.selectionPane = undefined
+    }
     this.pane = undefined
     if (clearRegions) this.paneEvents.clear()
   }

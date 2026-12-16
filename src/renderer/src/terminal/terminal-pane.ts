@@ -1,22 +1,11 @@
-/**
- * `TerminalPane` — the terminal seam (ADR-003).
- *
- * The terminal is a swappable pane, never the foundation. Everything above this
- * interface is engine-agnostic; the concrete implementation (ghostty-web, then
- * native libghostty) lands in Phase 2. Because ghostty-web is xterm.js-API
- * compatible, this shape stays close to that mental model.
- *
- * Concrete engines implement this interface; the Phase 2 spike uses
- * ghostty-web in `ghostty-terminal-pane.ts`.
- */
-
-import type { Disposer } from '../../../shared'
-
-export interface TerminalSize {
-  readonly cols: number
-  readonly rows: number
-}
-
+import type { Disposer, HostPath } from '../../../shared'
+import type { TerminalRetainedQueryCapability } from './terminal-retained-query'
+export type {
+  TerminalRetainedQueryCapability,
+  TerminalRetainedQuery,
+  TerminalRetainedOccurrence,
+  TerminalRetainedQuerySnapshot,
+} from './terminal-retained-query'
 export interface TerminalColorTheme {
   readonly background: string
   readonly foreground: string
@@ -58,13 +47,11 @@ export interface TerminalCursorDefaults {
 
 export type TerminalPresentation = 'visible' | 'hidden'
 
-/** Why the terminal engine produced bytes for its PTY-facing data channel. */
-export type TerminalPaneDataSource = 'user' | 'terminal-response'
-
 export type TerminalEventScreen = 'normal' | 'alternate'
 
 export interface TerminalEventProvenance {
   readonly id: number
+  readonly boundaryId?: string
   readonly screen: TerminalEventScreen
   readonly row: number
   readonly column: number
@@ -74,34 +61,6 @@ export interface TerminalEventLocation {
   readonly screen: TerminalEventScreen
   readonly row: number
   readonly column: number
-}
-
-export interface TerminalRetainedBufferRange {
-  /** Opaque occurrence identity scoped to one query; coordinates are never identity. */
-  readonly id: number
-  /** First-materialization endpoints; resolve through the query before using coordinates. */
-  readonly start: Readonly<{ row: number; column: number }>
-  readonly end: Readonly<{ row: number; column: number }>
-}
-
-/** One pane-owned live query with finite result updates and authenticated ranges. */
-export interface TerminalRetainedBufferSearch {
-  readonly query: string
-  readonly caseSensitive: boolean
-  readonly matches: readonly TerminalRetainedBufferRange[]
-  readonly pending: boolean
-  /** Revoked by reflow/reset; an engine unable to preserve identity must set this. */
-  readonly invalidated: boolean
-  /** Query-owned subscription, revoked with the result. */
-  onUpdate(listener: () => void): () => void
-  /** Resolve current coordinates, or fail after overwrite/eviction/revocation. */
-  resolve(match: TerminalRetainedBufferRange): TerminalRetainedBufferRange | undefined
-  clearReveal(): void
-  /** Reveal a current match without mutating terminal selection. */
-  reveal(match: TerminalRetainedBufferRange): boolean
-  /** Extract exact plain text, or fail closed for stale/foreign ranges. */
-  extract(match: TerminalRetainedBufferRange): string | undefined
-  dispose(): void
 }
 
 export type TerminalSemanticAction =
@@ -161,6 +120,7 @@ export type TerminalEvent =
   | { readonly type: 'title'; readonly title: string }
   | { readonly type: 'working-directory'; readonly uri: string }
   | { readonly type: 'bell' }
+  | { readonly type: 'semantic-gap'; readonly controlCutoff?: number }
   | {
       readonly type: 'notification'
       readonly source: TerminalNotificationSource
@@ -195,83 +155,42 @@ export type TerminalEvent =
       readonly data: string
     }
 
-export type TerminalLinkActivation =
+export type TerminalLinkActivation = { readonly workspaceRoot?: HostPath } & (
   | { readonly kind: 'file'; readonly target: string }
   | { readonly kind: 'loopback-http'; readonly target: string }
+)
 
-export interface TerminalPaneEvents {
-  /** User input or parser-owned protocol replies that must be written to the PTY. */
-  onData(cb: (data: string, source: TerminalPaneDataSource) => void): Disposer
-  /** Explicit clipboard-paste gesture; policy remains outside the swappable pane. */
-  onClipboardPaste(cb: (fallbackData: string) => void): Disposer
-  /** Parser-owned terminal semantics; consumers retain all product authority. */
-  onEvent(cb: (event: TerminalEvent) => void): Disposer
-  /** The pane's own resize (cols/rows), e.g. from a layout change. */
-  onResize(cb: (size: TerminalSize) => void): Disposer
-  /** A user explicitly activated a typed link rendered by the terminal. */
-  onLink(cb: (activation: TerminalLinkActivation) => void): Disposer
+/** Async selection capability; engine text stays at the command-time owner. */
+export interface TerminalSelectionCapability {
+  status(signal?: AbortSignal): Promise<{ hasSelection: boolean }>
+  read(signal?: AbortSignal): Promise<string | undefined>
+  selectAll(signal?: AbortSignal): Promise<void>
+  clear(signal?: AbortSignal): Promise<void>
+  reset(signal?: AbortSignal): Promise<void>
 }
 
+/** Retained terminal surface. The PTY and parser stay with their process owners. */
 export interface TerminalPane {
-  /** Attach the pane to a DOM container and begin rendering. */
-  mount(container: HTMLElement): void
-  /** Move the retained render surface without resetting its VT buffer. */
-  reparent(container: HTMLElement): void
-  /** Tear down, releasing the render surface and all listeners. */
-  dispose(): void
-  /** Write PTY output into the pane. */
-  write(data: string): void
-  /** Resize the terminal grid. */
-  resize(cols: number, rows: number): void
-  /** Update colors without remounting or restarting the PTY. */
-  setTheme(theme: TerminalColorTheme): void
-  /** Update text presentation; visible panes refit, hidden panes defer until reveal. */
-  setTypography(typography: TerminalTypography): void
-  /** Update parser defaults without replacing effective application cursor state. */
-  setCursorDefaults(defaults: TerminalCursorDefaults): void
-  /** Enable or disable compatible text shaping without changing the terminal grid. */
-  setLigatures(enabled: boolean): void
-  /** Start or stop visible engine work without changing the live terminal state. */
-  setPresentation(presentation: TerminalPresentation): void
-  /** Force the current grid to repaint without changing PTY geometry. */
-  redraw(): void
-  /** Resolve retained semantic provenance, or fail closed after eviction/reset. */
-  resolveEventProvenance(
-    provenance: TerminalEventProvenance,
-  ): TerminalEventLocation | undefined
-  /** Report the screen whose retained rows are currently presented. */
-  activeEventScreen(): TerminalEventScreen
-  /** Reveal a retained event on the currently presented screen without selecting text. */
-  revealEventLocation(location: TerminalEventLocation): boolean
-  /** Search this pane's retained normal buffer through its bounded engine primitive. */
-  searchRetainedBuffer(
-    query: string,
-    options: Readonly<{ caseSensitive: boolean; signal?: AbortSignal }>,
-  ): Promise<TerminalRetainedBufferSearch>
-  /** Cancel the current query and revoke its ranges. */
-  cancelRetainedBufferSearch(): void
-  /** Capture an authenticated boundary at the current parser cursor. */
-  captureRetainedBufferBoundary(): TerminalEventProvenance | undefined
-  /** Extract exact plain text for one authenticated half-open semantic range. */
-  extractRetainedBufferRange(
-    start: TerminalEventProvenance,
-    end: TerminalEventProvenance,
-    options?: Readonly<{ signal?: AbortSignal }>,
-  ): Promise<string>
-  /** Cancel the current exact semantic-range extraction. */
-  cancelRetainedBufferExtraction(): void
-  /** Report whether this exact pane owns a text selection. */
-  hasSelection(): boolean
-  /** Read this exact pane's selected plain text without acquiring clipboard authority. */
-  getSelection(): string
-  /** Paste plain text through the engine's native bracketed-paste behavior. */
+  setAppearance(
+    appearance: import('../../../shared/native-terminal-appearance').NativeTerminalAppearance,
+  ): void
+  readonly retained?: TerminalRetainedQueryCapability
+  readonly selection: TerminalSelectionCapability
   paste(data: string): void
-  /** Select all retained text owned by this pane. */
-  selectAll(): void
-  /** Clear visible cells and retained scrollback without writing to the PTY. */
-  clear(): void
-  /** Reset client-side terminal state without replacing the pane or PTY. */
-  reset(): void
+  mount(container: HTMLElement): void
+  reparent(container: HTMLElement): void
+  setPresentation(presentation: TerminalPresentation): void
   focus(): void
-  readonly events: TerminalPaneEvents
+  dispose(): void
+  viewport(): {
+    width: number
+    height: number
+    backingScale: number
+    appearance?: import('../../../shared/native-terminal-appearance').NativeTerminalAppearance
+  }
+  bind(sessionId: string): Promise<void>
+  setReadonly(): void
+  onInput(listener: (text: string) => void): Disposer
+  onLink?(listener: (link: TerminalLinkActivation) => void): Disposer
+  onEffect?(listener: (event: TerminalEvent) => void): Disposer
 }

@@ -1,6 +1,7 @@
 import { verifyExtensionSourceTrash } from './extension-source-trash'
 import { verifyExtensionOutputTransfer } from './extension-output-transfer'
 import { extensionSettingsControls } from './extension-settings-controls'
+import { requestExtensionGuest as publicRequest } from './extension-guest-request'
 import { verifySkillagerExtension } from './skillager-extension'
 import { verifySkillagerManagement } from './skillager-management'
 import { verifyExtensionPresentationUi } from './extension-presentation-ui'
@@ -56,13 +57,14 @@ export async function verifyExtensionScenario(
     'mode' | 'extensions' | 'rendererResources' | 'htmlPreviews'
   >,
   host: ProjectHost,
-  sources: { readonly context: LiveSessionMetadataSources },
+  context: LiveSessionMetadataSources,
+  supervisor: PtySupervisor,
 ): Promise<boolean> {
   const { mode, extensions, rendererResources: scopes } = ports
   if (mode !== 'extensions') return false
   await verifyCombinedDocumentProtocols(ports.htmlPreviews)
   await focusSmokeWindow(win)
-  await extensions.start(host, sources.context, {
+  await extensions.start(host, context, {
     local: host,
     hostById: (id) => (id === host.hostId ? host : undefined),
     listHosts: () => [
@@ -95,7 +97,7 @@ export async function verifyExtensionScenario(
     })
   )
     return true
-  const project = sources.context.projectState()
+  const project = context.projectState()
   if (process.env['HVIR_SOURCE_TRASH_SMOKE'] === '1') {
     await click(win, 'Open settings')
     await click(win, 'Extensions')
@@ -457,7 +459,7 @@ export async function verifyExtensionScenario(
     guest: guestFor,
   })
   await reportParentFocus('after-package-teardown')
-  await verifyExtensionContributions(win, extensions, scopes, host, source, {
+  await verifyExtensionContributions(win, extensions, scopes, host, source, supervisor, {
     click: (name) => click(win, name),
     wait: waitFor,
     guest: guestFor,
@@ -472,8 +474,8 @@ export async function verifyExtensionScenario(
     extensions,
     host,
     {
-      id: sources.context.projectState().activeWorkspaceId,
-      root: sources.context.projectState().root,
+      id: context.projectState().activeWorkspaceId,
+      root: context.projectState().root,
     },
     { click: (name) => click(win, name), wait: waitFor, guest: guestFor },
   )
@@ -482,8 +484,8 @@ export async function verifyExtensionScenario(
     extensions,
     host,
     {
-      id: sources.context.projectState().activeWorkspaceId,
-      root: sources.context.projectState().root,
+      id: context.projectState().activeWorkspaceId,
+      root: context.projectState().root,
     },
     { click: (name) => click(win, name), wait: waitFor, guest: guestFor },
   )
@@ -506,20 +508,6 @@ export async function verifyExtensionScenario(
       }),
     )
   }
-}
-
-async function publicRequest(
-  guest: WebContents,
-  id: string,
-  capability: string,
-): Promise<{ ok?: boolean; error?: string; value?: unknown }> {
-  return guest.executeJavaScript(`new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Public extension request timed out')), 2000);
-    const unsubscribe = window.hvirExtension.onMessage(message => {
-      if (message.kind === 'result' && message.id === ${JSON.stringify(id)}) { clearTimeout(timer); unsubscribe(); resolve(message) }
-    });
-    window.hvirExtension.send({kind:'request',id:${JSON.stringify(id)},capability:${JSON.stringify(capability)}});
-  })`) as Promise<{ ok?: boolean; error?: string; value?: unknown }>
 }
 
 async function verifyPresentation(win: BrowserWindow, guest: WebContents): Promise<void> {

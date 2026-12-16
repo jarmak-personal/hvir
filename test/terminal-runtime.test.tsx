@@ -28,8 +28,6 @@ function options(
     position: 0,
     active: true,
     presentation: 'visible',
-    modifiedKeyProtocol: 'csi-u',
-    metaEnterAliasesControl: false,
     composerSubmitMode: 'enter',
     theme: terminalThemeForAppearance('dark'),
     typography: { fontFamily: 'ui-monospace, monospace', fontSize: 13 },
@@ -88,6 +86,7 @@ describe('TerminalRuntimeRegistry', () => {
     const runtimeOptions = options(localPath('/repo'), 'disconnected')
     const runtime = new TerminalRuntimeRegistry().acquire(runtimeOptions)
     const container = document.createElement('div')
+    document.body.append(container)
 
     runtime.attach(container)
     runtime.focus()
@@ -95,6 +94,7 @@ describe('TerminalRuntimeRegistry', () => {
     expect(runtimeOptions.onFocus).toHaveBeenCalledOnce()
 
     runtime.detach(container)
+    container.remove()
     runtime.focus()
 
     expect(runtimeOptions.onFocus).toHaveBeenCalledOnce()

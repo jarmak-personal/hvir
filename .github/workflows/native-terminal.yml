@@ -1,0 +1,774 @@
+name: Native terminal dependency
+
+on:
+  pull_request:
+    branches: [main, 'epic/**']
+    paths:
+      - scripts/native-terminal/**
+      - packages/native-terminal/**
+      - src/main/terminal/native-terminal-*
+      - src/main/terminal/terminal-application.ts
+      - src/workers/native-terminal-*
+      - src/shared/native-terminal*
+      - src/shared/ui-responsiveness-budget.ts
+      - src/main/worker-host.ts
+      - src/preload/native-terminal-*
+      - src/preload/index.ts
+      - src/renderer/src/terminal/native-terminal-*.ts
+      - src/renderer/src/terminal/terminal-runtime*.ts
+      - src/renderer/src/terminal/terminal-pane*.ts
+      - src/main/pty/pty-supervisor.ts
+      - src/main/pty/pty-contract.ts
+      - src/main/pty/pty-session-lifetime.ts
+      - src/main/pty/pty-stream-attachment.ts
+      - src/main/pty/pty-terminal-output.ts
+      - src/main/project-host/project-host.ts
+      - src/main/project-host/local-host.ts
+      - src/main/project-host/ssh-host.ts
+      - src/main/smoke/native-terminal-workbench.ts
+      - src/main/ipc/features/native-terminal-runtime.ts
+      - scripts/run-smoke.sh
+      - src/main/ipc/features/native-terminal-presentation.ts
+      - src/main/ipc/authority-router.ts
+      - src/main/ipc/authority-channel-policy.ts
+      - src/main/renderer-resource-scopes.ts
+      - src/shared/ipc/terminal.ts
+      - electron.vite.config.ts
+      - package.json
+      - package-lock.json
+      - .github/workflows/native-terminal.yml
+      - .github/workflows/native-terminal-packages.yml
+      - .github/workflows/macos-package-release.yml
+      - electron-builder.yml
+      - build/native/**
+      - scripts/installed-*-probe.mts
+      - scripts/run-*-package-smoke.sh
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-terminal-${{ inputs.source_sha || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Native dependency (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-22.04
+          - target: linux-arm64
+            os: ubuntu-22.04-arm
+          - target: macos-arm64
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Prepare Linux EGL development prerequisite
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libegl-dev libgl1-mesa-dri gdb xvfb
+          dpkg-query -W pkg-config libegl-dev libegl1 libgl1-mesa-dri gdb
+          gdb --version
+          if test -r /proc/sys/kernel/yama/ptrace_scope; then
+            echo "Linux ptrace_scope (read-only diagnostic prerequisite):"
+            cat /proc/sys/kernel/yama/ptrace_scope
+          fi
+      - name: Require macOS shader compiler
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcrun metal --version
+          xcrun --find metallib
+      - name: Build exact source and verify native loader, facade and completed frames
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          node scripts/native-terminal/build.mts "$TARGET" "$RUNNER_TEMP/hvir-native-build"
+          node scripts/native-terminal/check.mts "$TARGET" "$RUNNER_TEMP/hvir-native-build/artifact"
+          node - "$RUNNER_TEMP/hvir-native-build/artifact/facade-proof.json" <<'NODE'
+          const assert = require('node:assert/strict');
+          const proof = require(process.argv[2]);
+          assert(proof.idleObservationMs >= 1200);
+          assert(proof.idleCompletedFrames <= 4);
+          assert(proof.idlePolls >= 100);
+          assert.equal(proof.idleCpuReadback, false);
+          assert.equal(proof.cursorObservationMs, 1300);
+          assert(proof.cursorCompletedFrames >= 2);
+          if (proof.frameKind === 1 || proof.frameKind === 3)
+            assert.equal(proof.cursorPixelsChecked, true);
+          NODE
+      - name: Install pinned Electron and build binding snapshots
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          npm ci
+          node scripts/native-terminal/bindings.mts "$TARGET" "$RUNNER_TEMP/hvir-native-build/artifact" "$RUNNER_TEMP/hvir-native-bindings"
+          node scripts/native-terminal/resource-probe.mts packages/native-terminal/build/Release/resource-probe 2>&1 | tee "$RUNNER_TEMP/hvir-native-bindings/resource-proof.jsonl"
+          npx electron-vite build --mode native-terminal-probe
+      - name: Prove actual utility and Electron boundary on macOS
+        if: runner.os == 'macOS'
+        run: |
+          node scripts/native-terminal/run-electron-probe.mts --library="$RUNNER_TEMP/hvir-native-build/artifact/libghostty.dylib" 2>&1 | tee "$RUNNER_TEMP/hvir-native-bindings/electron-proof.jsonl"
+      - name: Prove Linux utility and resource mechanics with explicit hardware gate
+        if: runner.os == 'Linux'
+        run: |
+          HVIR_NATIVE_TERMINAL_OZONE=x11 xvfb-run -a node scripts/native-terminal/run-electron-probe.mts --library="$RUNNER_TEMP/hvir-native-build/artifact/ghostty-internal.so" 2>&1 | tee "$RUNNER_TEMP/hvir-native-bindings/electron-proof.jsonl"
+      - name: Prove production canvas and explicit pixel compatibility
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            HVIR_NATIVE_TERMINAL_OZONE=x11 xvfb-run -a node scripts/native-terminal/run-electron-probe.mts --presenter --library="$RUNNER_TEMP/hvir-native-build/artifact/ghostty-internal.so" 2>&1 | tee "$RUNNER_TEMP/hvir-native-bindings/presenter-gpu.jsonl"
+            HVIR_NATIVE_TERMINAL_OZONE=x11 xvfb-run -a node scripts/native-terminal/run-electron-probe.mts --presenter --compatibility --library="$RUNNER_TEMP/hvir-native-build/artifact/ghostty-internal.so" 2>&1 | tee "$RUNNER_TEMP/hvir-native-bindings/presenter-pixels.jsonl"
+          else
+            node scripts/native-terminal/run-electron-probe.mts --presenter --library="$RUNNER_TEMP/hvir-native-build/artifact/libghostty.dylib" 2>&1 | tee "$RUNNER_TEMP/hvir-native-bindings/presenter-gpu.jsonl"
+            node scripts/native-terminal/run-electron-probe.mts --presenter --compatibility --library="$RUNNER_TEMP/hvir-native-build/artifact/libghostty.dylib" 2>&1 | tee "$RUNNER_TEMP/hvir-native-bindings/presenter-pixels.jsonl"
+          fi
+          node - "$RUNNER_TEMP/hvir-native-bindings" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          for (const mode of ['gpu', 'pixels']) {
+            const records = fs.readFileSync(`${process.argv[2]}/presenter-${mode}.jsonl`, 'utf8')
+              .split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+              .filter(value => value.nativePresenter === 'passed');
+            assert.equal(records.length, 1);
+            const proof = records[0];
+            assert.equal(proof.requestedPresentation, mode === 'pixels' ? 'pixels' : 'auto');
+            if (mode === 'pixels' || process.env.RUNNER_OS !== 'Linux')
+              assert.equal(proof.mode, `native-${mode}`);
+            else assert(['native-gpu', 'native-pixels'].includes(proof.mode));
+            assert.equal(proof.receiverSandboxed, true);
+            assert.equal(proof.receiverContextIsolated, true);
+            assert.equal(proof.finalUtilityExit, true);
+            assert.equal(proof.hardwareGpuQualified, false);
+            assert.equal(proof.controlledCapacityQualified, false);
+            assert.equal(proof.orientationQualified, true);
+            assert.equal(proof.stack.actualOzoneBackend, 'unknown');
+            assert(proof.stack.devices.length <= 16);
+            if (process.env.RUNNER_OS === 'Linux') {
+              assert.equal(proof.nativeRenderer.available, true);
+              assert.equal(proof.stack.successfulExplicitSelection.backend, 'x11');
+              assert.equal(proof.producerCompletion, 'gl-finish-before-export');
+            }
+            assert(proof.colorMaximumDifference <= 4);
+            assert(proof.mainMaxGapMs <= 500);
+            assert.equal(proof.responsivenessMaximumInclusiveMs, 500);
+            for (const loop of [proof.responsiveness.main, proof.responsiveness.renderer]) {
+              assert(loop.samples >= 2);
+              assert(loop.p99Ms >= 0 && loop.p99Ms <= loop.maxMs && loop.maxMs <= 500);
+            }
+            if (proof.mode === 'native-gpu') {
+              assert.equal(proof.contextLossReported, true);
+              assert.equal(proof.contextLossNativeOccluded, true);
+              assert.equal(proof.occludedCompletedFrames, 0);
+              assert(proof.occludedFeeds >= 10);
+            }
+            if (proof.mode === 'native-gpu') {
+              assert.equal(proof.routineGpuReadbacks, 0);
+              assert.equal(proof.nativePixelFrames, 0);
+            }
+            else {
+              assert(proof.frameCopies > 0);
+              const extent = proof.compatibilityExtent;
+              assert(extent && extent.grant);
+              assert.equal(extent.grant.width, 2050);
+              assert.equal(extent.grant.height, 2048);
+              assert.equal(extent.stride, extent.grant.width * 4);
+              assert.equal(extent.byteLength, extent.stride * extent.grant.height);
+              assert.equal(proof.compatibilitySampleUploadBytes, extent.byteLength);
+              assert(proof.compatibilitySampleUploadBytes > 16 * 1024 * 1024);
+              assert.equal(proof.compatibilityInvalidExtentRefused, true);
+            }
+          }
+          NODE
+      - name: Require the completed Electron proof receipt
+        run: |
+          node - "$RUNNER_TEMP/hvir-native-bindings/electron-proof.jsonl" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const records = fs.readFileSync(process.argv[2], 'utf8').split('\n')
+            .filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+            .filter(value => value.nativeUtilityBoundary === 'passed');
+          assert.equal(records.length, 1, 'completed native Electron proof receipt required');
+          const proof = records[0];
+          assert.equal(proof.hardwareGpuQualified, false);
+          assert.equal(proof.receiverSandboxed, true);
+          assert.equal(proof.receiverContextIsolated, true);
+          if (proof.gpuImport === 'passed') {
+            assert.equal(proof.appLifetimeQuarantines, 1);
+            assert.equal(proof.quarantineReclaimedBeforeExit, false);
+            assert.equal(proof.timeoutQuarantine, 'passed-producer-retired-with-late-consumer-quarantined');
+            assert.deepEqual(proof.producerRetirementRecovery, {freshFrames: 6, retainedConsumerChecks: 6, frameCopies: 0, sameNativeEpoch: true});
+            assert.equal(proof.releasedReceipts, 9);
+          }
+          assert(Array.isArray(proof.frames));
+          for (const frame of proof.frames) {
+            assert.equal(frame.readbackWorker, true);
+            assert.equal(frame.cloneClosedBeforeReply, true);
+          }
+          assert(proof.mainBeats > 0 && proof.rendererBeats > 0);
+          assert.equal(proof.responsivenessExcludesFaultPhases, true);
+          assert.equal(proof.controlledCapacityQualified, false);
+          assert.deepEqual(proof.responsivenessPolicy, {
+            maximumInclusiveMs: 500, minimumSamplesPerLoop: 2,
+          });
+          assert.deepEqual(proof.responsiveness.map(value => value.phase), ['native', 'transfer']);
+          for (const phase of proof.responsiveness) for (const loop of [phase.main, phase.renderer]) {
+            assert(Number.isInteger(loop.samples) && loop.samples >= 2);
+            assert(Number.isFinite(loop.p99Ms) && loop.p99Ms >= 0);
+            assert(Number.isFinite(loop.maxMs) && loop.maxMs >= loop.p99Ms && loop.maxMs <= 500);
+          }
+          assert.equal(proof.mainImportMaximumInclusiveMs, 500);
+          assert(Array.isArray(proof.importTimesMs));
+          if (proof.gpuImport === 'passed') assert(proof.importTimesMs.length > 0);
+          for (const value of proof.importTimesMs)
+            assert(Number.isFinite(value) && value >= 0 && value <= 500);
+          assert.equal(proof.mainImportMaxMs, Math.max(0, ...proof.importTimesMs));
+          NODE
+      - name: Qualify the ordinary native workbench runtime
+        id: native_workbench
+        timeout-minutes: 5
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          # Synthetic fixtures only: retain actual native primary-face INFO diagnostics.
+          GHOSTTY_LOG: stderr
+          # Fault-window stages are diagnostic evidence, never paired timing samples.
+          HVIR_NATIVE_IMPORT_DIAGNOSTIC_WINDOW: '1'
+        run: |
+          npm run build:smoke
+          # Keep diagnostic stderr out of the machine-readable proof stream.
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            HVIR_NATIVE_TERMINAL_ISOLATED_CLIPBOARD=1 HVIR_NATIVE_TERMINAL_OZONE=x11 HVIR_NATIVE_TERMINAL_LIBRARY="$RUNNER_TEMP/hvir-native-build/artifact/ghostty-internal.so" \
+              xvfb-run -a node scripts/run-smoke-scenarios.mts native-terminal-workbench \
+              | tee "$RUNNER_TEMP/hvir-native-bindings/workbench-proof.jsonl"
+          else
+            HVIR_NATIVE_TERMINAL_LIBRARY="$RUNNER_TEMP/hvir-native-build/artifact/libghostty.dylib" \
+              node scripts/run-smoke-scenarios.mts native-terminal-workbench \
+              | tee "$RUNNER_TEMP/hvir-native-bindings/workbench-proof.jsonl"
+          fi
+          node - "$RUNNER_TEMP/hvir-native-bindings/workbench-proof.jsonl" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const prefix = 'HVIR_NATIVE_WORKBENCH_OK ';
+          const records = fs.readFileSync(process.argv[2], 'utf8').split('\n')
+            .filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)));
+          assert.equal(records.length, 1);
+          const proof = records[0];
+          const modeSelector = process.env.HVIR_CAPACITY_PERFORMANCE_GATE;
+          assert(modeSelector === undefined || modeSelector === '' || modeSelector === 'controlled');
+          const expectedPerformanceMode = modeSelector === 'controlled' ? 'controlled' : 'evidence';
+          const performanceProof = proof.performance;
+          assert(performanceProof && typeof performanceProof === 'object');
+          assert(Array.isArray(performanceProof.phases));
+          assert.equal(performanceProof.mode, expectedPerformanceMode);
+          assert.equal(performanceProof.maximumInclusiveMs, 500);
+          assert.equal(performanceProof.controlledCapacityQualified, false);
+          assert.equal(proof.platform, process.env.RUNNER_OS === 'Linux' ? 'linux' : 'darwin');
+          assert.equal(proof.actualWorkbench, true);
+          assert.equal(proof.resizeControl, 'terminal-rail');
+          if (process.env.RUNNER_OS === 'Linux')
+            assert.equal(proof.stack.successfulExplicitSelection.backend, 'x11');
+          assert.equal(proof.rendererSandboxed, true);
+          assert.equal(proof.rendererContextIsolated, true);
+          assert.equal(proof.supervisorSpawns, 1);
+          for (const field of ['nativeInstanceMatched', 'parserMarker', 'retainedExitTail', 'rendererCanvas', 'nativeEncodedKeyboard'])
+            assert.equal(proof[field], true);
+          assert(proof.capturedAnsiRedPixels >= 500);
+          assert(proof.resizeAcknowledgedByStty.rows > 0 && proof.resizeAcknowledgedByStty.columns > 0);
+          assert.equal(proof.development, true);
+          assert.equal(proof.hardwareQualified, false);
+          const lifetime = proof.nativeLifetimes;
+          for (const field of ['samePty', 'sameNativeState', 'hiddenOutput', 'realSessionsHandoff'])
+            assert.equal(lifetime[field], true);
+          assert.equal(lifetime.realHostQualified, false);
+          assert.equal(lifetime.hiddenInputRefusals, 3);
+          assert.equal(lifetime.cycles.length, 3);
+          for (let index = 0; index < lifetime.cycles.length; index++) {
+            const cycle = lifetime.cycles[index];
+            assert.equal(cycle.cycle, index);
+            assert.equal(cycle.canvases, 1);
+            assert.equal(cycle.queuedReplyBytes, 0);
+            assert(Number.isSafeInteger(cycle.serial) && cycle.serial > 0);
+            if (index) assert(cycle.serial > lifetime.cycles[index - 1].serial);
+          }
+          const failure = proof.nativeFailureLifetimes;
+          for (const field of ['explicitRestart', 'readonlyInstanceRetired', 'splitClosed', 'documentReplacement', 'oldOwnerRejected',
+            'samePtyOnDocumentReplacement', 'rejectedRefit', 'noReplacementGrantOnRefusal',
+            'mainUnavailableCanResume', 'staleFailureIgnored', 'nativeHostLoss',
+            'lostReadRejected', 'explicitClose', 'explicitHostRecovery']) assert.equal(failure[field], true);
+          const replacement = failure.replacement;
+          assert(replacement && ['drawn', 'quarantined'].includes(replacement.outcome));
+          const expected = replacement.expected, observed = replacement.observed;
+          const positive = value => Number.isSafeInteger(value) && value > 0;
+          const named = value => typeof value === 'string' && value.length > 0;
+          for (const field of ['sessionId', 'instanceId', 'handle']) assert(named(expected[field]));
+          assert(named(expected.providerId));
+          assert(expected.profileId === null || named(expected.profileId));
+          assert(named(expected.workspaceRoot.hostId) && named(expected.workspaceRoot.path));
+          for (const field of ['pid', 'ownerId', 'previousOwnerGeneration']) assert(positive(expected[field]));
+          assert.equal(observed.owner.id, expected.ownerId);
+          assert(positive(observed.owner.generation) && observed.owner.generation > expected.previousOwnerGeneration);
+          assert.equal(observed.retained.id, expected.sessionId);
+          assert.equal(observed.retained.instanceId, expected.instanceId);
+          assert.equal(observed.retained.pid, expected.pid);
+          assert.equal(observed.native.handle, expected.handle);
+          assert.equal(observed.native.instanceId, expected.instanceId);
+          assert.deepEqual(observed.native.workspaceRoot, expected.workspaceRoot);
+          assert.deepEqual(observed.retained.workspaceRoot, expected.workspaceRoot);
+          assert.equal(observed.retained.providerId, expected.providerId);
+          assert.equal(observed.retained.profileId, expected.profileId);
+          for (const state of [observed.retained, observed.native]) {
+            assert.equal(state.ownerId, observed.owner.id);
+            assert.equal(state.ownerGeneration, observed.owner.generation);
+          }
+          for (const field of ['retiring', 'unavailable', 'inputUnavailable', 'inputClosed', 'readonly'])
+            assert.equal(observed.native[field], false);
+          const viewId = observed.presentation.viewId;
+          assert(named(viewId));
+          assert(Array.isArray(observed.dom.panes));
+          const panes = observed.dom.panes.filter(pane => pane.viewId === 'native-terminal-' + viewId && pane.sessionId === expected.sessionId);
+          assert.equal(panes.length, 1);
+          const pane = panes[0];
+          assert.equal(pane.connected, true);
+          assert.equal(pane.paneUnavailable, false);
+          assert.equal(pane.inputDisabled, false);
+          assert.equal(replacement.preShutdownReclamationQualified, false);
+          const lossFields = ['parserProgress', 'presentationRevoked', 'inputRevoked', 'unknownPhysicalReferencesRetained'];
+          if (replacement.outcome === 'drawn') {
+            const grant = observed.presentation.issuedGrant;
+            assert(grant);
+            assert.equal(grant.viewId, viewId);
+            assert.equal(grant.frameCurrent, true);
+            assert(positive(grant.target) && positive(grant.attachment) && positive(grant.geometrySerial));
+            assert(named(grant.nativeEpoch));
+            assert.equal(failure.additionalLaunches, 4);
+            assert.equal(pane.canvasPresent, true);
+            assert.equal(pane.surfaceUnavailable, false);
+            assert(observed.presentation.drawn && [0, 1].includes(observed.presentation.drawn.screen));
+            assert.equal(observed.presentation.drawn.geometrySerial, grant.geometrySerial);
+            for (const field of lossFields) assert.equal(replacement[field], null);
+            assert.equal(replacement.explicitRecovery, null);
+          } else {
+            const observations = observed.presentation.observations;
+            assert.equal(observations.startedBeforeReload, true);
+            assert.equal(observations.truncated, false);
+            assert.equal(observations.readFailed, false);
+            assert.equal(observations.mainSendIsNotReceiverDelivery, true);
+            assert(positive(observations.total));
+            const events = observations.currentView;
+            assert(Array.isArray(events) && events.length > 0 && events.length <= 32);
+            for (let index = 0; index < events.length; index++) {
+              const event = events[index];
+              assert.equal(event.viewId, viewId);
+              assert(positive(event.sequence) && event.sequence <= observations.total);
+              if (index) assert(event.sequence > events[index - 1].sequence);
+              if (event.operation === 'grant' || event.operation === 'status') {
+                assert.equal(event.state, 'returned');
+                assert.equal(event.frameCurrent, true);
+                assert(positive(event.target));
+              } else {
+                assert(['update', 'demand'].includes(event.operation));
+                assert.equal(event.ownerId, observed.owner.id);
+                assert.equal(event.ownerGeneration, observed.owner.generation);
+              }
+            }
+            assert(!events.some(event => ['update', 'demand'].includes(event.operation) && event.state === 'rejected'));
+            const grants = events.filter(event => event.operation === 'grant' && event.issued === true);
+            assert(grants.length > 0);
+            const grant = grants.at(-1);
+            assert(events.some(event => event.operation === 'update' && event.state === 'started' && event.visible === true && event.sequence < grant.sequence));
+            assert(positive(grant.attachment) && positive(grant.geometrySerial) && named(grant.nativeEpoch));
+            assert(events.filter(event => event.operation === 'grant' || event.operation === 'status').every(event => event.target === grant.target));
+            assert(events.some(event => event.operation === 'update' && event.state === 'fulfilled' && event.visible === true && event.sequence > grant.sequence));
+            assert.equal(failure.additionalLaunches, 5);
+            assert.equal(pane.canvasPresent, false);
+            assert.equal(pane.surfaceUnavailable, true);
+            assert.equal(observed.presentation.drawn, null);
+            const status = events.at(-1);
+            assert.equal(status.operation, 'status');
+            assert.equal(status.mode, 'unavailable');
+            assert.equal(status.reason, 'import-unavailable');
+            const update = events.find(event => event.operation === 'update' && event.state === 'fulfilled' && event.visible === true && event.sequence > grant.sequence);
+            assert(status.sequence > update.sequence);
+            assert(events.some(event => event.operation === 'grant' && event.issued === false && event.sequence > update.sequence && event.sequence < status.sequence));
+            for (const event of events.filter(event => event.operation === 'status' && event.mode === 'unavailable'))
+              assert.equal(event.reason, 'import-unavailable');
+            for (const field of lossFields) assert.equal(replacement[field], true);
+            const recovery = replacement.explicitRecovery;
+            assert(recovery);
+            for (const field of ['uiClose', 'uiNew', 'rootMatched', 'providerOwned']) assert.equal(recovery[field], true);
+            assert.equal(recovery.newActors, 1);
+            assert.equal(recovery.original.id, expected.sessionId);
+            assert.equal(recovery.original.instanceId, expected.instanceId);
+            assert.equal(recovery.original.pid, expected.pid);
+            for (const actor of [recovery.original, recovery.actor]) {
+              assert(named(actor.id) && named(actor.instanceId) && positive(actor.pid));
+              assert.equal(actor.providerId, expected.providerId);
+              assert.equal(actor.profileId, expected.profileId);
+              assert.deepEqual(actor.workspaceRoot, expected.workspaceRoot);
+            }
+            for (const field of ['id', 'instanceId', 'pid']) assert.notEqual(recovery.actor[field], recovery.original[field]);
+          }
+          assert.equal(failure.explicitRecoveryDecision, true);
+          assert.deepEqual(failure.pendingNativeInputLoss, {sent: true, rejected: true, observedEpoch: true});
+          assert.equal(failure.silentRelaunches, 0);
+          assert.equal(typeof failure.contextLoss.eligible, 'boolean');
+          assert.equal(failure.contextLoss.parserPreserved, failure.contextLoss.eligible);
+          assert.deepEqual(failure.final, {livePtys: 0, nativeSessionPresent: false, canvases: 0});
+          assert.equal(failure.realHostQualified, false);
+          assert.equal(failure.hardwareQualified, false);
+          const ssh = proof.nativeSshLifetimes;
+          for (const field of ['ordinaryTerminalUi', 'realSsh2Transport', 'realNativeParser',
+            'syntheticFilesystemMetadata', 'syntheticRemoteProgram', 'sameNamedHostPathsIsolated',
+            'hiddenOutputAndReply', 'ordinaryWorkspaceNavigation', 'ordinarySessionsHandoff',
+            'controlReconnectRetainedPty', 'terminalDisconnectRetainedParser', 'explicitUiClose', 'returnedInputLease'])
+            assert.equal(ssh[field], true);
+          for (const field of ['externalSshHostQualified', 'remoteOsPtyQualified', 'sharedNativeHostLossQualified'])
+            assert.equal(ssh[field], false);
+          assert.equal(ssh.inputBytes, 43);
+          assert.equal(ssh.replyBytes, 4);
+          assert.equal(ssh.inputAndReplySha256, require('node:crypto').createHash('sha256').update('hvir-m13-ssh-input\x1b[0nhvir-m13-ssh-return-input').digest('hex'));
+          assert.equal(ssh.terminalStarts, 1);
+          for (const field of ['remainingConnections', 'remainingChannels', 'remainingHostTransports'])
+            assert.equal(ssh[field], 0);
+          const effects = proof.nativeEffects;
+          assert.equal(effects.phases, 10);
+          for (const field of ['causalEventSerials', 'titleProductDelivery', 'remoteCwdCopied', 'readQueriesRefused', 'newClipboardProtocolsRefused', 'queriesExact', 'linkUserIntentPortHostCorrect'])
+            assert.equal(effects[field], true);
+          assert(Number.isSafeInteger(effects.semanticObservations) && effects.semanticObservations >= 3);
+          assert.equal(effects.semanticOccurrenceIdentityQualified, false);
+          assert.equal(effects.linkGestureQualified, false);
+          assert.equal(effects.hardwareQualified, false);
+          assert.equal(effects.nativeOsActionsQualified, false);
+          assert.equal(effects.osc777AndProgressDisposition, 'ignored');
+          assert.equal(effects.quietAttentionEvents, 2);
+          const crypto = require('node:crypto');
+          const query = proof.nativeQuery;
+          assert.equal(query.actualNative, true);
+          assert.equal(query.matches, 3);
+          for (const [copy, text] of [[query.exactCopy, 'hvir-native-query-match'], [query.semanticCopy, 'output\n']]) {
+            assert.equal(copy.bytes, Buffer.byteLength(text));
+            assert.equal(copy.sha256, crypto.createHash('sha256').update(text).digest('hex'));
+          }
+          assert.deepEqual(query.semanticNavigation, ['Output 3 of 3', 'Command 2 of 3', 'Output 3 of 3']);
+          for (const shape of Object.values(query.selectedHighlight)) {
+            assert(shape.pixels >= 'hvir-native-query-match'.length * 8 && shape.left <= shape.right && shape.top <= shape.bottom);
+            assert(Number.isFinite(shape.expectedWidth) && shape.expectedWidth > 0 && Math.abs(shape.right-shape.left+1-shape.expectedWidth) <= 3);
+            assert(Number.isFinite(shape.expectedHeight) && shape.expectedHeight > 0 && Math.abs(shape.bottom-shape.top+1-shape.expectedHeight) <= 3);
+          }
+          assert.notEqual(query.selectedHighlight.first.top, query.selectedHighlight.second.top);
+          assert(Math.abs(query.selectedHighlight.first.top - query.selectedHighlight.returned.top) <= 1);
+          assert(query.selectedHighlight.moved.top > query.selectedHighlight.returned.top);
+          assert.equal(query.movedOccurrence.rowEdit, 'insert-line');
+          assert.equal(query.movedOccurrence.sameSelection, true);
+          assert.equal(query.movedOccurrence.noRevealGesture, true);
+          assert.deepEqual(query.movedOccurrence.exactCopy, query.exactCopy);
+          assert(query.frames >= 2 && Number.isFinite(query.maximumFrameGapMs) && query.maximumFrameGapMs >= 0);
+          assert.equal(query.existingHighMatchFrameBudgetMs, 500);
+          assert.equal(query.highMatch.initial, 12000);
+          assert(query.highMatch.observedReducedCount > 0 && query.highMatch.observedReducedCount < query.highMatch.initial);
+          assert(query.highMatch.observedAtMs >= 0 && query.highMatch.observedAtMs <= query.highMatch.observationWindowMs);
+          assert(query.highMatch.observationWindowMs >= 3000);
+          assert(query.highMatch.latestAtMs >= query.highMatch.observationWindowMs);
+          assert(Number.isSafeInteger(query.highMatch.latestCount) && query.highMatch.latestCount >= 0);
+          assert(['unselected', 'empty', 'pending'].includes(query.highMatch.latestStatus));
+          assert.equal(query.highMatch.selectionUnavailable, true);
+          assert.equal(query.highMatch.sameOpenQuery, true);
+          assert.equal(query.highMatch.removal, 'capacity-eviction');
+          assert(query.highMatch.rendererGrowthKiB >= 0 && query.highMatch.rendererGrowthKiB <= 256 * 1024);
+          assert(query.streaming.elapsedMs >= 0 && query.streaming.elapsedMs <= 2500);
+          assert.equal(query.streaming.evidenceBudgetMs, 2500);
+          assert.equal(query.streaming.completionBudgetMs, 7000);
+          assert.equal(query.streaming.selectedIndex, 1);
+          assert.equal(query.streaming.copiedWhileProducing, true);
+          assert.equal(proof.readonlyQuery.retainedAfterExit, true);
+          assert(Number.isSafeInteger(proof.readonlyQuery.matches) && proof.readonlyQuery.matches > 0);
+          assert.equal(proof.readonlyQuery.exactCopy.bytes, Buffer.byteLength('HVIR_READONLY_SELECTION'));
+          assert.equal(proof.readonlyQuery.exactCopy.sha256, crypto.createHash('sha256').update('HVIR_READONLY_SELECTION').digest('hex'));
+          assert(proof.readonlyQuery.frames >= 2 && Number.isFinite(proof.readonlyQuery.maximumFrameGapMs) && proof.readonlyQuery.maximumFrameGapMs >= 0);
+          const appearance = proof.nativeAppearance;
+          assert.equal(typeof appearance.fractionalScale.refitCanvas.eligible, 'boolean');
+          assert.equal(typeof appearance.fractionalScale.refitCanvas.retained, 'boolean');
+          assert(!appearance.fractionalScale.refitCanvas.eligible || appearance.fractionalScale.refitCanvas.retained);
+          assert.equal(appearance.actualNative, true);
+          assert.equal(appearance.initialFontAppliedBeforeDraw, true);
+          assert.equal(appearance.restoredBuiltinPalettePixels, true);
+          assert.equal(appearance.samePty, true);
+          assert.deepEqual(appearance.gallery, {cancel: true, pairedSave: true});
+          assert.deepEqual(appearance.cursorShapes, ['block', 'hollow-block', 'bar', 'underline']);
+          assert.deepEqual(appearance.cursorQueryCodes, [2, 2, 6, 4]);
+          assert.equal(appearance.applicationCursorOverride, true);
+          assert.equal(appearance.ligatureSettings.onOff, true);
+          assert.equal(appearance.ligatureSettings.exactPointerCopy, true);
+          assert.equal(appearance.hardwareQualified, false);
+          for (const theme of ['dark', 'light']) {
+            assert.equal(appearance.palettes[theme].queryRepliesExact, true);
+            assert.equal(appearance.palettes[theme].configuredSelectionPixels, true);
+            for (const name of ['background', 'foreground', 'green', 'blue']) assert(appearance.palettes[theme].samples[name] > 0);
+          }
+          assert.equal(appearance.fractionalScale.currentDraw, true);
+          assert.equal(appearance.fractionalScale.cursor.shape, 'underline');
+          assert(appearance.fractionalScale.cursor.pixels > 0);
+          assert.notEqual(appearance.fractionalScale.before, appearance.fractionalScale.after);
+          assert(appearance.fractionalScale.after >= 1 && appearance.fractionalScale.after <= 4);
+          const hidden = appearance.hiddenFontReveal;
+          assert.equal(hidden.missingFamilyFallback, true);
+          assert.equal(hidden.currentDraw, true);
+          assert(hidden.after.serial > hidden.before.serial && hidden.after.cellHeight !== hidden.before.cellHeight);
+          assert.deepEqual(hidden.stty, {rows: hidden.after.rows, columns: hidden.after.columns});
+          assert.equal(hidden.unicodeExactPointerCopy.bytes, Buffer.byteLength('漢字🙂 e\u0301'));
+          assert.equal(hidden.unicodeExactPointerCopy.sha256, crypto.createHash('sha256').update('漢字🙂 e\u0301').digest('hex'));
+          const expectedClipboard = ['native-effects', 'a'.repeat(49152)].map(text => ({
+            bytes: Buffer.byteLength(text), sha256: crypto.createHash('sha256').update(text).digest('hex'),
+          }));
+          assert.deepEqual(effects.clipboardWrites, expectedClipboard);
+          assert.equal(effects.responsiveness.maximumMs, 500);
+          for (const loop of [effects.responsiveness.main, effects.responsiveness.renderer]) {
+            assert(Number.isSafeInteger(loop.samples) && loop.samples >= 2);
+            assert(Number.isFinite(loop.maxMs) && loop.maxMs >= 0);
+          }
+          const selection = proof.nativeSelection;
+          for (const field of ['samePty', 'originalReadyBeforeClear', 'clearScreenScrollback', 'resetTerminal',
+            'parserInputAlive', 'drag', 'word', 'line', 'unicodeWhitespace', 'softwrap', 'selectAll', 'menu',
+            'metaCopy', 'controlShiftCopy', 'fileUriAndPlainIntent', 'linkRootsMatched', 'loopbackRouteContent',
+            'externalOpenerObserved']) assert.equal(selection[field], true);
+          assert.equal(selection.osExternalOpenerInvoked, false);
+          assert.equal(selection.hardwareGpuQualified, false);
+          assert.equal(selection.retentionEpoch, 'HVIR_M9_RETENTION_EPOCH');
+          assert(Number.isSafeInteger(selection.fixtureColumns) && selection.fixtureColumns >= 40);
+          assert(Number.isSafeInteger(selection.linkIntents) && selection.linkIntents >= 4);
+          assert.deepEqual(selection.copies.map(copy => copy.name),
+            ['drag', 'word', 'line', 'unicode-whitespace', 'all-softwrap', 'continuous-drag']);
+          for (const copy of selection.copies) {
+            assert(Number.isSafeInteger(copy.bytes) && copy.bytes > 0);
+            assert(/^[a-f0-9]{64}$/.test(copy.sha256));
+            const fixed = {drag:'alpha', word:'alpha', line:'alpha beta',
+              'unicode-whitespace':'  A界e\u0301B  ', 'continuous-drag':'alpha'}[copy.name];
+            if (fixed !== undefined) {
+              assert.equal(copy.bytes, Buffer.byteLength(fixed));
+              assert.equal(copy.sha256, crypto.createHash('sha256').update(fixed).digest('hex'));
+            } else assert(copy.bytes > selection.fixtureColumns);
+          }
+          assert(selection.continuous.producedBytes >= 65536);
+          assert.equal(selection.continuous.copiedWhileActive, true);
+          const pendingPress = selection.pendingPressAck;
+          assert(Number.isSafeInteger(pendingPress.pointerId) && pendingPress.pointerId >= 0);
+          for (const field of ['trustedOutsideMove', 'trustedOutsideUp', 'ackHeldUntilOutsideUp',
+            'nativeOriginalViewOrder', 'captureReleasedBeforeAck', 'captureReleasedAfterAck']) assert.equal(pendingPress[field], true);
+          assert.equal(pendingPress.heldMoveButtons, 1);
+          assert.equal(pendingPress.exactSelectedBytes, 5);
+          assert.equal(pendingPress.exactSelectedSha256, crypto.createHash('sha256').update('alpha').digest('hex'));
+          const largeCopy = selection.largeCopy;
+          assert.equal(largeCopy.fixtureBytes, 4096 * (selection.fixtureColumns + 1) - 1);
+          assert(largeCopy.fixtureBytes > 65536);
+          assert.equal(Number(largeCopy.copyFinished) + Number(largeCopy.copyStale), 1);
+          assert.equal(largeCopy.refusalCode, largeCopy.copyStale ? 6 : null);
+          assert.equal(largeCopy.userWrites, 1);
+          assert(Number.isSafeInteger(largeCopy.mutation) && largeCopy.mutation > 0);
+          assert(largeCopy.copyStale || largeCopy.inputWhilePending || largeCopy.writeWhilePending);
+          for (const [samples, maximum] of [[selection.mainSamples,selection.mainMaxMs],
+            [selection.rendererSamples,selection.rendererMaxMs]]) {
+            assert(Number.isSafeInteger(samples) && samples >= 2);
+            assert(Number.isFinite(maximum) && maximum >= 0);
+          }
+          const isolatedClipboard = process.env.RUNNER_OS === 'Linux';
+          assert.equal(selection.isolatedOsClipboardReadback, isolatedClipboard);
+          assert.equal(selection.clipboardIntercepted, !isolatedClipboard);
+          const readonlySelection = proof.readonlySelection;
+          assert(Number.isSafeInteger(readonlySelection.rendererSamples) && readonlySelection.rendererSamples >= 2);
+          assert(Number.isFinite(readonlySelection.rendererMaxMs) && readonlySelection.rendererMaxMs >= 0);
+          const gestureBlur = readonlySelection.gestureBlur;
+          assert(Number.isSafeInteger(gestureBlur.pointerId) && gestureBlur.pointerId >= 0);
+          for (const field of ['acknowledgedDrag', 'tabChangedFocus', 'nativeFocusCleanup',
+            'captureReleased', 'selectedRangePreserved']) assert.equal(gestureBlur[field], true);
+          assert.equal(gestureBlur.heldMoveButtons, 1);
+          assert.equal(gestureBlur.ptyWrites, 0);
+          assert.equal(gestureBlur.ptyCount, 0);
+          assert.equal(readonlySelection.readonlyDrag, true);
+          assert.equal(readonlySelection.readonlyCopy, true);
+          assert.equal(readonlySelection.bytes, Buffer.byteLength('HVIR_READONLY_SELECTION'));
+          assert.equal(readonlySelection.sha256,
+            crypto.createHash('sha256').update('HVIR_READONLY_SELECTION').digest('hex'));
+          assert.equal(readonlySelection.isolatedOsClipboardReadback, isolatedClipboard);
+          // Hosted workbench timing is evidence; controlled runs enforce the SAME 500 ms.
+          // Keep standalone native boundary/import/presenter quantitative gates unchanged.
+          const pasteCases = proof.largePaste.cases;
+          assert.deepEqual(pasteCases.map(item => item.name), ['unicode', 'lnm']);
+          const renderer = (samples, minimumSamples, maximumMs) => ({loop:'renderer', samples, minimumSamples, maximumMs});
+          const main = (samples, minimumSamples, maximumMs) => ({loop:'main', samples, minimumSamples, maximumMs});
+          const measuredPhases = [
+            ['query', [renderer(query.frames, 2, query.maximumFrameGapMs)]],
+            ['effects', [main(effects.responsiveness.main.samples, 2, effects.responsiveness.main.maxMs),
+              renderer(effects.responsiveness.renderer.samples, 2, effects.responsiveness.renderer.maxMs)]],
+            ['selection', [main(selection.mainSamples, 1, selection.mainMaxMs),
+              renderer(selection.rendererSamples, 1, selection.rendererMaxMs)]],
+            ...pasteCases.map(item => ['paste-' + item.name, [renderer(item.paint.frames, 1, item.paint.maxGapMs)]]),
+            ['readonly-selection', [renderer(readonlySelection.rendererSamples, 2, readonlySelection.rendererMaxMs)]],
+            ['readonly-query', [renderer(proof.readonlyQuery.frames, 2, proof.readonlyQuery.maximumFrameGapMs)]],
+          ];
+          assert.equal(performanceProof.phases.length, measuredPhases.length);
+          for (const [index, [phase, loops]] of measuredPhases.entries()) {
+            for (const loop of loops) {
+              assert(Number.isSafeInteger(loop.samples) && loop.samples >= loop.minimumSamples);
+              assert(Number.isFinite(loop.maximumMs) && loop.maximumMs >= 0);
+            }
+            const reported = performanceProof.phases[index];
+            assert.equal(reported.phase, phase);
+            assert.equal(reported.mode, expectedPerformanceMode);
+            assert.equal(reported.maximumInclusiveMs, 500);
+            assert.deepEqual(reported.loops, loops);
+            const violations = loops.filter(loop => loop.maximumMs > 500)
+              .map(loop => ({loop:loop.loop, actualMs:loop.maximumMs, maximumInclusiveMs:500}));
+            assert.deepEqual(reported.violations, violations);
+            if (expectedPerformanceMode === 'controlled') assert.equal(violations.length, 0);
+          }
+          NODE
+      - name: Diagnose failed Linux library relocation
+        if: failure() && runner.os == 'Linux'
+        run: |
+          library="$RUNNER_TEMP/hvir-native-build/install/lib/ghostty-internal.so"
+          if test -f "$library"; then
+            readelf --wide --dyn-syms "$library" | awk '$7 == "UND" { print $8 }'
+            ldd -r "$library"
+          fi
+      - name: Diagnose failed Linux facade invocation
+        if: failure() && runner.os == 'Linux'
+        run: |
+          probe="$RUNNER_TEMP/hvir-native-build/artifact/facade-probe"
+          library="$RUNNER_TEMP/hvir-native-build/artifact/ghostty-internal.so"
+          if test -x "$probe" && test -f "$library"; then
+            timeout 130s gdb --batch --return-child-result -ex 'set pagination off' -ex run -ex 'thread apply all bt' --args "$probe" "$library" --frames > "$RUNNER_TEMP/hvir-native-build/facade-backtrace.log" 2>&1 || true
+          fi
+      - name: Retain native probe failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-terminal-diagnostics-${{ matrix.target }}
+          path: ${{ runner.temp }}/hvir-native-build/facade-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+      # This additional run diagnoses an already-failed unprofiled qualification.
+      # Its outcome never replaces the original responsiveness acceptance result.
+      - name: Trace a failed macOS native workbench qualification
+        if: failure() && runner.os == 'macOS' && steps.native_workbench.outcome == 'failure'
+        timeout-minutes: 5
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          mkdir -p "$RUNNER_TEMP/hvir-native-trace"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const directory = path.join(process.env.RUNNER_TEMP, 'hvir-native-trace');
+          fs.writeFileSync(path.join(directory, 'trace-config.json'), JSON.stringify({
+            startup_duration: 180,
+            result_file: path.join(directory, 'compositor.pftrace'),
+            trace_config: {
+              record_mode: 'record-continuously',
+              trace_buffer_size_in_kb: 65536,
+              included_categories: [
+                'toplevel', 'input', 'cc', 'viz', 'gpu', 'renderer.scheduler',
+                'sequence_manager', 'devtools.timeline', 'blink.user_timing',
+                'disabled-by-default-devtools.timeline',
+                'disabled-by-default-cc.debug.scheduler',
+              ],
+              excluded_categories: ['*'],
+            },
+          }, null, 2));
+          NODE
+          # Ring buffer is bounded; shutdown flush is not periodic file flushing.
+          # Check trace coverage/loss before drawing conclusions from a captured gap.
+          git rev-parse HEAD > "$RUNNER_TEMP/hvir-native-trace/source-commit.txt"
+          shasum -a 256 "$RUNNER_TEMP/hvir-native-trace/trace-config.json" \
+            packages/native-terminal/build/Release/bindings.json \
+            "$RUNNER_TEMP/hvir-native-build/artifact/manifest.json" \
+            > "$RUNNER_TEMP/hvir-native-trace/identities.sha256"
+          HVIR_NATIVE_TERMINAL_TRACE_CONFIG="$RUNNER_TEMP/hvir-native-trace/trace-config.json" \
+            HVIR_NATIVE_TERMINAL_LIBRARY="$RUNNER_TEMP/hvir-native-build/artifact/libghostty.dylib" \
+            node scripts/run-smoke-scenarios.mts native-terminal-workbench \
+            > "$RUNNER_TEMP/hvir-native-trace/profiled.stdout.log" \
+            2> "$RUNNER_TEMP/hvir-native-trace/profiled.stderr.log"
+      - name: Retain macOS compositor diagnostic trace
+        if: always() && runner.os == 'macOS' && steps.native_workbench.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-terminal-compositor-trace-${{ matrix.target }}
+          path: ${{ runner.temp }}/hvir-native-trace/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Retain binding and Electron failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-terminal-host-diagnostics-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/hvir-native-bindings/*.jsonl
+            ${{ runner.temp }}/hvir-native-build/artifact/font-cases-proof.json
+            packages/native-terminal/build/Release/bindings.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Preserve modes and prove archive round trip
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          tar -czf "$RUNNER_TEMP/native-terminal-${TARGET}.tar.gz" -C "$RUNNER_TEMP/hvir-native-build" artifact
+          mkdir "$RUNNER_TEMP/native-terminal-received"
+          tar -xf "$RUNNER_TEMP/native-terminal-${TARGET}.tar.gz" -C "$RUNNER_TEMP/native-terminal-received"
+          node scripts/native-terminal/check.mts "$TARGET" "$RUNNER_TEMP/native-terminal-received/artifact"
+      - name: Archive binding modes and exact proof receipts
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          proofs=(resource-proof.jsonl electron-proof.jsonl workbench-proof.jsonl)
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            proofs+=(presenter-gpu.jsonl presenter-pixels.jsonl)
+          fi
+          tar -czf "$RUNNER_TEMP/native-terminal-bindings-${TARGET}.tar.gz" -C packages/native-terminal/build Release -C "$RUNNER_TEMP/hvir-native-bindings" "${proofs[@]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-terminal-bindings-${{ matrix.target }}
+          path: ${{ runner.temp }}/native-terminal-bindings-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-terminal-${{ matrix.target }}
+          path: ${{ runner.temp }}/native-terminal-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  agent-clients:
+    if: inputs.source_sha == ''
+    name: Exact candidate agent clients
+    uses: ./.github/workflows/agent-clients.yml
+    with:
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  packages:
+    if: inputs.source_sha == ''
+    name: Exact native candidate package acceptance
+    needs: [build, agent-clients]
+    uses: ./.github/workflows/native-terminal-packages.yml
+    with:
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}

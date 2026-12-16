@@ -1,3 +1,5 @@
+import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
+import { terminalLinkGesture } from './terminal-link-gesture'
 import { createServer } from 'node:http'
 import type { BrowserWindow } from 'electron'
 import type { PtySupervisor } from '../pty/pty-supervisor'
@@ -8,6 +10,7 @@ export async function verifyAgentReportNavigation(
   win: BrowserWindow,
   supervisor: PtySupervisor,
   ports: {
+    readonly native: Pick<NativeTerminalApplication, 'readRetained'>
     readonly openFile: () => Promise<unknown>
     readonly openExtension: () => Promise<unknown>
     readonly click: (name: string) => Promise<void>
@@ -93,25 +96,28 @@ export async function verifyAgentReportNavigation(
       .list()
       .find((entry) => entry.ownerId === win.webContents.id)
     if (!terminal) throw new Error('Missing report navigation terminal')
+    const url = `http://127.0.0.1:${address.port}/report-navigation`
+    // Split the URL in the command so only parsed output can satisfy readiness.
     supervisor.write(
       terminal.id,
       terminal.ownerId,
-      `printf '\\033[2J\\033[H%s\\n' 'http://127.0.0.1:${address.port}/report-navigation'\r`,
+      `printf '\\033[2J\\033[H%s%s\\n' 'http' '${url.slice(4)}'\r`,
       terminal.ownerGeneration,
     )
+    await ports.wait(async () => {
+      const bytes = await ports.native.readRetained(terminal.id, {
+        id: terminal.ownerId,
+        generation: terminal.ownerGeneration,
+      })
+      return new TextDecoder().decode(bytes).includes(url)
+    }, 'report navigation URL parsed by the terminal')
+    // Polling with clicks can queue a second activation after the tab closes.
+    await win.webContents.executeJavaScript(terminalLinkGesture)
     await ports.wait(
       () =>
-        dom(`(() => {
-        if (document.querySelector('.viewer-group-primary .web-pane-tab.active')) return true;
-        const canvas = document.querySelector('.terminal-deck:not([hidden]) .terminal-surface.active canvas');
-        if (!canvas) return false;
-        const rect = canvas.getBoundingClientRect(), mac = navigator.platform.includes('Mac');
-        for (const type of ['mousemove', 'mousedown', 'mouseup', 'click'])
-          canvas.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true,
-            clientX: rect.left + 24, clientY: rect.top + 8, button: 0,
-            buttons: type === 'mousedown' ? 1 : 0, ctrlKey: !mac, metaKey: mac}));
-        return false;
-      })()`),
+        dom(
+          "Boolean(document.querySelector('.viewer-group-primary .web-pane-tab.active'))",
+        ),
       'terminal link activates web view',
     )
     await replacedBy(

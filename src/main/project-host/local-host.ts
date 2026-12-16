@@ -154,12 +154,13 @@ export class LocalHost implements ProjectHost {
     args: readonly string[],
     opts: ExecOptions = {},
   ): Promise<ExecResult> {
-    const environment = childEnvironment(opts.env, opts.unsetEnv)
     return new Promise<ExecResult>((resolve, reject) => {
       if (opts.signal?.aborted) {
         reject(execAbortError(opts.signal))
         return
       }
+      const environment =
+        opts.env || opts.unsetEnv?.length ? childEnvironment(opts.env, opts.unsetEnv) : undefined
       const child = spawn(command, [...args], {
         cwd: opts.cwd ? this.resolve(opts.cwd) : undefined,
         env: environment,
@@ -423,6 +424,12 @@ export class LocalHost implements ProjectHost {
       get pid() {
         return proc.pid
       },
+      get inputClosed() {
+        // Optional public Unix capability; other node-pty platforms remain unknown.
+        return 'inputClosed' in proc && typeof proc.inputClosed === 'boolean'
+          ? proc.inputClosed
+          : undefined
+      },
       onData(cb) {
         const sub = proc.onData(cb)
         return () => sub.dispose()
@@ -435,14 +442,20 @@ export class LocalHost implements ProjectHost {
         return () => sub.dispose()
       },
       write(data) {
-        proc.write(data)
+        proc.write(typeof data === 'string' ? data : Buffer.from(data))
       },
       writeConfirmed(data) {
         // node-pty exposes a synchronous enqueue boundary, not agent/TUI
         // acknowledgement. A non-throwing complete call is the strongest local
         // PTY-boundary confirmation available.
-        proc.write(data)
+        proc.write(typeof data === 'string' ? data : Buffer.from(data))
         return Promise.resolve()
+      },
+      pause() {
+        proc.pause()
+      },
+      resume() {
+        proc.resume()
       },
       resize(cols, rows) {
         proc.resize(cols, rows)

@@ -5,7 +5,61 @@
  * reach channels declared in `INVOKE_CHANNELS`.
  */
 
-import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { contextBridge, ipcRenderer, sharedTexture, webUtils } from 'electron'
+import { NativeTerminalPresentationReceiver } from './native-terminal-presentation'
+import { createNativeTerminalCanvas } from './native-terminal-canvas'
+import { NATIVE_TERMINAL_PRESENTATION as nativePresentation } from '../shared/native-terminal-presentation'
+
+const nativeReceiver = new NativeTerminalPresentationReceiver(
+  createNativeTerminalCanvas,
+  (grant) =>
+    ipcRenderer.send(nativePresentation.acknowledgementChannel, {
+      kind: 'renderer-failure',
+      grant,
+    }),
+  (metadata) =>
+    ipcRenderer.send(nativePresentation.acknowledgementChannel, {
+      kind: 'drawn',
+      grant: metadata.nativeTerminal,
+      screen: metadata.screen,
+    }),
+)
+ipcRenderer.on(
+  nativePresentation.grantChannel,
+  (_event, value: { viewId: string; grant?: unknown; refit?: unknown }) =>
+    nativeReceiver.grant(value),
+)
+ipcRenderer.on(
+  nativePresentation.statusChannel,
+  (
+    _event,
+    value: import('../shared/native-terminal-presentation').NativeTerminalPresentationStatus,
+  ) => nativeReceiver.status(value),
+)
+ipcRenderer.on(
+  nativePresentation.pixelsChannel,
+  (
+    _event,
+    value: {
+      ticket: string
+      frame: import('../shared/native-terminal-presentation').NativeTerminalPixelFrame
+    },
+  ) => {
+    if (!value || typeof value.ticket !== 'string') return
+    const result = nativeReceiver.pixels(value.frame)
+    ipcRenderer.send(nativePresentation.acknowledgementChannel, {
+      kind: 'pixels',
+      ticket: value.ticket,
+      accepted: result === true,
+      ...(result === 'local-ineligible'
+        ? { discarded: result, grant: value.frame.nativeTerminal }
+        : {}),
+    })
+  },
+)
+sharedTexture.setSharedTextureReceiver(({ importedSharedTexture }, metadata: unknown) =>
+  Promise.resolve().then(() => nativeReceiver.receive(importedSharedTexture, metadata)),
+)
 
 import {
   EVENT_CHANNELS,
@@ -47,6 +101,12 @@ ipcRenderer.on('diagnostics:session', (_event, session: unknown) => {
 })
 
 const api: HvirApi = {
+  nativeTerminalPresentation: {
+    mount: (viewId, elementId) => nativeReceiver.mount(viewId, elementId),
+    unmount: (viewId) => nativeReceiver.unmount(viewId),
+    setEligible: (viewId, eligible) => nativeReceiver.setEligible(viewId, eligible),
+    onStatus: (listener) => nativeReceiver.onStatus(listener),
+  },
   rendererReady: () => {
     readyRequested = true
     signalRendererReady()
@@ -57,6 +117,7 @@ const api: HvirApi = {
     ),
   diagnostics: {
     processSandboxed: process.sandboxed,
+    contextIsolated: process.contextIsolated,
     recordRenderContainment: (occurrenceId) =>
       rendererDiagnostics.recordRenderContainment(occurrenceId),
   },
