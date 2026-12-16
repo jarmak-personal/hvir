@@ -128,7 +128,9 @@ describe('diff highlighting through the shared worker port', () => {
       await update(() => setAppTheme('dark'))
       assertPreserved()
       const collapsed = container.querySelector<HTMLElement>('.cm-collapsedLines')
-      expect(collapsed).not.toBeNull()
+      expect(collapsed?.getAttribute('role')).toBe('button')
+      expect(collapsed?.tabIndex).toBe(0)
+      expect(collapsed?.getAttribute('aria-label')).toBe(`Expand ${collapsed?.textContent}`)
       await update(() =>
         collapsed!.dispatchEvent(
           new KeyboardEvent('keydown', {

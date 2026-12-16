@@ -47,6 +47,11 @@ describe('passive Mermaid SVG admission', () => {
     expect(svg).toContain('Label')
     expect(svg).not.toMatch(/private|background=|aria-owns|xml:base/)
   })
+  it('rejects output with no SVG left after sanitizing', () => {
+    expect(() => admitMermaidSvg('<script>ignored</script>', 'a')).toThrow(
+      'invalid SVG output',
+    )
+  })
   it('rejects size and structural overflow and disallows cross-document fragments', () => {
     expect(() =>
       admitMermaidSvg('x'.repeat(MERMAID_LIMITS.outputCharacters + 1), 'a'),

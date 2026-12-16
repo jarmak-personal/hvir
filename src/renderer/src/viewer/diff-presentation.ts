@@ -52,8 +52,7 @@ function groupBoundaries(view: EditorView): DecorationSet {
 /** Preserve MergeView's expansion behavior while making its widgets keyboard reachable. */
 export function registerDiffContextControls(root: HTMLElement): () => void {
   const exposeControl = (control: HTMLElement): void => {
-    if (control.getAttribute('role') === 'button') return
-    control.setAttribute('role', 'button')
+    // CodeMirror supplies the button role but leaves the widget out of the tab order.
     control.tabIndex = 0
     control.setAttribute(
       'aria-label',

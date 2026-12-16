@@ -43,8 +43,13 @@ function graph(owner: string, target: string | undefined, source: string): Modul
     violations: [],
   }
 }
+async function requiredConfig(owner: string) {
+  const config = await eslint.calculateConfigForFile(owner)
+  if (!config) throw new Error(`Missing ESLint configuration for ${owner}`)
+  return config
+}
 async function originalMessages(owner: string, source: string) {
-  const config = (await eslint.calculateConfigForFile(owner)) as Linter.Config
+  const config = await requiredConfig(owner)
   return linter.verify(
     source,
     {
@@ -83,9 +88,7 @@ describe('resolved adapter for existing dependency direction policy', () => {
   it('anchors native ownership to the repository when an ancestor is named src', async () => {
     const cwd = join(root, 'src', 'hvir')
     const nested = new Linter({ cwd })
-    const config = (await eslint.calculateConfigForFile(
-      'src/main/terminal/native-terminal-host.ts',
-    )) as Linter.Config
+    const config = await requiredConfig('src/main/terminal/native-terminal-host.ts')
     const check = (owner: string, source: string) =>
       nested.verify(
         source,
