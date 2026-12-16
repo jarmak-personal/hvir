@@ -133,8 +133,8 @@ export function admitMermaidSvg(source: string, prefix: string): string {
     ],
     RETURN_DOM_FRAGMENT: true,
   })
-  const svg = fragment.firstElementChild
-  if (!svg || svg.localName !== 'svg' || fragment.childElementCount !== 1)
+  const svg = fragment?.firstElementChild
+  if (svg?.localName !== 'svg' || fragment?.childElementCount !== 1)
     throw new Error('Diagram preview unavailable: invalid SVG output')
   for (const element of svg.querySelectorAll('*')) {
     if (
