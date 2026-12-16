@@ -6,7 +6,7 @@ export default defineConfig({
     target: 'node24',
     outDir: 'out/real-host-ssh',
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         format: 'cjs',
         entryFileNames: 'real-host-ssh-acceptance.cjs',

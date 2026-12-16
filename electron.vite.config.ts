@@ -83,7 +83,7 @@ const baseConfig: UserConfig = {
   main: {
     plugins: [externalizeDepsPlugin({ include: ['@hvir/native-terminal'] })],
     build: {
-      rollupOptions: {
+      rolldownOptions: {
         input: {
           index: resolve('src/main/index.ts'),
           // Utility-process workers are built as sibling entries so the main
@@ -101,7 +101,7 @@ const baseConfig: UserConfig = {
   preload: {
     plugins: [externalizeDepsPlugin({ include: ['@hvir/native-terminal'] })],
     build: {
-      rollupOptions: {
+      rolldownOptions: {
         input: {
           index: resolve('src/preload/index.ts'),
           'extension-guest': resolve('src/preload/extension-guest.ts'),
@@ -131,11 +131,11 @@ const baseConfig: UserConfig = {
     },
     worker: {
       // Shiki's fine-grained language imports are split into worker chunks;
-      // Rollup cannot represent that graph in the default IIFE worker format.
+      // the default IIFE worker format cannot represent code-split workers.
       format: 'es',
     },
     build: {
-      rollupOptions: {
+      rolldownOptions: {
         input: {
           index: resolve('src/renderer/index.html'),
           mermaid: resolve('src/renderer/mermaid.html'),
@@ -169,10 +169,10 @@ export default defineConfig(({ mode }) => {
       ...baseConfig.main,
       build: {
         ...baseConfig.main?.build,
-        rollupOptions: {
-          ...baseConfig.main?.build?.rollupOptions,
+        rolldownOptions: {
+          ...baseConfig.main?.build?.rolldownOptions,
           input: {
-            ...(baseConfig.main?.build?.rollupOptions?.input as Record<string, string>),
+            ...(baseConfig.main?.build?.rolldownOptions?.input as Record<string, string>),
             ...(nativeProbe
               ? {
                   'native-terminal-probe': resolve(
@@ -209,10 +209,10 @@ export default defineConfig(({ mode }) => {
       ],
       build: {
         ...baseConfig.preload?.build,
-        rollupOptions: {
-          ...baseConfig.preload?.build?.rollupOptions,
+        rolldownOptions: {
+          ...baseConfig.preload?.build?.rolldownOptions,
           input: {
-            ...(baseConfig.preload?.build?.rollupOptions?.input as Record<
+            ...(baseConfig.preload?.build?.rolldownOptions?.input as Record<
               string,
               string
             >),
