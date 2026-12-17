@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url'
 
-import { clipboard, type BrowserWindow } from 'electron'
+import { ClipboardItem, clipboard, type BrowserWindow } from 'electron'
+import { captureClipboardRestore } from './clipboard-restore'
 
 import { isLocal, joinHostPath, type HostPath } from '../../shared'
 import { plainShellProvider } from '../harness/harness-provider'
@@ -83,7 +84,7 @@ export async function verifyTerminalClipboardFilePaste(
 
   const observation = new FilePasteObservation()
   let terminalExit: string | undefined
-  let restoreClipboard: (() => void) | undefined
+  let restoreClipboard: (() => Promise<void>) | undefined
   const detach = supervisor.attach(terminal.id, terminal.ownerId, {
     onData: (data) => observation.consume(data),
     onExit: (exit) => {
@@ -156,7 +157,7 @@ export async function verifyTerminalClipboardFilePaste(
         // Preserve the original failure; scenario teardown owns an unresponsive PTY.
       }
     }
-    restoreClipboard?.()
+    await restoreClipboard?.()
     await detach()
     await removeProbeInput(win)
   }
@@ -182,13 +183,16 @@ async function dispatchNativeLinuxFilePaste(
   win: BrowserWindow,
   terminalId: string,
   fixturePath: string,
-): Promise<() => void> {
-  const restore = captureClipboardRestore()
+): Promise<() => Promise<void>> {
+  const restore = await captureClipboardRestore()
   try {
-    clipboard.writeBuffer(
-      URI_LIST_FORMAT,
-      Buffer.from(`${pathToFileURL(fixturePath).href}\r\n`),
-    )
+    await clipboard.write([
+      new ClipboardItem({
+        [URI_LIST_FORMAT]: new Blob([`${pathToFileURL(fixturePath).href}\r\n`], {
+          type: URI_LIST_FORMAT,
+        }),
+      }),
+    ])
     const focused: unknown = await win.webContents.executeJavaScript(`
       (() => {
         const surface = document.querySelector(
@@ -217,26 +221,8 @@ async function dispatchNativeLinuxFilePaste(
     })
     return restore
   } catch (error) {
-    restore()
+    await restore()
     throw error
-  }
-}
-
-function captureClipboardRestore(): () => void {
-  const previous = {
-    text: clipboard.readText(),
-    html: clipboard.readHTML(),
-    rtf: clipboard.readRTF(),
-    image: clipboard.readImage(),
-  }
-  return () => {
-    const data: Parameters<typeof clipboard.write>[0] = {}
-    if (previous.text) data.text = previous.text
-    if (previous.html) data.html = previous.html
-    if (previous.rtf) data.rtf = previous.rtf
-    if (!previous.image.isEmpty()) data.image = previous.image
-    if (Object.keys(data).length > 0) clipboard.write(data)
-    else clipboard.clear()
   }
 }
 

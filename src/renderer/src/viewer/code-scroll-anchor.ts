@@ -32,6 +32,7 @@ export function restoreCodePosition(
   scrollRoot: HTMLElement,
   position: ViewerDocumentPosition,
   mode: ViewMode,
+  peerView?: EditorView,
 ): void {
   const line = view.state.doc.line(
     Math.min(view.state.doc.lines, Math.max(1, Math.floor(position.line))),
@@ -44,6 +45,10 @@ export function restoreCodePosition(
     write: ({ blockTop, paddingTop }) => {
       scrollRoot.scrollTop =
         position.mode === mode ? Math.max(0, position.scrollTop) : paddingTop + blockTop
+      // Schedule a follow-up viewport measure so virtualized lines at the restored
+      // scroll offset always materialize even when scrollRoot is an outer MergeView.
+      view.requestMeasure()
+      peerView?.requestMeasure()
     },
   })
 }

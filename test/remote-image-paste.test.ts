@@ -394,19 +394,35 @@ describe('RemoteImagePasteCoordinator', () => {
 })
 
 describe('ElectronClipboardPngSource', () => {
-  it('returns no image for an empty application clipboard', () => {
+  it('returns no image for an empty application clipboard', async () => {
     const toPNG = vi.fn(() => Buffer.from([1]))
     const image = electronImage({ empty: true, toPNG })
-    const source = new ElectronClipboardPngSource({ readImage: () => image })
+    const emptyItems = new ElectronClipboardPngSource({
+      read: () => Promise.resolve([]),
+    })
+    expect(await emptyItems.read()).toBeUndefined()
 
-    expect(source.read()).toBeUndefined()
+    const emptyDecoded = new ElectronClipboardPngSource(
+      {
+        read: () =>
+          Promise.resolve([
+            {
+              types: ['image/png'],
+              getType: () => Promise.resolve(new Blob([new Uint8Array([1])])) as never,
+            },
+          ]),
+      },
+      () => image,
+    )
+
+    expect(await emptyDecoded.read()).toBeUndefined()
     expect(toPNG).not.toHaveBeenCalled()
   })
 
-  it('rejects dimensions and pixel counts before PNG encoding', () => {
+  it('rejects dimensions and pixel counts before PNG encoding', async () => {
     const toPNG = vi.fn(() => Buffer.from([1]))
-    const readImage = vi
-      .fn<() => Electron.NativeImage>()
+    const decodeImage = vi
+      .fn<(buffer: Buffer) => Electron.NativeImage>()
       .mockReturnValueOnce(
         electronImage({ width: REMOTE_IMAGE_PASTE_MAX_DIMENSION + 1, toPNG }),
       )
@@ -419,20 +435,46 @@ describe('ElectronClipboardPngSource', () => {
           toPNG,
         }),
       )
-    const source = new ElectronClipboardPngSource({ readImage })
+    const source = new ElectronClipboardPngSource(
+      {
+        read: () =>
+          Promise.resolve([
+            {
+              types: ['image/png'],
+              getType: () =>
+                Promise.resolve(new Blob([new Uint8Array([1, 2, 3])])) as never,
+            },
+          ]),
+      },
+      decodeImage,
+    )
 
-    expect(source.read()).toBe('too-large')
-    expect(source.read()).toBe('too-large')
+    expect(await source.read()).toBe('too-large')
+    expect(await source.read()).toBe('too-large')
     expect(toPNG).not.toHaveBeenCalled()
   })
 
-  it('returns bounded PNG bytes with their clipboard dimensions', () => {
+  it('returns bounded PNG bytes with their clipboard dimensions', async () => {
     const bytes = Buffer.from([1, 2, 3])
     const toPNG = vi.fn(() => bytes)
     const image = electronImage({ width: 2, height: 3, bytes, toPNG })
-    const source = new ElectronClipboardPngSource({ readImage: () => image })
+    const source = new ElectronClipboardPngSource(
+      {
+        read: () =>
+          Promise.resolve([
+            {
+              types: ['image/png'],
+              getType: () =>
+                Promise.resolve(
+                  new Blob([new Uint8Array(bytes)], { type: 'image/png' }),
+                ) as never,
+            },
+          ]),
+      },
+      () => image,
+    )
 
-    expect(source.read()).toEqual({ width: 2, height: 3, bytes })
+    expect(await source.read()).toEqual({ width: 2, height: 3, bytes })
     expect(toPNG).toHaveBeenCalledOnce()
   })
 })

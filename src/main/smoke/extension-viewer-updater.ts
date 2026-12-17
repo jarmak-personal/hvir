@@ -31,6 +31,7 @@ export async function verifyExtensionViewerUpdaterRenewal({
     throw new Error(
       'Visible-viewer independent demand lacked compact-rail positive control',
     )
+  await focusSmokeWindow(win, 'window')
   const viewerObserved = observation()!.observedAt!
   try {
     await controls.wait(

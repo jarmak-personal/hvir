@@ -17,7 +17,7 @@ function nativeWindow(data: Fixture) {
   let minimized = false
   let focused = true
   const contents = Object.assign(data.guest, {
-    mainFrame: { isDestroyed: () => false, postMessage: vi.fn() },
+    mainFrame: Object.assign(data.guest.mainFrame, { postMessage: vi.fn() }),
   })
   const win = Object.assign(new EventEmitter(), {
     webContents: contents,
@@ -53,8 +53,9 @@ async function pendingActivation() {
   await turn()
   data.surface.visibility(data.guest.id, true)
   await turn()
-  expect(throttlingAtDispatch).toBe(false)
+  expect(throttlingAtDispatch).toBe(true)
   expect(data.guest.getBackgroundThrottling()).toBe(true)
+  expect(data.guest.hostWebContents.executeJavaScript).not.toHaveBeenCalled()
   return { ...data, active, window }
 }
 
@@ -67,17 +68,33 @@ afterEach(() => {
 })
 
 describe('Electron guest native drawing restoration', () => {
-  it('restores drawing during native dispatch and restores normal throttling before awaiting its result', async () => {
+  it('resyncs embedder visibility after active resolves when hidden and keeps background throttling enabled', async () => {
     const data = await pendingActivation()
     expect(data.states()).toEqual(['frozen', 'active'])
-    expect(data.guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]])
+    expect(data.guest.setBackgroundThrottling).not.toHaveBeenCalled()
     data.active.resolve({})
     await turn()
-    expect(data.guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]])
+    expect(data.guest.hostWebContents.executeJavaScript).toHaveBeenCalledTimes(1)
+    expect(data.guest.hostWebContents.executeJavaScript.mock.calls[0]![0]).toContain(
+      JSON.stringify(data.view.partition),
+    )
+    expect(data.guest.getBackgroundThrottling()).toBe(true)
+    expect(data.guest.setBackgroundThrottling).not.toHaveBeenCalled()
     expect(data.failed).not.toHaveBeenCalled()
     data.window.close()
     await data.surface.destroy(data.view.id)
-    expect(data.guest.setBackgroundThrottling).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips embedder visibility resync when the main frame is already visible', async () => {
+    const data = await pendingActivation()
+    data.guest.mainFrame.visibilityState = 'visible'
+    data.active.resolve({})
+    await turn()
+    expect(data.guest.hostWebContents.executeJavaScript).not.toHaveBeenCalled()
+    expect(data.guest.setBackgroundThrottling).not.toHaveBeenCalled()
+    expect(data.failed).not.toHaveBeenCalled()
+    data.window.close()
+    await data.surface.destroy(data.view.id)
   })
 
   it.each(['action', 'updater', 'hidden-window'] as const)(
@@ -96,18 +113,20 @@ describe('Electron guest native drawing restoration', () => {
       await turn()
       expect(data.states().at(-1)).toBe('active')
       expect(data.guest.setBackgroundThrottling).not.toHaveBeenCalled()
+      expect(data.guest.hostWebContents.executeJavaScript).not.toHaveBeenCalled()
       data.surface.runnable(data.guest.id, false)
       data.surface.visibility(data.guest.id, false)
       await turn()
       expect(data.states().at(-1)).toBe('frozen')
       expect(data.guest.setBackgroundThrottling).not.toHaveBeenCalled()
+      expect(data.guest.hostWebContents.executeJavaScript).not.toHaveBeenCalled()
       window.close()
       await data.surface.destroy(data.view.id)
     },
   )
 
   it.each(['placement', 'hide', 'minimize', 'close'] as const)(
-    'retains normal throttling across %s while the native result is pending',
+    'skips visibility resync and retains normal throttling across %s while the native result is pending',
     async (withdrawal) => {
       const data = await pendingActivation()
       let closed: Promise<void> | undefined
@@ -115,11 +134,12 @@ describe('Electron guest native drawing restoration', () => {
       else if (withdrawal === 'close') closed = data.surface.destroy(data.view.id)
       else data.window.change(withdrawal)
       expect(data.guest.getBackgroundThrottling()).toBe(true)
-      expect(data.guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]])
+      expect(data.guest.setBackgroundThrottling).not.toHaveBeenCalled()
       data.active.resolve({})
       await turn()
       await closed
-      expect(data.guest.setBackgroundThrottling).toHaveBeenCalledTimes(2)
+      expect(data.guest.hostWebContents.executeJavaScript).not.toHaveBeenCalled()
+      expect(data.guest.setBackgroundThrottling).not.toHaveBeenCalled()
       expect(data.failed).not.toHaveBeenCalledWith(data.guest.id, expect.any(String))
       if (withdrawal === 'placement') expect(data.states().at(-1)).toBe('frozen')
       if (withdrawal === 'close') expect(data.guest.close).toHaveBeenCalledTimes(1)
@@ -135,6 +155,7 @@ describe('Electron guest native drawing restoration', () => {
     data.active.resolve({})
     await turn()
     expect(data.guest.getBackgroundThrottling()).toBe(true)
+    expect(data.guest.hostWebContents.executeJavaScript).toHaveBeenCalledTimes(1)
     expect(data.states()).toEqual(['frozen', 'active'])
     data.window.close()
     await data.surface.destroy(data.view.id)
@@ -153,42 +174,33 @@ describe('Electron guest native drawing restoration', () => {
     )
     expect(report).toHaveBeenCalledTimes(1)
     expect(data.guest.close).toHaveBeenCalledTimes(1)
-    const calls = data.guest.setBackgroundThrottling.mock.calls.length
     data.active.resolve({})
     await turn()
-    expect(data.guest.setBackgroundThrottling).toHaveBeenCalledTimes(calls)
+    expect(data.guest.hostWebContents.executeJavaScript).not.toHaveBeenCalled()
+    expect(data.guest.setBackgroundThrottling).not.toHaveBeenCalled()
     data.window.close()
     await data.surface.destroy(data.view.id)
   })
 
-  it.each(['acquire', 'partial-acquire', 'restore', 'command', 'sync-command'] as const)(
+  it.each(['resync', 'command', 'sync-command'] as const)(
     'fails the exact guest closed on %s refusal without leaking an issued rejection',
     async (refusal) => {
       const report = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-      let rejectActive!: (error: Error) => void
-      const active = new Promise<unknown>((_resolve, reject) => {
-        rejectActive = reject
-      })
       const data = await fixture((method, parameters) => {
         if (method === 'Page.setWebLifecycleState' && parameters?.state === 'active') {
           if (refusal === 'command') return Promise.reject(new Error('Native refusal'))
           if (refusal === 'sync-command') throw new Error('Native dispatch refusal')
-          return active
+          return Promise.resolve({})
         }
         return Promise.resolve({ targetInfo: { targetId: 'target', type: 'webview' } })
       })
       const window = nativeWindow(data)
       await turn()
-      const set = data.guest.setBackgroundThrottling.getMockImplementation()!
-      data.guest.setBackgroundThrottling.mockImplementation((allowed) => {
-        if (refusal === 'partial-acquire' && !allowed) {
-          set(allowed)
-          throw new Error('Native acquisition partially failed')
-        }
-        if ((refusal === 'acquire' && !allowed) || (refusal === 'restore' && allowed))
-          throw new Error('Native drawing refusal')
-        set(allowed)
-      })
+      if (refusal === 'resync') {
+        data.guest.hostWebContents.executeJavaScript.mockRejectedValueOnce(
+          new Error('Embedder resync refusal'),
+        )
+      }
       data.surface.visibility(data.guest.id, true)
       await turn()
       expect(data.failed).toHaveBeenCalledWith(
@@ -196,15 +208,9 @@ describe('Electron guest native drawing restoration', () => {
         'Extension engine lifecycle control is unavailable. Close and reopen the view.',
       )
       expect(report).toHaveBeenCalledTimes(1)
-      if (refusal === 'restore') {
-        // The restoration exception must not leave its already-issued command
-        // rejection unobserved, including after exact-guest revocation.
-        rejectActive(new Error('Late native command refusal'))
-        await turn()
-      }
       await data.surface.destroy(data.view.id)
       expect(data.guest.close).toHaveBeenCalledTimes(1)
-      if (refusal !== 'restore') expect(data.guest.getBackgroundThrottling()).toBe(true)
+      expect(data.guest.getBackgroundThrottling()).toBe(true)
       window.close()
     },
   )

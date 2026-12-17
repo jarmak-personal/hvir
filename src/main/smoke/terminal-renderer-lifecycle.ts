@@ -61,6 +61,7 @@ export async function verifyTerminalReconnectRemount(options: {
   await win.webContents.executeJavaScript(`
     window.__hvirSmokeTerminalCanvas = document.querySelector('.terminal-container canvas');
     window.__hvirSmokeTerminalHost = document.querySelector('.terminal-container');
+    void 0;
   `)
   await resources.revokeWorkspace(root)
   emitProjectState(disconnectedState)

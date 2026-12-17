@@ -124,6 +124,17 @@ export class NativeTerminalDomInput {
       this.layout = undefined
     }
     this.textarea.disabled = !enabled
+    if (
+      changed &&
+      enabled &&
+      !this.readOnly &&
+      !this.focused &&
+      document.activeElement === this.textarea
+    ) {
+      this.focused = true
+      this.enqueue({ kind: 'focus', focused: true })
+      this.caret()
+    }
   }
   setReadonly(): void {
     if (this.readOnly) return

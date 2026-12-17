@@ -396,7 +396,7 @@ function sender(
     throw new Error('Stale or foreign live experiment sender')
   return s
 }
-ipcMain.handle('qualification:live', (event, generation, op, args: unknown[]) => {
+ipcMain.handle('qualification:live', async (event, generation, op, args: unknown[]) => {
   const s = sender(event, generation)
   if (!Array.isArray(args)) throw new Error('Expected arguments')
   const [a, b, c] = args
@@ -405,7 +405,7 @@ ipcMain.handle('qualification:live', (event, generation, op, args: unknown[]) =>
   if (op === 'paste' && typeof a === 'string' && Buffer.byteLength(a) <= 65536)
     return s.native.input(Buffer.from(a))
   if (op === 'clipboard-paste') {
-    const text = clipboard.readText()
+    const text = await clipboard.readText()
     if (Buffer.byteLength(text) > 65536)
       throw new Error('Clipboard text exceeds experiment bound')
     return s.native.input(Buffer.from(text))

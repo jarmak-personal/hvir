@@ -1,10 +1,21 @@
 import { describe, expect, it, vi } from 'vitest'
 
+const { clipboardWrite, createdItems, createFromDataURL } = vi.hoisted(() => ({
+  clipboardWrite: vi.fn(() => Promise.resolve()),
+  createdItems: [] as Record<string, unknown>[],
+  createFromDataURL: vi.fn(() => ({ toPNG: () => Buffer.from([1, 2, 3]) })),
+}))
+
 vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
-  clipboard: { write: vi.fn() },
+  ClipboardItem: class FakeClipboardItem {
+    constructor(readonly items: Record<string, unknown>) {
+      createdItems.push(items)
+    }
+  },
+  clipboard: { write: clipboardWrite },
   dialog: { showSaveDialog: vi.fn() },
-  nativeImage: {},
+  nativeImage: { createFromDataURL },
 }))
 
 import {
@@ -43,6 +54,31 @@ describe('diagnostic screenshot mask', () => {
     await actions.writeSave(destination, reviewed)
 
     expect(writeFile).toHaveBeenCalledWith(destination, reviewed)
+  })
+
+  it('copies the reviewed serialization and optional PNG screenshot as a ClipboardItem', async () => {
+    clipboardWrite.mockClear()
+    createdItems.length = 0
+    createFromDataURL.mockClear()
+    const actions = new ElectronDiagnosticReportActions({
+      writeFile: vi.fn(() => Promise.resolve()),
+    })
+
+    await actions.copy('{"reviewed":true}\n', {
+      mediaType: 'image/png',
+      width: 1,
+      height: 1,
+      bytes: 3,
+      sha256: '0'.repeat(64),
+      dataUrl: 'data:image/png;base64,AQID',
+      masked: ['project-navigation'],
+    })
+
+    expect(createFromDataURL).toHaveBeenCalledWith('data:image/png;base64,AQID')
+    expect(clipboardWrite).toHaveBeenCalledOnce()
+    expect(createdItems).toHaveLength(1)
+    expect(createdItems[0]?.['text/plain']).toBe('{"reviewed":true}\n')
+    expect(createdItems[0]?.['image/png']).toBeInstanceOf(Blob)
   })
 })
 

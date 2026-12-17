@@ -1,5 +1,6 @@
 import { captureActivePresentationVisuals } from './presentation-visual'
-import { clipboard, type BrowserWindow } from 'electron'
+import type { BrowserWindow } from 'electron'
+import { captureClipboardRestore } from './clipboard-restore'
 import type { SmokeFailureCheckpoint } from './failure-evidence.mts'
 import { verifyDiffCopy } from './diff-copy'
 import type { HostPath } from '../../shared'
@@ -17,25 +18,8 @@ export async function verifyDiffReadability(
   checkpoint: (checkpoint: SmokeFailureCheckpoint) => void,
 ): Promise<string> {
   const cleanup = new SmokeCleanup()
-  const originalFormats = clipboard.availableFormats()
-  const originalImage = originalFormats.includes('image/png')
-    ? clipboard.readImage()
-    : undefined
-  const originalBookmark =
-    process.platform === 'darwin' ? clipboard.readBookmark() : undefined
-  const originalClipboard = {
-    ...(originalFormats.includes('text/plain') ? { text: clipboard.readText() } : {}),
-    ...(originalFormats.includes('text/html') ? { html: clipboard.readHTML() } : {}),
-    ...(originalFormats.includes('text/rtf') ? { rtf: clipboard.readRTF() } : {}),
-    ...(originalImage && !originalImage.isEmpty() ? { image: originalImage } : {}),
-    ...(originalBookmark?.title && originalBookmark.url
-      ? { bookmark: originalBookmark.title }
-      : {}),
-  }
-  cleanup.defer('diff readability clipboard', () => {
-    clipboard.clear()
-    if (originalFormats.length > 0) clipboard.write(originalClipboard)
-  })
+  const restoreClipboard = await captureClipboardRestore()
+  cleanup.defer('diff readability clipboard', restoreClipboard)
   try {
     const fixtures = await createDiffReadabilityFixtures(host, root, cleanup)
     cleanup.defer('diff readability tabs', async () => {
@@ -80,6 +64,13 @@ export async function verifyDiffReadability(
         const modeButton = mode => [...document.querySelectorAll('.mode-control button')]
           .find(node => node.textContent?.trim() === mode);
         try {
+          // Wait until every queued agent:document-opened tab has landed so a late
+          // tab open cannot steal active-tab focus while switching modes below.
+          await waitFor(
+            () => fixtures.every(fixture => [...document.querySelectorAll('.viewer-tab .tab-main')]
+              .some(node => node.getAttribute('title') === fixture.path.path)),
+            'Diff fixture tabs missing',
+          );
           for (const theme of ['dark', 'light']) {
             if (document.documentElement.dataset.theme !== theme) document.querySelector('.theme-toggle')?.click();
             await waitFor(() => document.documentElement.dataset.theme === theme, 'Diff theme did not change');
@@ -88,7 +79,11 @@ export async function verifyDiffReadability(
                 .find(node => node.getAttribute('title') === fixture.path.path), 'Diff fixture tab missing');
               tab.click();
               await waitFor(() => document.querySelector('.viewer-tab.active .tab-main')?.getAttribute('title') === fixture.path.path, 'Diff fixture did not activate');
-              modeButton('diff')?.click();
+              const diffButton = await waitFor(() => {
+                const button = modeButton('diff');
+                return button && !button.disabled ? button : undefined;
+              }, 'Diff mode button missing');
+              if (diffButton.getAttribute('aria-pressed') !== 'true') diffButton.click();
               const select = await waitFor(() => document.querySelector('.diff-base-select'), 'Diff base control missing');
               const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
               setter.call(select, 'working-tree');

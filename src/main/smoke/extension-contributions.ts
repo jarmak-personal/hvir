@@ -230,6 +230,7 @@ export async function verifyExtensionContributions(
   )
   if (guests.snapshot(renderer).some((view) => view.context?.surface === 'popup'))
     throw new Error('Header demand needed a popup')
+  await focusSmokeWindow(win, 'window')
   const firstObserved = observation()!.observedAt!
   await controls.wait(
     () => (observation()?.observedAt ?? 0) > firstObserved,

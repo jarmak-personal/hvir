@@ -116,7 +116,7 @@ describe('diagnostic report boundary', () => {
     if (!created.ok) return
     const reviewed = serializeDiagnosticReportArtifact(created.state.artifact)
 
-    expect(coordinator.copy(OWNER, id)).toEqual({ ok: true, outcome: 'copied' })
+    expect(await coordinator.copy(OWNER, id)).toEqual({ ok: true, outcome: 'copied' })
     expect(await coordinator.save(OWNER, id)).toEqual({ ok: true, outcome: 'saved' })
     expect(actions.copied).toEqual([reviewed])
     expect(actions.saved).toEqual([reviewed])
@@ -303,7 +303,7 @@ describe('diagnostic report boundary', () => {
     expect(host.files.size).toBe(1)
     expire?.()
     await vi.waitFor(() => expect(host.files.size).toBe(0))
-    expect(coordinator.copy(OWNER, id)).toEqual({
+    expect(await coordinator.copy(OWNER, id)).toEqual({
       ok: false,
       reason: 'report-not-found',
     })

@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
 import { createSocket } from 'node:dgram'
-import { BrowserWindow, type WebContents } from 'electron'
+import { BrowserWindow, session, type WebContents } from 'electron'
+import { EXTENSION_GUEST_CSP } from '../extensions/electron-guest-surface'
 import { smokeScriptValue } from './script-value'
 
 /** Positive transports establish that an absent guest packet means engine refusal. */
@@ -24,6 +26,7 @@ export async function verifyExtensionWebRtc(guest: WebContents): Promise<void> {
     udp.bind(0, '127.0.0.1', resolve)
   })
   let control: BrowserWindow | undefined
+  let freshRealmWindow: BrowserWindow | undefined
   try {
     await Promise.all([listenTcp, listenUdp])
     const tcpAddress = tcp.address()
@@ -64,8 +67,15 @@ export async function verifyExtensionWebRtc(guest: WebContents): Promise<void> {
         ${setup.replace('const connection = ', 'connection = ')}
         await new Promise((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error('RTC engine did not refuse')), 3000);
-          const done = () => { if (connection.connectionState === 'failed') { clearTimeout(timer); resolve() } };
-          connection.addEventListener('connectionstatechange', done); done();
+          const done = () => {
+            if (connection.connectionState === 'failed' || connection.iceConnectionState === 'failed') {
+              clearTimeout(timer);
+              resolve();
+            }
+          };
+          connection.addEventListener('connectionstatechange', done);
+          connection.addEventListener('iceconnectionstatechange', done);
+          done();
         });
         return { refused: true, state: 'failed' };
       } catch (error) {
@@ -80,23 +90,81 @@ export async function verifyExtensionWebRtc(guest: WebContents): Promise<void> {
     ])) as { refused?: boolean; state?: string; error?: string }
     if (result.refused !== true || tcpContacts !== tcpBefore || udpContacts !== udpBefore)
       throw new Error('Extension RTC engine allowed a network transport')
-    const freshRealm: unknown = await guest.executeJavaScript(`(async () => {
+    // Exercise the fresh-realm iframe bypass in a separate ephemeral session so
+    // it runs in its own renderer process: Chromium 156 enforces Connection-Allowlist
+    // in about:blank subframes by withholding the MdnsResponder Mojo binder and
+    // terminating the renderer process, which would otherwise tear down the live guest.
+    const freshRealmSession = session.fromPartition(`hvir-webrtc-probe-${randomUUID()}`, {
+      cache: false,
+    })
+    freshRealmSession.protocol.handle(
+      'hvir-extension',
+      () =>
+        new Response('<!doctype html><title>Extension fresh-realm RTC probe</title>', {
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Security-Policy': EXTENSION_GUEST_CSP,
+            'Connection-Allowlist': '(response-origin);webrtc=block',
+            'Cache-Control': 'no-store',
+          },
+        }),
+    )
+    freshRealmWindow = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        session: freshRealmSession,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    })
+    freshRealmWindow.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
+    const freshRealmGone = new Promise<string>((resolve) => {
+      freshRealmWindow!.webContents.once('render-process-gone', (_event, details) => {
+        resolve(details.reason)
+      })
+    })
+    await freshRealmWindow.loadURL(guest.getURL())
+    let freshRealm: unknown
+    try {
+      freshRealm = await freshRealmWindow.webContents.executeJavaScript(`(async () => {
       const frame = document.createElement('iframe'); document.body.append(frame);
       let outcome;
       try {
         const Constructor = frame.contentWindow.RTCPeerConnection;
         const connection = new Constructor(${smokeScriptValue(configuration)});
         connection.createDataChannel('fresh-realm'); await connection.setLocalDescription(await connection.createOffer());
-        outcome = await new Promise((resolve) => { const finish = () => resolve(connection.connectionState); connection.addEventListener('connectionstatechange', finish, { once: true }); if (connection.connectionState === 'failed') finish(); setTimeout(() => resolve(connection.connectionState), 1000) });
+        const failed = () => connection.connectionState === 'failed' || connection.iceConnectionState === 'failed';
+        outcome = await new Promise((resolve) => {
+          const finish = () => resolve(failed() ? 'failed' : connection.connectionState);
+          const onState = () => { if (failed()) finish(); };
+          connection.addEventListener('connectionstatechange', onState);
+          connection.addEventListener('iceconnectionstatechange', onState);
+          if (failed()) finish();
+          setTimeout(finish, 1000);
+        });
         connection.close();
       } catch (error) { if (error.name !== 'NotAllowedError') throw error; outcome = 'refused' }
       frame.remove(); return outcome;
     })()`)
-    if (freshRealm !== 'failed' && freshRealm !== 'refused')
+    } catch (error) {
+      const reason = await Promise.race([
+        freshRealmGone,
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 500)),
+      ])
+      if (reason !== 'killed') throw error
+      freshRealm = 'terminated'
+    }
+    if (
+      freshRealm !== 'failed' &&
+      freshRealm !== 'refused' &&
+      freshRealm !== 'terminated'
+    )
       throw new Error('Fresh guest realm did not inherit WebRTC refusal')
     if (tcpContacts !== tcpBefore || udpContacts !== udpBefore)
       throw new Error('Fresh guest realm contacted WebRTC transport')
   } finally {
+    freshRealmWindow?.destroy()
     control?.destroy()
     await Promise.all([
       new Promise<void>((resolve) => tcp.close(() => resolve())),

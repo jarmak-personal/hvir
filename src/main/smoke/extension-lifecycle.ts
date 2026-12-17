@@ -1,77 +1,8 @@
 import { BrowserWindow, webContents, type WebContents } from 'electron'
 import type { ExtensionApplicationRuntime } from '../extensions/extension-application'
-import {
-  EXTENSION_LIMITS,
-  type ExtensionManifest,
-} from '../../shared/extensions/contract'
+import { EXTENSION_LIMITS } from '../../shared/extensions/contract'
 import { DEFAULT_EXTENSION_PRESENTATION } from '../extensions/guest-owner'
 import type { RendererResourceScopes } from '../renderer-resource-scopes'
-import type { ProjectHost } from '../project-host/project-host'
-import { joinHostPath, type HostPath } from '../../shared/host-path'
-
-/** Observer-loss fixtures are captured with the ordinary package, never shipped. */
-export async function prepareExtensionReplacementFixtures(
-  host: ProjectHost,
-  root: HostPath,
-): Promise<void> {
-  const path = joinHostPath(root, 'hvir-extension.json')
-  const manifest = JSON.parse(
-    (await host.readFile(path)).toString('utf8'),
-  ) as ExtensionManifest
-  const views = [...manifest.views]
-  for (const mode of ['open', 'close']) {
-    views.push({
-      id: `replace-${mode}`,
-      title: `Replace document ${mode}`,
-      entry: `replace-${mode}.html`,
-      placement: 'application',
-      representations: ['view'],
-    })
-    await host.writeFile(
-      joinHostPath(root, `replace-${mode}.html`),
-      `<script src="replace-${mode}.js"></script>`,
-    )
-    await host.writeFile(
-      joinHostPath(root, `replace-${mode}.js`),
-      `setTimeout(() => { document.open(); document.write('<body>replacement</body>'); ${mode === 'close' ? 'document.close();' : ''} }, 0);`,
-    )
-  }
-  await host.writeFile(path, JSON.stringify({ ...manifest, views }))
-}
-
-export async function verifyExtensionDocumentReplacement(
-  win: BrowserWindow,
-  extensions: ExtensionApplicationRuntime,
-  scopes: RendererResourceScopes,
-  installationId: string,
-): Promise<void> {
-  const owner = scopes.currentOwner(win.webContents.id)
-  for (const mode of ['open', 'close']) {
-    const view = await extensions.guests!.open(owner, installationId, `replace-${mode}`)
-    const deadline = Date.now() + EXTENSION_LIMITS.requestTimeoutMs
-    while (
-      Date.now() < deadline &&
-      !extensions.guests!.snapshot(owner).find((entry) => entry.id === view.id)?.failure
-    )
-      await pause(20)
-    if (
-      !extensions
-        .guests!.snapshot(owner)
-        .find((entry) => entry.id === view.id)
-        ?.failure?.includes('replaced its page')
-    )
-      throw new Error(
-        `Initial document.${mode} did not fail only the affected view closed`,
-      )
-    if (
-      !(await win.webContents.executeJavaScript(
-        'Boolean(document.querySelector(".app-shell"))',
-      ))
-    )
-      throw new Error('Document replacement blocked the trusted workbench')
-    await extensions.guests!.close(owner, view.id)
-  }
-}
 
 const pause = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
@@ -142,21 +73,29 @@ interface LifecycleEvent {
 }
 interface LifecycleObservation {
   ticks: number
+  visible?: string
+  oneShot?: number
   events: LifecycleEvent[]
 }
-const engineCommands = new WeakMap<WebContents, string[]>()
+interface ObservedEngineCommands {
+  readonly commands: string[]
+  frozenAcks: number
+}
+const engineCommands = new WeakMap<WebContents, ObservedEngineCommands>()
 
 function observeEngineCommands(guest: WebContents): void {
   if (engineCommands.has(guest)) return
-  const commands: string[] = []
-  engineCommands.set(guest, commands)
+  const record: ObservedEngineCommands = { commands: [], frozenAcks: 0 }
+  engineCommands.set(guest, record)
   const send = guest.debugger.sendCommand.bind(guest.debugger)
   // Test-owned observation of the existing fixed production transport, no changed commands.
   guest.debugger.sendCommand = async (...args: Parameters<typeof send>) => {
     const result: unknown = await send(...args)
     if (args[0] === 'Page.setWebLifecycleState') {
-      commands.push(`${Date.now()} ACK ${JSON.stringify(args[1])}`)
-      if (commands.length > 16) commands.shift()
+      const state = (args[1] as { state?: string } | undefined)?.state
+      if (state === 'frozen') record.frozenAcks++
+      record.commands.push(`${Date.now()} ACK ${JSON.stringify(args[1])}`)
+      if (record.commands.length > 16) record.commands.shift()
     }
     return result
   }
@@ -165,7 +104,7 @@ function observeEngineCommands(guest: WebContents): void {
 async function observation(guest: WebContents): Promise<LifecycleObservation> {
   const result = (await guest.debugger.sendCommand('Runtime.evaluate', {
     expression:
-      '({ticks:window.extensionInitialTicks,events:window.extensionLifecycleEvents})',
+      "({ticks:window.extensionInitialTicks,visible:Object.getOwnPropertyDescriptor(Document.prototype,'visibilityState').get.call(document),oneShot:window.extensionRetainedOneShot,events:window.extensionLifecycleEvents})",
     returnByValue: true,
   })) as { result: { value: LifecycleObservation } }
   return result.result.value
@@ -178,7 +117,9 @@ async function waitForFreeze(
   const deadline = Date.now() + EXTENSION_LIMITS.requestTimeoutMs
   while (Date.now() < deadline) {
     const value = await observation(guest)
-    const visible = value.events.findLastIndex((event) => event.kind === 'native-visible')
+    const visible = value.events.findLastIndex(
+      (event) => event.kind === 'native-visible' || event.kind === 'resume',
+    )
     if (
       (!requireInvalidation || visible >= 0) &&
       value.events.some((event, index) => index > visible && event.kind === 'freeze')
@@ -187,7 +128,42 @@ async function waitForFreeze(
     await pause(50)
   }
   throw new Error(
-    `Guest never observed native freeze: ${JSON.stringify({ observation: await observation(guest), commands: engineCommands.get(guest) })}`,
+    `Guest never observed native freeze: ${JSON.stringify({ observation: await observation(guest), commands: engineCommands.get(guest)?.commands })}`,
+  )
+}
+
+/**
+ * Chromium 150 thawed display:none webviews on parent hide/show/resize, requiring a
+ * fresh freeze event after native-visible; Chromium 156 preserves hidden+frozen state
+ * across window restore so re-applying frozen ACKs without firing another freeze event.
+ */
+async function waitForFreezeAfterWindowRestore(
+  guest: WebContents,
+  priorFrozenAcks: number,
+): Promise<{ observation: LifecycleObservation; invalidated: boolean }> {
+  const deadline = Date.now() + EXTENSION_LIMITS.requestTimeoutMs
+  let reappliedAt: number | undefined
+  while (Date.now() < deadline) {
+    const value = await observation(guest)
+    const invalidationIndex = value.events.findLastIndex(
+      (event) => event.kind === 'native-visible' || event.kind === 'resume',
+    )
+    if (invalidationIndex >= 0) {
+      if (
+        value.events.some(
+          (event, index) => index > invalidationIndex && event.kind === 'freeze',
+        )
+      )
+        return { observation: value, invalidated: true }
+    } else if ((engineCommands.get(guest)?.frozenAcks ?? 0) > priorFrozenAcks) {
+      reappliedAt ??= Date.now()
+      if (Date.now() - reappliedAt >= 300 && value.visible === 'hidden')
+        return { observation: value, invalidated: false }
+    }
+    await pause(50)
+  }
+  throw new Error(
+    `Guest never observed native freeze after window restore: ${JSON.stringify({ observation: await observation(guest), commands: engineCommands.get(guest)?.commands })}`,
   )
 }
 
@@ -229,7 +205,7 @@ export async function verifyHiddenExtensionLifecycle(
     throw new Error('Hidden lifecycle froze an active sibling or trusted workbench')
   if ((await ticks(guest)) !== frozen)
     throw new Error(
-      `Inactive guest timer continued running: ${JSON.stringify({ before: native, after: await observation(guest), commands: engineCommands.get(guest) })}`,
+      `Inactive guest timer continued running: ${JSON.stringify({ before: native, after: await observation(guest), commands: engineCommands.get(guest)?.commands })}`,
     )
   if (!guest.getBackgroundThrottling())
     throw new Error('Guest disabled engine background throttling')
@@ -238,20 +214,39 @@ export async function verifyHiddenExtensionLifecycle(
     expression:
       'window.extensionLifecycleEvents = []; window.extensionHostileVisibility = true; window.extensionRetainedOneShot = 0; setTimeout(() => window.extensionRetainedOneShot++, 500)',
   })
+  const priorFrozenAcks = engineCommands.get(guest)?.frozenAcks ?? 0
   win.hide()
   await pause(50)
   win.show()
   win.setSize(bounds.width + 20, bounds.height + 20)
   win.focus()
-  const invalidated = await waitForFreeze(guest, true)
+  const { observation: restoreObservation, invalidated } =
+    await waitForFreezeAfterWindowRestore(guest, priorFrozenAcks)
   const restored = await ticks(guest)
   await pause(2200)
-  if ((await ticks(guest)) !== restored)
+  const afterRestore = await observation(guest)
+  const afterTicks = await ticks(guest)
+  const trailingInvalidation = afterRestore.events.findLastIndex(
+    (event) => event.kind === 'native-visible' || event.kind === 'resume',
+  )
+  const unrefrozenInvalidation =
+    trailingInvalidation >= 0 &&
+    !afterRestore.events.some(
+      (event, index) => index > trailingInvalidation && event.kind === 'freeze',
+    )
+  if (
+    afterTicks !== restored ||
+    unrefrozenInvalidation ||
+    (!invalidated &&
+      (restored !== frozen ||
+        afterRestore.visible !== 'hidden' ||
+        afterRestore.oneShot !== 0))
+  )
     throw new Error(
-      `Window restore or sizing resumed an inactive guest: ${JSON.stringify({ before: invalidated, ticks: restored, after: await observation(guest), commands: engineCommands.get(guest) })}`,
+      `Window restore or sizing resumed an inactive guest: ${JSON.stringify({ invalidated, before: restoreObservation, ticks: restored, after: afterRestore, afterTicks, commands: engineCommands.get(guest)?.commands })}`,
     )
   console.log(
-    `[smoke] hidden native invalidation re-freeze ${JSON.stringify({ events: invalidated.events, ticksBefore: restored, ticksAfter: await ticks(guest), commands: engineCommands.get(guest) })}`,
+    `[smoke] hidden native invalidation re-freeze ${JSON.stringify({ invalidated, events: restoreObservation.events, ticksBefore: restored, ticksAfter: afterTicks, commands: engineCommands.get(guest)?.commands })}`,
   )
   win.setBounds(bounds)
   await pause(150)

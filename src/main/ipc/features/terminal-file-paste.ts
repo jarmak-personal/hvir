@@ -7,8 +7,10 @@ export function registerTerminalFilePasteIpc(
   ipc: IpcRegistrar,
   terminalFileClipboard: TerminalFileClipboard,
 ): void {
-  ipc.handle('terminal:resolve-file-clipboard', (_request, context) => {
+  ipc.handle('terminal:resolve-file-clipboard', async (_request, context) => {
     context.owner()
-    return terminalFileClipboard.read()
+    const resolved = await terminalFileClipboard.read()
+    context.owner()
+    return resolved
   })
 }

@@ -283,7 +283,7 @@ export async function verifyTerminalContextMenu(
       ),
     )) as string
 
-    clipboard.writeText('hvir-context-menu-paste')
+    await clipboard.writeText('hvir-context-menu-paste')
     const paste = (await win.webContents.executeJavaScript(
       menuActionScript(
         'Paste',
@@ -412,13 +412,9 @@ async function waitForOutput(predicate: () => boolean): Promise<void> {
 }
 
 async function waitForClipboard(predicate: (value: string) => boolean): Promise<void> {
-  await new Promise<void>((resolve) => {
-    const poll = (): void => {
-      if (predicate(clipboard.readText())) return resolve()
-      setTimeout(poll, 25)
-    }
-    poll()
-  })
+  while (!predicate(await clipboard.readText())) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 25))
+  }
 }
 
 async function waitForTerminalCount(

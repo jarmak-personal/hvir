@@ -9,6 +9,17 @@ export async function verifyWorkbenchHealthFault(
   win: BrowserWindow,
   signalRendererReady: () => void,
 ): Promise<string> {
+  // Let React's initial requestAnimationFrame(window.hvir.rendererReady) and
+  // useWorkbenchHealth's initial fetch settle before injecting did-fail-load,
+  // otherwise startup rendererReady immediately resolves the injected fault.
+  await win.webContents.executeJavaScript(waitForHealthLabel('no unresolved faults'))
+  await win.webContents.executeJavaScript(`
+    (async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await window.hvir.invoke('workbench-health:get', undefined);
+      return true;
+    })()
+  `)
   const { processId, routingId } = win.webContents.mainFrame
   win.webContents.emit(
     'did-fail-load',
@@ -32,8 +43,15 @@ export async function verifyWorkbenchHealthFault(
   clipboard.clear()
   const reviewed = (await win.webContents.executeJavaScript(`
     new Promise((resolve, reject) => {
+      const deadline = Date.now() + 15000;
       let pixelSentinel;
       document.querySelector('.workbench-health-toggle')?.click();
+      const failIfTimedOut = (stage, detail) => {
+        if (Date.now() <= deadline) return false;
+        pixelSentinel?.remove();
+        reject(new Error('Workbench health timed out at ' + stage + ': ' + detail));
+        return true;
+      };
       const inspect = () => {
         const text = document.querySelector('.workbench-health-dialog')?.textContent || '';
         if (text.includes('Workbench document failed to load') && text.includes('resolved')) {
@@ -41,16 +59,17 @@ export async function verifyWorkbenchHealthFault(
             .find((button) => button.textContent?.trim() === 'Prepare diagnostic report');
           prepare?.click();
           inspectReport(text);
-        }  else {
+        } else if (!failIfTimedOut('health-dialog', text)) {
           setTimeout(inspect, 20);
         }
       };
       const inspectReport = (history) => {
         const dialog = document.querySelector('.diagnostic-report-dialog');
         const preview = dialog?.querySelector('.diagnostic-report-preview')?.textContent || '';
+        const status = dialog?.querySelector('[role="status"]')?.textContent || '';
         if (!dialog || !preview.includes('main-document-load-failed') ||
             !preview.includes('workbench-health-recovered')) {
-
+          if (failIfTimedOut('report-preview', status || preview)) return;
           return setTimeout(() => inspectReport(history), 20);
         }
         const noImageInitially = !dialog.querySelector('img');
@@ -90,7 +109,7 @@ export async function verifyWorkbenchHealthFault(
         const image = dialog?.querySelector('img');
         const status = dialog?.querySelector('[role="status"]')?.textContent || '';
         if (!image || !status.includes('Screenshot included')) {
-
+          if (failIfTimedOut('capture-screenshot', status)) return;
           return setTimeout(
             () => inspectCapture(history, preview, noImageInitially, rect),
             20
@@ -107,7 +126,7 @@ export async function verifyWorkbenchHealthFault(
         const dialog = document.querySelector('.diagnostic-report-dialog');
         const status = dialog?.querySelector('[role="status"]')?.textContent || '';
         if (!status.includes('Exact reviewed artifact copied.')) {
-
+          if (failIfTimedOut('copy-artifact', status)) return;
           return setTimeout(() => inspectCopy(result), 20);
         }
         const remove = [...dialog.querySelectorAll('button')]
@@ -115,7 +134,7 @@ export async function verifyWorkbenchHealthFault(
         remove?.click();
         const inspectDeleted = () => {
           if (!document.querySelector('.diagnostic-report-dialog')) return resolve(result);
-
+          if (failIfTimedOut('delete-temporary-report', status)) return;
           setTimeout(inspectDeleted, 20);
         };
         inspectDeleted();
@@ -130,7 +149,7 @@ export async function verifyWorkbenchHealthFault(
     masked: string
     src: string
   }
-  const copied = clipboard.readText()
+  const copied = await clipboard.readText()
   if (`${reviewed.history}${reviewed.preview}${copied}`.includes(SENTINEL)) {
     throw new Error('Reviewed diagnostic artifact exposed fault context')
   }
@@ -159,6 +178,7 @@ export async function verifyWorkbenchHealthFault(
 async function deleteLocalDiagnosticEvidence(win: BrowserWindow): Promise<void> {
   await win.webContents.executeJavaScript(`
     new Promise((resolve, reject) => {
+      const deadline = Date.now() + 15000;
       document.querySelector('.workbench-health-toggle')?.click();
       const inspect = () => {
         const storage = document.querySelector('.workbench-health-storage');
@@ -170,7 +190,9 @@ async function deleteLocalDiagnosticEvidence(win: BrowserWindow): Promise<void> 
           remove.click();
           return waitForDeleted();
         }
-
+        if (Date.now() > deadline) {
+          return reject(new Error('Workbench health timed out waiting for local evidence: ' + text));
+        }
         setTimeout(inspect, 20);
       };
       const waitForDeleted = () => {
@@ -181,7 +203,9 @@ async function deleteLocalDiagnosticEvidence(win: BrowserWindow): Promise<void> 
             .find((button) => button.textContent?.trim() === 'Close')?.click();
           return resolve();
         }
-
+        if (Date.now() > deadline) {
+          return reject(new Error('Workbench health timed out deleting local evidence: ' + status));
+        }
         setTimeout(waitForDeleted, 20);
       };
       inspect();
@@ -224,10 +248,11 @@ function assertMaskedPixel(
 function waitForHealthLabel(expected: string): string {
   return `
     new Promise((resolve, reject) => {
+      const deadline = Date.now() + 15000;
       const inspect = () => {
         const label = document.querySelector('.workbench-health-toggle')?.getAttribute('aria-label') || '';
         if (label.includes(${JSON.stringify(expected)})) resolve(label);
-
+        else if (Date.now() > deadline) reject(new Error('Health label timed out waiting for ' + ${JSON.stringify(expected)} + '; got: ' + label));
         else setTimeout(inspect, 20);
       };
       inspect();

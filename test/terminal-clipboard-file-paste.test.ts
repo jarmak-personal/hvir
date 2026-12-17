@@ -66,87 +66,110 @@ describe('terminal native file clipboard capability', () => {
     },
   )
 
-  it('prefers the GNOME operation-bearing format and reads only its bounded bytes', () => {
-    const readBuffer = vi.fn((format: string) => {
-      expect(format).toBe(GNOME_COPIED_FILES_FORMAT)
-      return Buffer.from('copy\nfile:///home/user/Downloads/requirements.txt\n')
+  it('prefers the GNOME operation-bearing format and reads only its bounded bytes', async () => {
+    const gnomeRaw = `electron application/osclipboard;format="${GNOME_COPIED_FILES_FORMAT}"`
+    const getType = vi.fn((format: string) => {
+      expect(format).toBe(gnomeRaw)
+      return Promise.resolve(
+        new Blob(['copy\nfile:///home/user/Downloads/requirements.txt\n']),
+      ) as never
     })
     const reader = new ElectronClipboardFilePaste(
       {
-        availableFormats: () => [URI_LIST_FORMAT, GNOME_COPIED_FILES_FORMAT],
-        readBuffer,
+        read: () => Promise.resolve([{ types: [URI_LIST_FORMAT, gnomeRaw], getType }]),
       },
       'linux',
     )
 
-    expect(reader.read()).toBe('/home/user/Downloads/requirements.txt')
-    expect(readBuffer).toHaveBeenCalledTimes(1)
+    expect(await reader.read()).toBe('/home/user/Downloads/requirements.txt')
+    expect(getType).toHaveBeenCalledTimes(1)
   })
 
-  it('accepts a parameterized URI-list format as the Linux fallback', () => {
+  it('accepts a parameterized URI-list format as the Linux fallback', async () => {
     const format = 'text/uri-list;charset=utf-8'
     const reader = new ElectronClipboardFilePaste(
       {
-        availableFormats: () => [format],
-        readBuffer: (received) => {
-          expect(received).toBe(format)
-          return Buffer.from('file:///home/user/Downloads/requirements.txt\r\n')
-        },
+        read: () =>
+          Promise.resolve([
+            {
+              types: [format],
+              getType: (received: string) => {
+                expect(received).toBe(format)
+                return Promise.resolve(
+                  new Blob(['file:///home/user/Downloads/requirements.txt\r\n']),
+                ) as never
+              },
+            },
+          ]),
       },
       'linux',
     )
 
-    expect(reader.read()).toBe('/home/user/Downloads/requirements.txt')
+    expect(await reader.read()).toBe('/home/user/Downloads/requirements.txt')
   })
 
-  it('falls back to URI-list when Electron cannot read the GNOME-specific atom', () => {
-    const readBuffer = vi.fn((format: string) => {
-      if (format === GNOME_COPIED_FILES_FORMAT) throw new Error('unknown X11 atom')
-      expect(format).toBe(URI_LIST_FORMAT)
-      return Buffer.from('file:///home/user/Downloads/requirements.txt\r\n')
-    })
-    const reader = new ElectronClipboardFilePaste(
-      {
-        availableFormats: () => [GNOME_COPIED_FILES_FORMAT, URI_LIST_FORMAT],
-        readBuffer,
-      },
-      'linux',
-    )
-
-    expect(reader.read()).toBe('/home/user/Downloads/requirements.txt')
-    expect(readBuffer).toHaveBeenCalledTimes(2)
-  })
-
-  it('fails closed instead of bypassing invalid GNOME data through URI-list', () => {
-    const readBuffer = vi.fn((format: string) => {
+  it('falls back to URI-list when Electron cannot read the GNOME-specific atom', async () => {
+    const getType = vi.fn((format: string) => {
       if (format === GNOME_COPIED_FILES_FORMAT) {
-        return Buffer.from('copy\nfile:///one\nfile:///two\n')
+        return Promise.reject(new Error('unknown X11 atom')) as never
       }
-      return Buffer.from('file:///home/user/Downloads/requirements.txt\r\n')
+      expect(format).toBe(URI_LIST_FORMAT)
+      return Promise.resolve(
+        new Blob(['file:///home/user/Downloads/requirements.txt\r\n']),
+      ) as never
     })
     const reader = new ElectronClipboardFilePaste(
       {
-        availableFormats: () => [GNOME_COPIED_FILES_FORMAT, URI_LIST_FORMAT],
-        readBuffer,
+        read: () =>
+          Promise.resolve([
+            { types: [GNOME_COPIED_FILES_FORMAT, URI_LIST_FORMAT], getType },
+          ]),
       },
       'linux',
     )
 
-    expect(reader.read()).toBeUndefined()
-    expect(readBuffer).toHaveBeenCalledExactlyOnceWith(GNOME_COPIED_FILES_FORMAT)
+    expect(await reader.read()).toBe('/home/user/Downloads/requirements.txt')
+    expect(getType).toHaveBeenCalledTimes(2)
   })
 
-  it('does not read native formats outside Linux or when data is oversized', () => {
-    const readBuffer = vi.fn(() => new Uint8Array(MAX_NATIVE_FILE_CLIPBOARD_BYTES + 1))
+  it('fails closed instead of bypassing invalid GNOME data through URI-list', async () => {
+    const getType = vi.fn((format: string) => {
+      if (format === GNOME_COPIED_FILES_FORMAT) {
+        return Promise.resolve(new Blob(['copy\nfile:///one\nfile:///two\n'])) as never
+      }
+      return Promise.resolve(
+        new Blob(['file:///home/user/Downloads/requirements.txt\r\n']),
+      ) as never
+    })
+    const reader = new ElectronClipboardFilePaste(
+      {
+        read: () =>
+          Promise.resolve([
+            { types: [GNOME_COPIED_FILES_FORMAT, URI_LIST_FORMAT], getType },
+          ]),
+      },
+      'linux',
+    )
+
+    expect(await reader.read()).toBeUndefined()
+    expect(getType).toHaveBeenCalledExactlyOnceWith(GNOME_COPIED_FILES_FORMAT)
+  })
+
+  it('does not read native formats outside Linux or when data is oversized', async () => {
+    const getType = vi.fn(
+      () =>
+        Promise.resolve(
+          new Blob([new Uint8Array(MAX_NATIVE_FILE_CLIPBOARD_BYTES + 1)]),
+        ) as never,
+    )
     const source = {
-      availableFormats: () => [URI_LIST_FORMAT],
-      readBuffer,
+      read: () => Promise.resolve([{ types: [URI_LIST_FORMAT], getType }]),
     }
 
-    expect(new ElectronClipboardFilePaste(source, 'darwin').read()).toBeUndefined()
-    expect(readBuffer).not.toHaveBeenCalled()
-    expect(new ElectronClipboardFilePaste(source, 'linux').read()).toBeUndefined()
-    expect(readBuffer).toHaveBeenCalledTimes(1)
+    expect(await new ElectronClipboardFilePaste(source, 'darwin').read()).toBeUndefined()
+    expect(getType).not.toHaveBeenCalled()
+    expect(await new ElectronClipboardFilePaste(source, 'linux').read()).toBeUndefined()
+    expect(getType).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -380,11 +380,22 @@ export async function createNativeTerminalSshLifecycleFixture(
             () => !!native.targets.drawn(viewId!, win.webContents.mainFrame),
             'native-ssh-drawn-authority',
           )
-          await evaluate(
-            `const input=document.querySelector('.workbench:not([hidden]) .native-terminal-pane textarea');if(!(input instanceof HTMLTextAreaElement))throw new Error('native-ssh-input');input.focus({preventScroll:true});return true;`,
+          await wait(
+            () =>
+              evaluate(
+                `const input=document.querySelector('.workbench:not([hidden]) .native-terminal-pane textarea');return input instanceof HTMLTextAreaElement&&!input.disabled;`,
+              ),
+            'native-ssh-input-enabled',
           )
           win.focus()
           win.webContents.focus()
+          await wait(
+            () =>
+              evaluate(
+                `const input=document.querySelector('.workbench:not([hidden]) .native-terminal-pane textarea');if(!(input instanceof HTMLTextAreaElement)||input.disabled)return false;input.focus({preventScroll:true});return document.activeElement===input;`,
+              ),
+            'native-ssh-input-focused',
+          )
           await win.webContents.insertText(INPUT)
           await wait(() => received.equals(Buffer.from(INPUT)), 'ordinary-native-input')
           const channel = [...terminalChannels][0]
@@ -503,10 +514,21 @@ export async function createNativeTerminalSshLifecycleFixture(
             () => !!native.targets.drawn(returnedView, win.webContents.mainFrame),
             'ssh-return-drawn-authority',
           )
+          await wait(
+            () =>
+              evaluate(
+                `const input=document.querySelector('.workbench:not([hidden]) .native-terminal-pane textarea');return input instanceof HTMLTextAreaElement&&!input.disabled;`,
+              ),
+            'ssh-return-input-enabled',
+          )
           win.focus()
           win.webContents.focus()
-          await evaluate(
-            `const input=document.querySelector('.workbench:not([hidden]) .native-terminal-pane textarea');if(!(input instanceof HTMLTextAreaElement))throw new Error('native-ssh-return-input');input.focus({preventScroll:true});return true;`,
+          await wait(
+            () =>
+              evaluate(
+                `const input=document.querySelector('.workbench:not([hidden]) .native-terminal-pane textarea');if(!(input instanceof HTMLTextAreaElement)||input.disabled)return false;input.focus({preventScroll:true});return document.activeElement===input;`,
+              ),
+            'ssh-return-input-focused',
           )
           await win.webContents.insertText(RETURN_INPUT)
           await wait(

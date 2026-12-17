@@ -93,7 +93,7 @@ export async function verifyDiffCopy(
       `)
       checkpoint('viewer-content-diff-selection-ready')
       // A prior matching clipboard cannot satisfy this attempt's exact-copy oracle.
-      clipboard.writeText('hvir smoke diff copy pending')
+      await clipboard.writeText('hvir smoke diff copy pending')
       checkpoint('viewer-content-diff-copy-delivery-awaiting')
       win.webContents.copy()
       await win.webContents.executeJavaScript(`
@@ -107,10 +107,10 @@ export async function verifyDiffCopy(
       `)
       checkpoint('viewer-content-diff-copy-delivered')
       const deadline = Date.now() + 1000
-      while (clipboard.readText() !== expected && Date.now() < deadline) {
+      while ((await clipboard.readText()) !== expected && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 10))
       }
-      if (clipboard.readText() !== expected) {
+      if ((await clipboard.readText()) !== expected) {
         checkpoint('viewer-content-diff-copy-text-mismatch')
         const evidence: unknown = await win.webContents.executeJavaScript(`
           (() => {

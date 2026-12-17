@@ -101,7 +101,7 @@ export class ProjectFileOperationCoordinator {
       readonly localHost?: ProjectHost
       readonly externalFiles?: ExternalFileGrantRegistry
       readonly externalMovePicker?: ExternalMovePickerPort
-      readonly readClipboardPaths?: () => readonly string[]
+      readonly readClipboardPaths?: () => readonly string[] | Promise<readonly string[]>
       readonly createOperationId?: () => string
       readonly createStagingId?: () => string
       readonly createTemporaryId?: () => string
@@ -170,9 +170,10 @@ export class ProjectFileOperationCoordinator {
     })
   }
 
-  acquireClipboard(owner: RendererOwner): Promise<ExternalFileGrantResult> {
+  async acquireClipboard(owner: RendererOwner): Promise<ExternalFileGrantResult> {
     this.runtime.assertRenderer(owner)
-    const paths = this.options.readClipboardPaths?.() ?? []
+    const paths = (await this.options.readClipboardPaths?.()) ?? []
+    this.runtime.assertRenderer(owner)
     return this.requireExternalFiles().acquire(owner, paths)
   }
 

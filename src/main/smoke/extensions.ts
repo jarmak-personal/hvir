@@ -39,13 +39,15 @@ import {
   verifyExtensionContributions,
 } from './extension-contributions'
 import {
+  prepareExtensionReplacementFixtures,
+  verifyExtensionDocumentReplacement,
+} from './extension-document-replacement'
+import {
   EXTENSION_LIFECYCLE_PROBE_SCRIPT,
   startExtensionTimer,
   verifyHiddenExtensionLifecycle,
   verifyInitiallyHiddenExtension,
   verifyExtensionRenderResume,
-  prepareExtensionReplacementFixtures,
-  verifyExtensionDocumentReplacement,
   verifyExtensionEngineStartup,
 } from './extension-lifecycle'
 
@@ -393,9 +395,11 @@ export async function verifyExtensionScenario(
   const nextOwner = scopes.currentOwner(win.webContents.id)
   await waitFor(
     async () =>
-      !!(await win.webContents.executeJavaScript(
-        'window.hvir && document.querySelector(".app-shell")',
-      )),
+      Boolean(
+        await win.webContents.executeJavaScript(
+          'Boolean(window.hvir && document.querySelector(".app-shell"))',
+        ),
+      ),
     'replacement workbench',
   )
   await click(win, 'Open settings')

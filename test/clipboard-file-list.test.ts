@@ -8,6 +8,10 @@ import {
   readClipboardFileList,
   type ClipboardFileListFormat,
 } from '../src/main/project-file-operations/clipboard-file-list'
+import {
+  ElectronClipboardFileSource,
+  osClipboardFormat,
+} from '../src/main/project-file-operations/electron-clipboard-files'
 import { MAX_EXTERNAL_FILE_SOURCES } from '../src/shared'
 
 describe('readClipboardFileList', () => {
@@ -237,6 +241,71 @@ describe('readClipboardFileList', () => {
     expect(() =>
       readClipboardFileList(source('text/uri-list', payload), 'linux'),
     ).toThrow(`${MAX_EXTERNAL_FILE_SOURCES}-entry limit`)
+  })
+})
+
+describe('ElectronClipboardFileSource', () => {
+  it('reads macOS NSFilenamesPboardType via the raw osclipboard format and falls back to text/uri-list', async () => {
+    const macPlist = new ElectronClipboardFileSource({
+      read: () =>
+        Promise.resolve([
+          {
+            types: [osClipboardFormat('NSFilenamesPboardType'), 'text/uri-list'],
+            getType: (type: string) =>
+              Promise.resolve(
+                new Blob([
+                  type === osClipboardFormat('NSFilenamesPboardType')
+                    ? new Uint8Array(binaryFixture('filenames'))
+                    : 'file:///tmp/unused',
+                ]),
+              ) as never,
+          },
+        ]),
+    })
+    expect(await macPlist.readPaths('darwin')).toEqual([
+      '/tmp/space name.txt',
+      '/tmp/café-雪.txt',
+    ])
+
+    const macUri = new ElectronClipboardFileSource({
+      read: () =>
+        Promise.resolve([
+          {
+            types: ['text/uri-list'],
+            getType: () =>
+              Promise.resolve(new Blob(['file:///tmp/fallback.txt'])) as never,
+          },
+        ]),
+    })
+    expect(await macUri.readPaths('darwin')).toEqual(['/tmp/fallback.txt'])
+  })
+
+  it('reads Linux text/uri-list and rejects oversized payloads before decoding', async () => {
+    const linux = new ElectronClipboardFileSource({
+      read: () =>
+        Promise.resolve([
+          {
+            types: ['text/uri-list'],
+            getType: () =>
+              Promise.resolve(new Blob(['file:///tmp/linux-file.txt\r\n'])) as never,
+          },
+        ]),
+    })
+    expect(await linux.readPaths('linux')).toEqual(['/tmp/linux-file.txt'])
+
+    const oversized = new ElectronClipboardFileSource({
+      read: () =>
+        Promise.resolve([
+          {
+            types: ['text/uri-list'],
+            getType: () =>
+              Promise.resolve(
+                new Blob([new Uint8Array(MAX_CLIPBOARD_FILE_LIST_BYTES + 1)]),
+              ) as never,
+          },
+        ]),
+    })
+    await expect(oversized.readPaths('linux')).rejects.toThrow('1 MiB limit')
   })
 })
 

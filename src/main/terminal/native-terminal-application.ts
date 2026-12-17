@@ -36,7 +36,7 @@ import { hostPathEquals } from '../../shared/host-path'
 import { NativeTerminalAdmissionError } from '../../shared/native-terminal'
 import { nativeTerminalLinuxOptionsFromEnvironment } from '../../shared/native-terminal-linux'
 import type { ManagedPty } from '../pty/pty-contract'
-import { app, clipboard, sharedTexture, type WebFrameMain } from 'electron'
+import { app, sharedTexture, type WebFrameMain } from 'electron'
 import type { RendererOwner } from '../renderer-resource-scopes'
 import type { PtySupervisor } from '../pty/pty-supervisor'
 import type { NativeTerminalViewport } from './native-terminal-sessions'
@@ -47,12 +47,13 @@ import { NativeTerminalPresenter } from './native-terminal-presenter'
 import { NativeTerminalPresentationTargets } from './native-terminal-presentation-target'
 import { NativeTerminalSelection } from './native-terminal-selection'
 import { nativeTerminalLibraryForStartup } from './native-terminal-package'
+import { electronSystemClipboard } from './electron-clipboard-file-paste'
 
 /** Resolve the trusted runtime before loading either native addon. */
 export async function createNativeTerminalApplication(
   ptys: PtySupervisor,
   isCurrent: (owner: RendererOwner) => boolean,
-  systemClipboard: { writeText(text: string): void } = clipboard,
+  systemClipboard: { writeText(text: string): void } = electronSystemClipboard,
   createImports = (
     ...args: ConstructorParameters<typeof NativeTerminalFrameImports>
   ): Pick<NativeTerminalFrameImports, 'acquire'> =>
@@ -92,7 +93,8 @@ export async function createNativeTerminalApplication(
     effects,
     (session, handle, batch) => application?.parsed(session, handle, batch),
     linux
-      ? (handle, instanceId, sequence) => presenter.outputParsed(handle, instanceId, sequence)
+      ? (handle, instanceId, sequence) =>
+          presenter.outputParsed(handle, instanceId, sequence)
       : undefined,
   )
   const targets = new NativeTerminalPresentationTargets()

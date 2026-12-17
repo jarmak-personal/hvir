@@ -1,4 +1,5 @@
 import { clipboard, type BrowserWindow } from 'electron'
+import { captureClipboardRestore } from './clipboard-restore'
 
 import { joinHostPath, type HostPath } from '../../shared'
 import type { ManagedPty, PtySupervisor } from '../pty/pty-supervisor'
@@ -59,11 +60,12 @@ export async function verifyTerminalMiddleClickCloseGuard(
 ): Promise<string | undefined> {
   if (process.platform !== 'linux') return undefined
   const terminal = requireSoleTerminal(supervisor, win.webContents.id)
-  const restoreSelection = captureSelectionRestore()
+  const selection = clipboard.selection
+  const restoreSelection = await captureClipboardRestore(selection)
 
   try {
-    clipboard.writeText(SELECTION_TEXT, 'selection')
-    if (clipboard.readText('selection') !== SELECTION_TEXT) {
+    await selection.writeText(SELECTION_TEXT)
+    if ((await selection.readText()) !== SELECTION_TEXT) {
       throw new Error('Linux primary selection did not retain the smoke fixture')
     }
 
@@ -88,7 +90,7 @@ export async function verifyTerminalMiddleClickCloseGuard(
       if (!closed) throw new Error('middle-click did not close the viewer tab')
     })
   } finally {
-    restoreSelection()
+    await restoreSelection()
   }
 
   return 'Linux primary-selection terminal paste + guarded viewer close with zero PTY input'
@@ -113,13 +115,13 @@ async function runProbe(
     },
   })
   try {
-    supervisor.write(
-      terminal.id,
-      terminal.ownerId,
-      probeLaunchCommand(mode),
-    )
+    supervisor.write(terminal.id, terminal.ownerId, probeLaunchCommand(mode))
     probeStarted = true
-    await waitForMarker(() => output, () => exit, READY_MARKER)
+    await waitForMarker(
+      () => output,
+      () => exit,
+      READY_MARKER,
+    )
     await act()
     if (mode === 'guard') {
       supervisor.write(terminal.id, terminal.ownerId, GUARD_COMPLETE_INPUT)
@@ -129,8 +131,16 @@ async function runProbe(
       () => exit,
       mode === 'paste' ? PASTE_MARKER : GUARDED_MARKER,
     )
-    await waitForMarker(() => output, () => exit, CLOSED_MARKER)
-    await waitForMarker(() => output, () => exit, SHELL_READY_MARKER)
+    await waitForMarker(
+      () => output,
+      () => exit,
+      CLOSED_MARKER,
+    )
+    await waitForMarker(
+      () => output,
+      () => exit,
+      SHELL_READY_MARKER,
+    )
     if (output.includes(FAILURE_MARKER)) {
       throw new Error(`middle-click ${mode} probe reported failure`)
     }
@@ -149,7 +159,11 @@ async function runProbe(
         }
       }
       try {
-        await waitForMarker(() => output, () => exit, SHELL_READY_MARKER)
+        await waitForMarker(
+          () => output,
+          () => exit,
+          SHELL_READY_MARKER,
+        )
       } catch {
         // Preserve the original failure; scenario teardown owns an unresponsive PTY.
       }
@@ -168,24 +182,6 @@ function probeLaunchCommand(mode: 'paste' | 'guard'): string {
   const expected = Buffer.from(SELECTION_TEXT).toString('base64')
   const guardComplete = Buffer.from(GUARD_COMPLETE_INPUT).toString('base64')
   return `node -e "eval(Buffer.from(process.argv[1],'base64').toString())" '${source}' '${expected}' '${mode}' '${guardComplete}'; printf '\n%s%s\n' '__HVIR_MIDDLE_CLICK_' 'SHELL_READY__'\n`
-}
-
-function captureSelectionRestore(): () => void {
-  const previous = {
-    text: clipboard.readText('selection'),
-    html: clipboard.readHTML('selection'),
-    rtf: clipboard.readRTF('selection'),
-    image: clipboard.readImage('selection'),
-  }
-  return () => {
-    const data: Parameters<typeof clipboard.write>[0] = {}
-    if (previous.text) data.text = previous.text
-    if (previous.html) data.html = previous.html
-    if (previous.rtf) data.rtf = previous.rtf
-    if (!previous.image.isEmpty()) data.image = previous.image
-    if (Object.keys(data).length > 0) clipboard.write(data, 'selection')
-    else clipboard.clear('selection')
-  }
 }
 
 async function middleClick(win: BrowserWindow, pointScript: string): Promise<void> {
@@ -274,7 +270,9 @@ function viewerTabPointScript(terminalId: string, path: string): string {
 function requireSoleTerminal(supervisor: PtySupervisor, ownerId: number): ManagedPty {
   const owned = supervisor.list().filter((terminal) => terminal.ownerId === ownerId)
   if (owned.length !== 1) {
-    throw new Error(`middle-click guard requires one live terminal, found ${owned.length}`)
+    throw new Error(
+      `middle-click guard requires one live terminal, found ${owned.length}`,
+    )
   }
   return owned[0]!
 }

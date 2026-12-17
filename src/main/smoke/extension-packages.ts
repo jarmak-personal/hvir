@@ -182,7 +182,7 @@ export async function verifyExtensionPackages(
       async () =>
         Boolean(
           await win.webContents.executeJavaScript(
-            'document.querySelector(".modal-backdrop.nested input[type=checkbox]")',
+            'Boolean(document.querySelector(".modal-backdrop.nested input[type=checkbox]"))',
           ),
         ),
       'nested Remove decision',
@@ -195,7 +195,7 @@ export async function verifyExtensionPackages(
     await controls.wait(
       async () =>
         !(await win.webContents.executeJavaScript(
-          'document.querySelector(".modal-backdrop.nested")',
+          'Boolean(document.querySelector(".modal-backdrop.nested"))',
         )),
       'Remove cleanup completion',
     )

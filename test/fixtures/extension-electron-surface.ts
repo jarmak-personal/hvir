@@ -15,7 +15,9 @@ vi.mock('electron', () => ({
   BrowserWindow: {
     fromWebContents: (contents: { id: number }) => electronPorts.windows.get(contents.id),
   },
-  session: { fromPartition: (partition: string) => electronPorts.sessions.get(partition) },
+  session: {
+    fromPartition: (partition: string) => electronPorts.sessions.get(partition),
+  },
   webContents: {
     fromDevToolsTargetId: () => electronPorts.guests.get(1),
     fromId: (id: number) => electronPorts.guests.get(id),
@@ -98,13 +100,25 @@ export async function fixture(
   let dispatching = false
   let backgroundThrottling = true
   const guestEvents = new EventEmitter()
+  const hostWebContents = {
+    isDestroyed: vi.fn(() => false),
+    executeJavaScript: vi.fn<(code: string) => Promise<unknown>>(() =>
+      Promise.resolve(undefined),
+    ),
+  }
   const guest = Object.assign(guestEvents, {
     id: 1,
     session,
     debugger: debuggerPort,
+    hostWebContents,
     isDestroyed: () => destroyed,
     isCrashed: vi.fn(() => false),
-    mainFrame: { isDestroyed: vi.fn(() => false), detached: false, send: vi.fn() },
+    mainFrame: {
+      isDestroyed: vi.fn(() => false),
+      detached: false,
+      visibilityState: 'hidden',
+      send: vi.fn(),
+    },
     getURL: () => (committed ? view.url : 'about:blank'),
     isLoading: () => loading,
     close: vi.fn(() => {

@@ -7,7 +7,9 @@ import type { IpcDeps, SystemClipboardPort } from '../deps'
 type ClipboardIpcDeps = Pick<IpcDeps, 'systemClipboard'>
 
 const electronClipboard: SystemClipboardPort = {
-  writeText: (text) => clipboard.writeText(text),
+  writeText: (text) => {
+    void clipboard.writeText(text).catch(() => {})
+  },
 }
 
 /**
