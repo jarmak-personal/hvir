@@ -62,6 +62,10 @@ export async function verifyExtensionScenario(
   context: LiveSessionMetadataSources,
   supervisor: PtySupervisor,
 ): Promise<boolean> {
+  const wait = (
+    predicate: () => boolean | Promise<boolean>,
+    label: string,
+  ): Promise<void> => waitFor(predicate, label, win)
   const { mode, extensions, rendererResources: scopes } = ports
   if (mode !== 'extensions') return false
   await verifyCombinedDocumentProtocols(ports.htmlPreviews)
@@ -87,14 +91,14 @@ export async function verifyExtensionScenario(
   if (
     await verifyExtensionSetup(win, extensions, scopes, host, {
       click: (name) => click(win, name),
-      wait: waitFor,
+      wait,
     })
   )
     return true
   if (
     await verifyExtensionOutputTransfer(win, extensions, scopes, host, {
       click: (name) => click(win, name),
-      wait: waitFor,
+      wait,
       guest: guestFor,
     })
   )
@@ -128,7 +132,7 @@ export async function verifyExtensionScenario(
     await verifySkillagerExtension(win, extensions, scopes, host, {
       projectRoot: project.root,
       click: (name) => click(win, name),
-      wait: waitFor,
+      wait,
       guest: guestFor,
     })
   )
@@ -161,7 +165,7 @@ export async function verifyExtensionScenario(
   await host.writeFile(joinHostPath(bad, 'hvir-extension.json'), '{invalid')
   await click(win, 'Open settings')
   await click(win, 'Extensions')
-  await verifyExtensionSettingsGeometry(win, waitFor)
+  await verifyExtensionSettingsGeometry(win, wait)
   await click(win, 'Discover extensions')
   await waitFor(
     () => extensions.activations!.snapshot().installations.length === 2,
@@ -183,7 +187,7 @@ export async function verifyExtensionScenario(
     within: (work) => work,
   }).select()
   try {
-    await verifyExtensionAttentionFocus(win, waitFor, async () => {
+    await verifyExtensionAttentionFocus(win, wait, async () => {
       await host.writeFile(joinHostPath(bad, 'index.html'), '<!doctype html><p>Owned</p>')
       await host.writeFile(
         joinHostPath(bad, 'hvir-extension.json'),
@@ -229,18 +233,18 @@ export async function verifyExtensionScenario(
     win,
     'hvir Reference',
     {
-      wait: waitFor,
+      wait,
       within: (work) => work,
     },
     'reference',
   )
   await referenceSettings.select()
-  await verifyExtensionSettingsGeometry(win, waitFor)
+  await verifyExtensionSettingsGeometry(win, wait)
   if (installed.installationId)
     throw new Error('First Enable focus fixture already has an installation identity')
-  await verifyExtensionEnableFocus(win, waitFor)
-  await waitFor(() => extensions.activations!.active.size === 1, 'trusted Enable')
-  await verifyExtensionSettingsVariants(win, waitFor, host)
+  await verifyExtensionEnableFocus(win, wait)
+  await wait(() => extensions.activations!.active.size === 1, 'trusted Enable')
+  await verifyExtensionSettingsVariants(win, wait, host)
   console.log(
     '[smoke] first Enable identity admission and repaired-package attention clearing retain visible native keyboard focus in Settings OK',
   )
@@ -303,7 +307,7 @@ export async function verifyExtensionScenario(
   await verifyExtensionWebRtc(guest)
   await verifyExtensionNetwork(guest)
   await verifyPresentation(win, guest)
-  await verifyExtensionPresentationUi(win, guest, waitFor)
+  await verifyExtensionPresentationUi(win, guest, wait)
   guest.focus()
   guest.sendInputEvent({
     type: 'keyDown',
@@ -603,7 +607,7 @@ async function guestFor(view: ExtensionView): Promise<WebContents> {
 async function click(win: BrowserWindow, name: string): Promise<void> {
   if (name === 'Open Extension reference')
     await extensionSettingsControls(win, 'hvir Reference', {
-      wait: waitFor,
+      wait: (predicate, label) => waitFor(predicate, label, win),
       within: (work) => work,
     }).select('Extension actions')
   if (name === 'Discover extensions' || name === 'Open extensions folder') {
@@ -631,19 +635,58 @@ async function click(win: BrowserWindow, name: string): Promise<void> {
   })()`)) as unknown,
         ),
       `ordinary ${name} control`,
+      win,
     )
   } catch (reason) {
     throw new Error(`Extension ordinary control failed: ${name}`, { cause: reason })
   }
 }
 
+async function captureExtensionWaitDiagnostics(win: BrowserWindow): Promise<string> {
+  if (win.isDestroyed()) return 'window=destroyed'
+  try {
+    const state = (await win.webContents.executeJavaScript(`(() => {
+      const active = document.activeElement;
+      const currentDest = [...document.querySelectorAll('.sessions-destination[aria-current="page"]')].map(n => n.textContent?.trim());
+      return {
+        hasFocus: document.hasFocus(),
+        visibility: document.visibilityState,
+        activeTag: active?.tagName ?? null,
+        activeLabel: active?.getAttribute?.('aria-label') ?? active?.textContent?.trim()?.slice(0, 40) ?? null,
+        activeFocusVisible: active?.matches?.(':focus-visible') ?? false,
+        currentDest,
+        topHidden: document.querySelector('.extension-top-destination')?.hidden ?? null,
+      };
+    })()`)) as Record<string, unknown>
+    return JSON.stringify({
+      windowFocused: win.isFocused(),
+      windowVisible: win.isVisible(),
+      ...state,
+    })
+  } catch {
+    return JSON.stringify({
+      windowFocused: win.isFocused(),
+      windowVisible: win.isVisible(),
+      renderer: 'unavailable',
+    })
+  }
+}
+
 async function waitFor(
   predicate: () => boolean | Promise<boolean>,
   label: string,
+  win?: BrowserWindow,
 ): Promise<void> {
   const deadline = Date.now() + 10_000
   while (!(await predicate())) {
-    if (Date.now() >= deadline) throw new Error(`Extension smoke timed out: ${label}`)
+    if (Date.now() >= deadline) {
+      const diagnostics = win ? await captureExtensionWaitDiagnostics(win) : ''
+      throw new Error(
+        diagnostics
+          ? `Extension smoke timed out: ${label} (${diagnostics})`
+          : `Extension smoke timed out: ${label}`,
+      )
+    }
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
 }

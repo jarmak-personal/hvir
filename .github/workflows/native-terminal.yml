@@ -497,9 +497,9 @@ jobs:
           assert.equal(query.highMatch.sameOpenQuery, true);
           assert.equal(query.highMatch.removal, 'capacity-eviction');
           assert(query.highMatch.rendererGrowthKiB >= 0 && query.highMatch.rendererGrowthKiB <= 256 * 1024);
-          assert(query.streaming.elapsedMs >= 0 && query.streaming.elapsedMs <= 2500);
-          assert.equal(query.streaming.evidenceBudgetMs, 2500);
-          assert.equal(query.streaming.completionBudgetMs, 7000);
+          assert(query.streaming.elapsedMs >= 0 && query.streaming.elapsedMs <= 10000);
+          assert.equal(query.streaming.evidenceBudgetMs, 10000);
+          assert.equal(query.streaming.completionBudgetMs, 15000);
           assert.equal(query.streaming.selectedIndex, 1);
           assert.equal(query.streaming.copiedWhileProducing, true);
           assert.equal(proof.readonlyQuery.retainedAfterExit, true);

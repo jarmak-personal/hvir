@@ -45,10 +45,21 @@ export function restoreCodePosition(
     write: ({ blockTop, paddingTop }) => {
       scrollRoot.scrollTop =
         position.mode === mode ? Math.max(0, position.scrollTop) : paddingTop + blockTop
-      // Schedule a follow-up viewport measure so virtualized lines at the restored
-      // scroll offset always materialize even when scrollRoot is an outer MergeView.
-      view.requestMeasure()
-      peerView?.requestMeasure()
+      // CodeMirror sets measureScheduled = 0 during write(), which makes synchronous
+      // no-arg requestMeasure() calls a no-op. Schedule the follow-up viewport measure
+      // on the next animation frame so virtualized outer MergeView lines always settle.
+      const remeasure = (): void => {
+        if (view.dom?.isConnected === false) return
+        view.requestMeasure()
+        if (peerView && peerView.dom?.isConnected !== false) {
+          peerView.requestMeasure()
+        }
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(remeasure)
+      } else {
+        remeasure()
+      }
     },
   })
 }

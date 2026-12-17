@@ -2,6 +2,7 @@ import type { BrowserWindow } from 'electron'
 import { joinHostPath, localPath } from '../../shared/host-path'
 import type { ProjectHost } from '../project-host/project-host'
 import { extensionSettingsControls } from './extension-settings-controls'
+import { focusSmokeWindow } from './window-focus'
 
 type Wait = (predicate: () => boolean | Promise<boolean>, label: string) => Promise<void>
 
@@ -261,8 +262,16 @@ export async function verifyExtensionRailGeometry(
             throw reason
           },
         )
-        await win.webContents.executeJavaScript(
-          "document.querySelector('.terminal-rail-header .extension-terminal-items button:last-child').focus()",
+        await focusSmokeWindow(win, 'window')
+        await wait(
+          async () =>
+            (await win.webContents.executeJavaScript(`(() => {
+              const button = document.querySelector('.terminal-rail-header .extension-terminal-items button:last-child');
+              if (!(button instanceof HTMLButtonElement) || button.disabled) return false;
+              if (document.activeElement !== button) button.focus();
+              return document.hasFocus() && document.activeElement === button;
+            })()`)) === true,
+          `focus last contribution before native Tab: ${theme} ${variant}`,
         )
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' })
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' })
@@ -288,7 +297,8 @@ export async function verifyExtensionRailGeometry(
         await wait(
           async () =>
             (await win.webContents.executeJavaScript(`(() => {
-              const button=document.querySelector('.terminal-rail-header .extension-terminal-items button:last-child'), group=button.parentElement;
+              const button=document.querySelector('.terminal-rail-header .extension-terminal-items button:last-child'), group=button?.parentElement;
+              if (!button || !group) return false;
               const box=button.getBoundingClientRect(), bounds=group.getBoundingClientRect();
               return document.hasFocus()&&document.activeElement===button&&button.matches(':focus-visible')&&box.left>=bounds.left-1&&box.right<=bounds.right+1;
             })()`)) === true,
