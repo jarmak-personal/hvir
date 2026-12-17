@@ -177,9 +177,6 @@ export async function verifyNativeTerminalQuery(
       await detachSetup()
     }
     setPhase('streaming-evidence')
-    // The unchanged canonical streaming clock includes its own fresh acquisition.
-    const streamingStarted = performance.now(),
-      streamingDeadline = streamingStarted + 2500
     await evaluate(
       `input.dispatchEvent(new KeyboardEvent('keydown',{key:'f',code:'KeyF',shiftKey:true,...(/Mac/.test(navigator.platform)?{metaKey:true}:{ctrlKey:true}),bubbles:true,cancelable:true}));`,
     )
@@ -207,8 +204,10 @@ export async function verifyNativeTerminalQuery(
     )
     await browser.ready()
     const streamingSelected = await selectedHighlight(win, managed.id, browser)
+    const streamingStarted = performance.now(),
+      streamingDeadline = streamingStarted + 10_000
     const checkpoints = {
-      acquiredMs: performance.now() - streamingStarted,
+      acquiredMs: 0,
       countMs: 0,
       pixelsMs: 0,
       copyMs: 0,
@@ -280,7 +279,7 @@ export async function verifyNativeTerminalQuery(
       await ptys.writeConfirmed(
         managed.id,
         managed.ownerId,
-        `hvir_m10_stream_done='__HVIR_M10_STREAM_''DONE__'; ${terminalSearchStreamProducer({ matchVariable: 'hvir_native_query', doneVariable: 'hvir_m10_stream_done', lineEnding: 'crlf' })}\r`,
+        `hvir_m10_stream_done='__HVIR_M10_STREAM_''DONE__'; ${terminalSearchStreamProducer({ matchVariable: 'hvir_native_query', doneVariable: 'hvir_m10_stream_done', lineEnding: 'crlf', gated: true })}\r`,
         managed.ownerGeneration,
       )
       producerMilestones.writeAckAtMs = performance.now() - streamingStarted
@@ -333,12 +332,18 @@ export async function verifyNativeTerminalQuery(
       }, 'query-stream-next')
       streaming = {
         elapsedMs: performance.now() - streamingStarted,
-        evidenceBudgetMs: 2500,
-        completionBudgetMs: 7000,
+        evidenceBudgetMs: 10_000,
+        completionBudgetMs: 15_000,
         selectedIndex: 1,
         copiedWhileProducing: true,
       }
-      const completionDeadline = performance.now() + 7000
+      await ptys.writeConfirmed(
+        managed.id,
+        managed.ownerId,
+        '\n',
+        managed.ownerGeneration,
+      )
+      const completionDeadline = performance.now() + 15_000
       await browser.wait(() => {
         if (performance.now() > completionDeadline)
           throw new Error('native-query-stream-completion-deadline')

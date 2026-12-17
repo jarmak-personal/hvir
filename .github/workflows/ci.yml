@@ -115,6 +115,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Cache native Ghostty development runtime
+        uses: actions/cache@v6
+        with:
+          path: |
+            packages/native-terminal/build/development
+            packages/native-terminal/build/Release
+          key: native-terminal-dev-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/native-terminal/**', 'packages/native-terminal/**') }}
+
       - name: Prepare native Ghostty for Electron smoke
         run: npm run native:prepare
 
@@ -191,6 +199,14 @@ jobs:
         run: |
           if ! xcrun metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
           xcrun metal --version
+
+      - name: Cache native Ghostty development runtime
+        uses: actions/cache@v6
+        with:
+          path: |
+            packages/native-terminal/build/development
+            packages/native-terminal/build/Release
+          key: native-terminal-dev-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/native-terminal/**', 'packages/native-terminal/**') }}
 
       - name: Prepare native Ghostty for Electron smoke
         run: npm run native:prepare

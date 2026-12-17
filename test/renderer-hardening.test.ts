@@ -64,28 +64,43 @@ describe('CodeMirror scroll restoration', () => {
       documentPadding: { top: 8 },
     }
 
-    restoreCodePosition(
-      view as never,
-      root as never,
-      { mode: 'source', line: 13, scrollTop: 320 },
-      'source',
-    )
-    expect(root.scrollTop).toBe(0)
-    request?.write(request.read(measured) as never)
-    expect(root.scrollTop).toBe(320)
-    expect(remeasures).toBe(1)
+    const scheduledFrames: FrameRequestCallback[] = []
+    const originalRaf = globalThis.requestAnimationFrame
+    globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => {
+      scheduledFrames.push(callback)
+      return scheduledFrames.length
+    }
+    try {
+      restoreCodePosition(
+        view as never,
+        root as never,
+        { mode: 'source', line: 13, scrollTop: 320 },
+        'source',
+      )
+      expect(root.scrollTop).toBe(0)
+      request?.write(request.read(measured) as never)
+      expect(root.scrollTop).toBe(320)
+      expect(remeasures).toBe(0)
+      scheduledFrames.shift()?.(0)
+      expect(remeasures).toBe(1)
 
-    restoreCodePosition(
-      view as never,
-      root as never,
-      { mode: 'source', line: 13, scrollTop: 320 },
-      'diff',
-      peerView as never,
-    )
-    request?.write(request.read(measured) as never)
-    expect(root.scrollTop).toBe(708)
-    expect(remeasures).toBe(2)
-    expect(peerRemeasures).toBe(1)
+      restoreCodePosition(
+        view as never,
+        root as never,
+        { mode: 'source', line: 13, scrollTop: 320 },
+        'diff',
+        peerView as never,
+      )
+      request?.write(request.read(measured) as never)
+      expect(root.scrollTop).toBe(708)
+      expect(remeasures).toBe(1)
+      expect(peerRemeasures).toBe(0)
+      scheduledFrames.shift()?.(0)
+      expect(remeasures).toBe(2)
+      expect(peerRemeasures).toBe(1)
+    } finally {
+      globalThis.requestAnimationFrame = originalRaf
+    }
   })
 })
 

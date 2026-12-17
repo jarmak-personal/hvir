@@ -60,6 +60,47 @@ describe('real timed terminal search producer', () => {
     },
     10000,
   )
+  it('holds before DONE when gated until stdin receives a release byte', async () => {
+    const command = terminalSearchStreamProducer({
+      matchVariable: 'HVIR_MATCH',
+      doneVariable: 'HVIR_DONE',
+      lineEnding: 'lf',
+      gated: true,
+    })
+    expect(Buffer.byteLength(command)).toBeLessThan(1024)
+    const child = spawn('/bin/sh', ['-c', 'exec ' + command], {
+      env: {
+        ...process.env,
+        HVIR_MATCH: 'exact-search-needle',
+        HVIR_DONE: '__DONE__',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    onTestFinished(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+    })
+    let stdout = ''
+    let sawFinalFiller = false
+    child.stdout.on('data', (data: Buffer) => {
+      stdout += data.toString()
+      if (stdout.includes('stream filler 149\n')) sawFinalFiller = true
+    })
+    const deadline = Date.now() + 10_000
+    while (!sawFinalFiller && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    expect(sawFinalFiller).toBe(true)
+    expect(stdout).toContain('exact-search-needle\n')
+    expect(stdout).not.toContain('__DONE__')
+    child.stdin.write('\n')
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', resolve)
+    })
+    expect(code).toBe(0)
+    expect(stdout).toContain('__DONE__\n')
+  }, 15_000)
+
   it('refuses interpolated shell expressions instead of executing them', () => {
     expect(() =>
       terminalSearchStreamProducer({
