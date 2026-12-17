@@ -5,8 +5,47 @@ import { basename, join } from 'node:path'
 import { digest, pin, repository } from './artifacts.mts'
 
 export const execute = promisify(execFile)
+export interface DownloadArchiveOptions {
+  readonly maxAttempts?: number
+  readonly retryDelayMs?: number
+  readonly timeoutMs?: number
+}
+
+const DEFAULT_DOWNLOAD_ATTEMPTS = 3
+const DEFAULT_RETRY_DELAY_MS = 1_000
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 120_000
+const ZIG_PRIMARY_TIMEOUT_MS = 45_000
+
+class TransientHttpError extends Error {
+  readonly status: number
+  constructor(status: number) {
+    super(`native-download: HTTP ${status}`)
+    this.status = status
+  }
+}
+
+function isTransientDownloadError(error: unknown): boolean {
+  if (error instanceof TransientHttpError) return true
+  if (error instanceof DOMException)
+    return error.name === 'TimeoutError' || error.name === 'AbortError'
+  return error instanceof TypeError
+}
+
+function isTransientStatus(status: number): boolean {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599)
+}
+
+async function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return
+  await new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 /** One bounded, write-once download policy; inspection returns an observed digest only. */
-export async function downloadArchive(url: string, path: string): Promise<string> {
+export async function downloadArchive(
+  url: string,
+  path: string,
+  options: DownloadArchiveOptions = {},
+): Promise<string> {
   if (new URL(url).protocol !== 'https:')
     throw new Error('native-download: HTTPS required')
   const existing = await lstat(path).catch((error) => {
@@ -14,29 +53,55 @@ export async function downloadArchive(url: string, path: string): Promise<string
     throw error
   })
   if (!existing) {
-    const response = await fetch(url, { signal: AbortSignal.timeout(120_000) })
-    if (!response.ok) throw new Error(`native-download: HTTP ${response.status}`)
-    if (response.url && new URL(response.url).protocol !== 'https:')
-      throw new Error('native-download: HTTPS required')
-    const declared = Number(response.headers.get('content-length'))
-    if (declared > 256 * 1024 * 1024)
-      throw new Error('native-download: oversized archive')
-    const parts: Uint8Array[] = []
-    let bytes = 0
-    if (!response.body) throw new Error('native-download: missing body')
-    for await (const part of response.body) {
-      bytes += part.length
-      if (bytes > 256 * 1024 * 1024) throw new Error('native-download: oversized archive')
-      parts.push(part)
+    const maxAttempts = options.maxAttempts ?? DEFAULT_DOWNLOAD_ATTEMPTS
+    const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS
+    const timeoutMs = options.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS
+    let buffer: Buffer | undefined
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+        if (!response.ok) {
+          if (isTransientStatus(response.status))
+            throw new TransientHttpError(response.status)
+          throw new Error(`native-download: HTTP ${response.status}`)
+        }
+        if (response.url && new URL(response.url).protocol !== 'https:')
+          throw new Error('native-download: HTTPS required')
+        const declared = Number(response.headers.get('content-length'))
+        if (declared > 256 * 1024 * 1024)
+          throw new Error('native-download: oversized archive')
+        const parts: Uint8Array[] = []
+        let bytes = 0
+        if (!response.body) throw new Error('native-download: missing body')
+        for await (const part of response.body) {
+          bytes += part.length
+          if (bytes > 256 * 1024 * 1024)
+            throw new Error('native-download: oversized archive')
+          parts.push(part)
+        }
+        buffer = Buffer.concat(parts)
+        break
+      } catch (error) {
+        if (!isTransientDownloadError(error) || attempt >= maxAttempts) throw error
+        console.warn(
+          `Transient download failure for ${url} (attempt ${attempt}/${maxAttempts}); retrying.`,
+        )
+        await sleep(retryDelayMs * attempt)
+      }
     }
-    await writeFile(path, Buffer.concat(parts), { flag: 'wx' })
+    await writeFile(path, buffer!, { flag: 'wx' })
   } else if (!existing.isFile() || existing.size > 256 * 1024 * 1024)
     throw new Error('native-download: invalid cached archive')
   return digest(path)
 }
 /** Normal compiler/source preparation always requires the accepted expected digest. */
-export async function archive(url: string, sha256: string, path: string): Promise<void> {
-  if ((await downloadArchive(url, path)) !== sha256)
+export async function archive(
+  url: string,
+  sha256: string,
+  path: string,
+  options?: DownloadArchiveOptions,
+): Promise<void> {
+  if ((await downloadArchive(url, path, options)) !== sha256)
     throw new Error('native-download: checksum mismatch')
 }
 export async function extract(path: string, directory: string): Promise<void> {
@@ -114,14 +179,24 @@ export async function patchSource(
 export async function downloadZigArchive(
   entry: { url: string; sha256: string },
   file: string,
+  options: DownloadArchiveOptions = {},
 ): Promise<void> {
   try {
-    await archive(entry.url, entry.sha256, file)
+    await archive(entry.url, entry.sha256, file, {
+      ...options,
+      maxAttempts: 1,
+      timeoutMs: options.timeoutMs ?? ZIG_PRIMARY_TIMEOUT_MS,
+    })
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === 'TimeoutError')) throw error
+    if (!isTransientDownloadError(error)) throw error
     const name = basename(new URL(entry.url).pathname)
-    console.warn('Zig download timed out. Retrying the pinned archive from Hexops.')
-    await archive(`https://pkg.hexops.org/zig/${name}`, entry.sha256, file)
+    console.warn(
+      'Zig download failed transiently. Retrying the pinned archive from Hexops.',
+    )
+    await archive(`https://pkg.hexops.org/zig/${name}`, entry.sha256, file, {
+      ...options,
+      maxAttempts: options.maxAttempts ?? 2,
+    })
   }
 }
 

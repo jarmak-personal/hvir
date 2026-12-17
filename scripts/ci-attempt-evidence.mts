@@ -148,6 +148,47 @@ export async function loadCiAttemptJobs(
   return githubEvidence.incomplete()
 }
 
+export async function loadLatestCiRunJobs(
+  repository: string,
+  runId: number,
+  runAttempt: number,
+  token: string,
+): Promise<CiWorkflowJob[]> {
+  const result: CiWorkflowJob[] = []
+  for (let page = 1; page <= MAX_EVIDENCE_PAGES; page += 1) {
+    const url = new URL(
+      `https://api.github.com/repos/${repository}/actions/runs/${runId}/jobs`,
+    )
+    url.searchParams.set('filter', 'latest')
+    url.searchParams.set('per_page', String(PAGE_SIZE))
+    url.searchParams.set('page', String(page))
+    const response = await githubEvidence.requestJson<GitHubJobsResponse>(url, token)
+    if (!Array.isArray(response.jobs)) return githubEvidence.incomplete()
+    for (const job of response.jobs) {
+      if (
+        (job.run_id !== undefined && job.run_id !== runId) ||
+        (job.run_attempt !== undefined &&
+          (typeof job.run_attempt !== 'number' ||
+            !Number.isSafeInteger(job.run_attempt) ||
+            job.run_attempt <= 0 ||
+            job.run_attempt > runAttempt))
+      )
+        throw new Error(
+          `GitHub CI attempt evidence run=${runId} attempt=${runAttempt}: contradictory job identity; inspect the exact attempt and reverify`,
+        )
+    }
+    result.push(
+      ...response.jobs.map((job) => ({
+        name: githubEvidence.requiredString(job.name),
+        status: githubEvidence.requiredString(job.status),
+        conclusion: githubEvidence.nullableString(job.conclusion),
+      })),
+    )
+    if (response.jobs.length < PAGE_SIZE) return result
+  }
+  return githubEvidence.incomplete()
+}
+
 function requirePositiveInteger(name: string, value: string): number {
   if (!/^\d+$/.test(value)) throw new Error(`${name} must be a positive integer`)
   const result = Number(value)
@@ -169,7 +210,7 @@ export async function requireCiAttemptEvidence(): Promise<void> {
   )
   const token = requireReleaseEnvironment('GITHUB_TOKEN')
   const decision = evaluateCiAttemptPrerequisites(
-    await loadCiAttemptJobs(repository, runId, runAttempt, token),
+    await loadLatestCiRunJobs(repository, runId, runAttempt, token),
   )
   if (!decision.accepted) {
     throw new Error(`Coherent CI attempt rejected: ${decision.rejection}`)
