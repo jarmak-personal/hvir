@@ -70,7 +70,17 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Install the pinned focused toolchain
-        run: rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
+        run: |
+          for attempt in 1 2 3; do
+            if rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "rustup install failed (attempt $attempt/3); retrying..." >&2
+            sleep $((attempt * 5))
+          done
       - name: Compile, inspect and verify the native client
         env:
           TARGET: ${{ matrix.target }}

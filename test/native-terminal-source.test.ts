@@ -58,6 +58,32 @@ describe('native input download policy', () => {
       downloadArchive('http://example.invalid/input', join(root, 'source.tar.gz')),
     ).rejects.toThrow('native-download: HTTPS required')
   })
+  it('retries transient HTTP 5xx and network failures up to the attempt budget', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(new Response('upstream error', { status: 503 }))
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValueOnce(new Response(bytes))
+      vi.stubGlobal('fetch', fetch)
+      const file = join(root, 'source.tar.gz')
+      expect(await downloadArchive(url, file, { retryDelayMs: 0 })).toBe(expected)
+      expect(fetch).toHaveBeenCalledTimes(3)
+    } finally {
+      warning.mockRestore()
+    }
+  })
+  it('does not retry permanent HTTP 404 responses', async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response('not found', { status: 404 }))
+    vi.stubGlobal('fetch', fetch)
+    await expect(
+      downloadArchive(url, join(root, 'source.tar.gz'), { retryDelayMs: 0 }),
+    ).rejects.toThrow('native-download: HTTP 404')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('pinned Zig download', () => {
@@ -71,20 +97,34 @@ describe('pinned Zig download', () => {
   })
   const timeout = new DOMException('download timed out', 'TimeoutError')
 
-  it('retries a timeout once with the same digest and destination', async () => {
+  it('retries a timeout or transient error with the same digest and destination', async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockRejectedValueOnce(timeout)
       .mockResolvedValueOnce(new Response(bytes))
     vi.stubGlobal('fetch', fetch)
     const file = join(root, 'zig.tar.xz')
-    await downloadZigArchive(entry, file)
+    await downloadZigArchive(entry, file, { retryDelayMs: 0 })
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
       entry.url,
       'https://pkg.hexops.org/zig/zig-aarch64-macos-0.17.0.tar.xz',
     ])
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Hexops'))
     expect(await readFile(file, 'utf8')).toBe(bytes)
+  })
+
+  it('falls back to Hexops on transient HTTP 503 from primary', async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+      .mockResolvedValueOnce(new Response(bytes))
+    vi.stubGlobal('fetch', fetch)
+    const file = join(root, 'zig.tar.xz')
+    await downloadZigArchive(entry, file, { retryDelayMs: 0 })
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      entry.url,
+      'https://pkg.hexops.org/zig/zig-aarch64-macos-0.17.0.tar.xz',
+    ])
   })
 
   it.each([false, true])(
@@ -94,19 +134,22 @@ describe('pinned Zig download', () => {
       if (mirror) fetch.mockRejectedValueOnce(timeout)
       fetch.mockResolvedValueOnce(new Response('wrong archive'))
       vi.stubGlobal('fetch', fetch)
-      await expect(downloadZigArchive(entry, join(root, 'zig.tar.xz'))).rejects.toThrow(
-        'checksum mismatch',
-      )
+      await expect(
+        downloadZigArchive(entry, join(root, 'zig.tar.xz'), { retryDelayMs: 0 }),
+      ).rejects.toThrow('checksum mismatch')
       expect(fetch).toHaveBeenCalledTimes(mirror ? 2 : 1)
     },
   )
 
-  it('stops after a second timeout', async () => {
+  it('stops after bounded mirror retries fail', async () => {
     const fetch = vi.fn().mockRejectedValue(timeout)
     vi.stubGlobal('fetch', fetch)
-    await expect(downloadZigArchive(entry, join(root, 'zig.tar.xz'))).rejects.toBe(
-      timeout,
-    )
+    await expect(
+      downloadZigArchive(entry, join(root, 'zig.tar.xz'), {
+        maxAttempts: 1,
+        retryDelayMs: 0,
+      }),
+    ).rejects.toBe(timeout)
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 })
