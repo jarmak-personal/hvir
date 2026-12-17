@@ -17,6 +17,7 @@ import {
   type ProjectState,
 } from '../../src/shared'
 import { createRemoteProjectFileSmokeHost } from '../../src/main/smoke/project-file-operations'
+import { focusSmokeWindow } from '../../src/main/smoke/window-focus'
 
 interface ProjectFixture {
   get(): ProjectState
@@ -521,14 +522,17 @@ export async function createNativeTerminalSshLifecycleFixture(
               ),
             'ssh-return-input-enabled',
           )
-          win.focus()
-          win.webContents.focus()
+          await focusSmokeWindow(win, 'window')
           await wait(
             () =>
               evaluate(
-                `const input=document.querySelector('.workbench:not([hidden]) .native-terminal-pane textarea');if(!(input instanceof HTMLTextAreaElement)||input.disabled)return false;input.focus({preventScroll:true});return document.activeElement===input;`,
+                `const input=document.querySelector('.workbench:not([hidden]) .native-terminal-pane textarea');if(!(input instanceof HTMLTextAreaElement)||input.disabled)return false;if(document.activeElement!==input)input.focus({preventScroll:true});return document.hasFocus()&&document.activeElement===input;`,
               ),
             'ssh-return-input-focused',
+          )
+          // Let focusin enqueue the native focus IPC before sending text input.
+          await evaluate(
+            `return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));`,
           )
           await win.webContents.insertText(RETURN_INPUT)
           await wait(
