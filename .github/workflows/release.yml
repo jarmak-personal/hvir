@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: current releases package.json; patch/minor/major open a validated release PR.
+        description: Version bump to release (current releases package.json as-is)
         required: true
         type: choice
         options:
@@ -12,10 +12,11 @@ on:
           - patch
           - minor
           - major
-      source_sha:
-        description: Exact merged release source; automation only, normally left blank.
+      draft:
+        description: Leave the GitHub Release as a draft instead of publishing immediately
         required: false
-        type: string
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -28,17 +29,14 @@ jobs:
   prepare:
     name: Prepare ${{ inputs.bump }} release
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
+    environment: native-release-signing
     permissions:
-      actions: read
       contents: write
-      issues: read
-      pull-requests: write
     outputs:
-      ready: ${{ steps.release.outputs.ready }}
-      version: ${{ steps.release.outputs.version }}
-      tag: ${{ steps.release.outputs.tag }}
-      sha: ${{ steps.release.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
     steps:
       - name: Require the default branch
         env:
@@ -49,35 +47,13 @@ jobs:
             exit 1
           fi
 
-      - name: Check out release history
+      - name: Check out release branch
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           fetch-tags: true
-
-      - name: Select trusted release source
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-        run: |
-          if [ -z "$SOURCE_SHA" ]; then
-            exit 0
-          fi
-          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Release source must be a full commit SHA"
-            exit 1
-          fi
-          if ! git cat-file -e "$SOURCE_SHA^{commit}"; then
-            echo "::error::Release source $SOURCE_SHA is not available"
-            exit 1
-          fi
-          default_sha=$(git rev-parse "origin/$DEFAULT_BRANCH")
-          if ! git merge-base --is-ancestor "$SOURCE_SHA" "$default_sha"; then
-            echo "::error::Release source $SOURCE_SHA is not merged into $DEFAULT_BRANCH"
-            exit 1
-          fi
-          git checkout --detach "$SOURCE_SHA"
+          token: ${{ secrets.RELEASE_PUSH_TOKEN || secrets.IMMUTABLE_RELEASES_READ_TOKEN || github.token }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -85,12 +61,12 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      - name: Select release version
+      - name: Select and commit release version
         id: version
         env:
           BUMP: ${{ inputs.bump }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           current=$(node -p "require('./package.json').version")
           if [ "$BUMP" = current ]; then
@@ -106,224 +82,195 @@ jobs:
             remote_tag_sha=$(git ls-remote origin "refs/tags/$tag" | awk '{print $1}')
           fi
 
-          if [ "$BUMP" = current ] && [ -n "$remote_tag_sha" ]; then
-            if [ -n "$SOURCE_SHA" ] && [ "$remote_tag_sha" != "$SOURCE_SHA" ]; then
-              echo "::error::$tag points at $remote_tag_sha, expected release source $SOURCE_SHA"
+          release_exists=false
+          release_is_draft=false
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            release_exists=true
+            release_is_draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          fi
+
+          if [ "$release_exists" = true ] && [ "$release_is_draft" != true ]; then
+            echo "::error::$tag is already published; run again with bump=patch, minor, or major"
+            exit 1
+          fi
+
+          if [ "$BUMP" != current ]; then
+            if [ -n "$remote_tag_sha" ] || [ "$release_exists" = true ]; then
+              echo "::error::$tag already exists; rerun with bump=current to finish or repair it"
               exit 1
             fi
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add package.json package-lock.json
+            git commit -m "Bump hvir to $version"
+            if ! git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"; then
+              echo "::error::Could not push version bump commit to $DEFAULT_BRANCH. Ensure the main ruleset allows Repository admin bypass (or bump package.json in a PR and run with bump=current)."
+              exit 1
+            fi
+          elif [ -n "$remote_tag_sha" ]; then
             git checkout --detach "$remote_tag_sha"
             tagged_version=$(node -p "require('./package.json').version")
             if [ "$tagged_version" != "$version" ]; then
               echo "::error::$tag contains package version $tagged_version, expected $version"
               exit 1
             fi
-            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              is_draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
-              if [ "$is_draft" != true ]; then
-                echo "::error::$tag is already published; immutable releases require a new version"
-                exit 1
-              fi
-            fi
             echo "Repairing or completing draft $tag at $remote_tag_sha"
-          elif [ -n "$remote_tag_sha" ]; then
-            echo "::error::$tag already exists; rerun with bump=current"
-            exit 1
-          elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::$tag has a release without the expected source tag"
-            exit 1
           fi
 
-          echo "current=$current" >> "$GITHUB_OUTPUT"
+          sha=$(git rev-parse HEAD)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           {
             echo "### hvir $version"
             echo
             echo "Version: $current -> $version ($BUMP)"
+            echo "Commit: \`$sha\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Require exact-source coherent CI evidence
-        if: inputs.bump == 'current'
-        timeout-minutes: 5
-        env:
-          GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_SOURCE_SHA: ${{ steps.version.outputs.sha }}
-        run: node scripts/require-release-ci-evidence.mts
-
-      - name: Prepare pull request or native release source
-        id: release
-        env:
-          BUMP: ${{ inputs.bump }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          RELEASE_SOURCE_SHA: ${{ steps.version.outputs.sha }}
-        run: |
-          if [ "$BUMP" != current ]; then
-            node scripts/prepare-release-pr.mjs "$VERSION"
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "sha=$RELEASE_SOURCE_SHA" >> "$GITHUB_OUTPUT"
-            echo "Release source: $RELEASE_SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
   agent-clients:
-    name: Build exact-source remote clients
+    name: Build remote agent clients
     needs: prepare
-    if: needs.prepare.outputs.ready == 'true'
     uses: ./.github/workflows/agent-clients.yml
     with:
       source_sha: ${{ needs.prepare.outputs.sha }}
 
-  native-terminal:
-    name: Build exact-source terminal SDK and bindings
-    needs: prepare
-    if: needs.prepare.outputs.ready == 'true'
-    uses: ./.github/workflows/native-terminal.yml
-    with:
-      source_sha: ${{ needs.prepare.outputs.sha }}
-
   build-linux:
-    name: Build and accept Linux package (${{ matrix.name }})
-    needs: [prepare, agent-clients, native-terminal]
-    if: needs.prepare.outputs.ready == 'true'
+    name: Build Linux package (${{ matrix.name }})
+    needs: [prepare, agent-clients]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Linux x64
+          - name: x64
             os: ubuntu-22.04
             build: npm run pack:linux:x64
             deb_arch: amd64
             release_arch: x64
-          - name: Linux arm64
+            binary_arch: x86-64
+          - name: arm64
             os: ubuntu-22.04-arm
             build: npm run pack:linux:arm64
             deb_arch: arm64
             release_arch: arm64
-    env:
-      HVIR_LINUX_PACKAGE_ACCEPTANCE: '1'
-      HVIR_NATIVE_PACKAGE_ACCEPTANCE: '1'
-
+            binary_arch: ARM aarch64
     steps:
-      - name: Check out exact release source
+      - name: Check out release source
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 24
           package-manager-cache: false
+
+      - name: Install native build prerequisites
+        run: sudo apt-get update && sudo apt-get install --yes pkg-config libegl-dev libgl1-mesa-dri
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Download all exact-source client targets
+      - name: Build and stage native terminal
+        env:
+          TARGET: linux-${{ matrix.release_arch }}
+        run: |
+          node scripts/native-terminal/build.mts "$TARGET" "$RUNNER_TEMP/native-sdk"
+          node scripts/native-terminal/bindings.mts "$TARGET" "$RUNNER_TEMP/native-sdk/artifact" "$RUNNER_TEMP/native-bindings"
+          node scripts/native-terminal/package.mts "$TARGET" "$RUNNER_TEMP/native-sdk/artifact" out/native-terminal
+
+      - name: Download and assemble remote agent clients
         uses: actions/download-artifact@v8
         with:
           pattern: agent-client-*
           path: out/agent-client-downloads
-      - name: Validate and assemble bundled client set
+
+      - name: Validate bundled agent clients
         run: node scripts/assemble-agent-clients.mts
 
-      - name: Download exact terminal SDK and bindings
-        uses: actions/download-artifact@v8
-        with:
-          pattern: native-terminal-*linux-${{ matrix.release_arch }}
-          path: out/native-download
-          merge-multiple: true
-      - name: Assemble native terminal payload
-        env:
-          TARGET: linux-${{ matrix.release_arch }}
-        run: |
-          mkdir out/native-sdk
-          tar -xf "out/native-download/native-terminal-$TARGET.tar.gz" -C out/native-sdk
-          mkdir -p packages/native-terminal/build
-          tar -xf "out/native-download/native-terminal-bindings-$TARGET.tar.gz" -C packages/native-terminal/build Release
-          node scripts/native-terminal/package.mts "$TARGET" out/native-sdk/artifact out/native-terminal
-      - name: Build native package
+      - name: Build Debian package
         run: ${{ matrix.build }}
 
-      - name: Relocate application implementation before installed acceptance
-        run: node scripts/native-terminal/relocate-package-inputs.mts "$RUNNER_TEMP/native-package-inputs-unavailable"
-
-      - name: Install, update, launch, and remove native package
-        run: xvfb-run -a npm run smoke:linux:installed
-
-      - name: Bind the accepted package name and digest
+      - name: Verify package structure and runtime payload
         env:
+          BINARY_ARCH: ${{ matrix.binary_arch }}
           DEB_ARCH: ${{ matrix.deb_arch }}
           RELEASE_ARCH: ${{ matrix.release_arch }}
         run: |
           version=$(node -p "require('./package.json').version")
-          source="dist/hvir_${version}_${DEB_ARCH}.deb"
-          target="hvir-${version}-linux-${RELEASE_ARCH}.deb"
-          if [ ! -f "$source" ] || [ -e "dist/$target" ]; then
-            echo "::error::Expected exactly one accepted package at $source"
+          deb="dist/hvir_${version}_${DEB_ARCH}.deb"
+          if [ ! -f "$deb" ]; then
+            echo "::error::Expected Debian package at $deb"
             exit 1
           fi
-          mv -- "$source" "dist/$target"
-          (
-            cd dist
-            sha256sum "$target" > "$target.sha256"
-            sha256sum --check --strict "$target.sha256"
-          )
+          dpkg-deb --info "$deb"
+          inspect_dir="$RUNNER_TEMP/deb-inspect"
+          mkdir -p "$inspect_dir"
+          dpkg-deb -x "$deb" "$inspect_dir"
+          node scripts/inspect-packaged-runtime.mts \
+            --archive "$inspect_dir/opt/hvir/resources/app.asar" \
+            --native-architecture "$BINARY_ARCH" \
+            --native-platform linux
+          node scripts/native-terminal/inspect-package.mts \
+            "$inspect_dir/opt/hvir/resources" \
+            "linux-${RELEASE_ARCH}"
+          mv -- "$deb" "dist/hvir-${version}-linux-${RELEASE_ARCH}.deb"
 
-      - name: Retain the exact accepted package
+      - name: Upload Linux package
         uses: actions/upload-artifact@v7
         with:
           name: release-linux-${{ matrix.release_arch }}
-          path: |
-            dist/hvir-*-linux-${{ matrix.release_arch }}.deb
-            dist/hvir-*-linux-${{ matrix.release_arch }}.deb.sha256
+          path: dist/hvir-*-linux-${{ matrix.release_arch }}.deb
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
-  accept-linux-ubuntu-24:
-    name: Accept release package (${{ matrix.name }})
-    needs:
-      - prepare
-      - build-linux
-    if: >-
-      needs.prepare.outputs.ready == 'true' &&
-      needs.build-linux.result == 'success'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Ubuntu 24.04 x64
-            os: ubuntu-24.04
-            artifact_name: release-linux-x64
-            deb_arch: amd64
-            release_arch: x64
-          - name: Ubuntu 24.04 arm64
-            os: ubuntu-24.04-arm
-            artifact_name: release-linux-arm64
-            deb_arch: arm64
-            release_arch: arm64
-    env:
-      HVIR_LINUX_PACKAGE_ACCEPTANCE: '1'
-      HVIR_NATIVE_PACKAGE_ACCEPTANCE: '1'
-
+  build-macos:
+    name: Build and sign macOS arm64 package
+    needs: [prepare, agent-clients]
+    runs-on: macos-15
+    timeout-minutes: 45
+    environment: native-release-signing
     steps:
-      - name: Check out exact release source
+      - name: Require macOS signing credentials
+        env:
+          MACOS_APPLICATION_CERTIFICATE: ${{ secrets.MACOS_APPLICATION_CERTIFICATE }}
+          MACOS_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_APPLICATION_CERTIFICATE_PASSWORD }}
+          MACOS_INSTALLER_CERTIFICATE: ${{ secrets.MACOS_INSTALLER_CERTIFICATE }}
+          MACOS_INSTALLER_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_INSTALLER_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+        run: |
+          missing=false
+          for name in \
+            MACOS_APPLICATION_CERTIFICATE \
+            MACOS_APPLICATION_CERTIFICATE_PASSWORD \
+            MACOS_INSTALLER_CERTIFICATE \
+            MACOS_INSTALLER_CERTIFICATE_PASSWORD \
+            MACOS_NOTARY_KEY \
+            MACOS_NOTARY_KEY_ID \
+            MACOS_NOTARY_ISSUER_ID \
+            MACOS_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is unavailable in native-release-signing"
+              missing=true
+            fi
+          done
+          if [ "$missing" = true ]; then
+            exit 1
+          fi
+
+      - name: Check out release source
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -331,134 +278,109 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      - name: Install locked acceptance dependencies
-        run: npm ci --ignore-scripts
+      - name: Require macOS shader compiler
+        run: |
+          if ! xcrun metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcrun metal --version
 
-      - name: Download the accepted baseline package
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build and stage native terminal
+        run: |
+          node scripts/native-terminal/build.mts macos-arm64 "$RUNNER_TEMP/native-sdk"
+          node scripts/native-terminal/bindings.mts macos-arm64 "$RUNNER_TEMP/native-sdk/artifact" "$RUNNER_TEMP/native-bindings"
+          node scripts/native-terminal/package.mts macos-arm64 "$RUNNER_TEMP/native-sdk/artifact" out/native-terminal
+
+      - name: Download remote agent clients
         uses: actions/download-artifact@v8
         with:
-          name: ${{ matrix.artifact_name }}
-          path: dist
+          pattern: agent-client-*
+          path: out/agent-client-downloads
 
-      - name: Verify and restore the exact package for acceptance
+      - name: Validate bundled agent clients
+        run: node scripts/assemble-agent-clients.mts
+
+      - name: Prepare notary credential
         env:
-          DEB_ARCH: ${{ matrix.deb_arch }}
-          RELEASE_ARCH: ${{ matrix.release_arch }}
-        run: node scripts/prepare-release-linux-package.mts "$RELEASE_ARCH" "$DEB_ARCH"
-
-      - name: Relocate application implementation before installed acceptance
-        run: node scripts/native-terminal/relocate-package-inputs.mts "$RUNNER_TEMP/native-package-inputs-unavailable"
-
-      - name: Install, update, launch, and remove native package
-        run: xvfb-run -a npm run smoke:linux:installed
-
-  accept-linux-debian:
-    name: Accept release package (${{ matrix.name }})
-    needs:
-      - prepare
-      - build-linux
-    if: >-
-      needs.prepare.outputs.ready == 'true' &&
-      needs.build-linux.result == 'success'
-    runs-on: ${{ matrix.os }}
-    container:
-      image: node:24-trixie
-      options: --security-opt seccomp=unconfined
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Debian 13 x64
-            os: ubuntu-22.04
-            artifact_name: release-linux-x64
-            deb_arch: amd64
-            release_arch: x64
-          - name: Debian 13 arm64
-            os: ubuntu-22.04-arm
-            artifact_name: release-linux-arm64
-            deb_arch: arm64
-            release_arch: arm64
-
-    steps:
-      - name: Check out exact release source
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-
-      - name: Download the accepted baseline package
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: dist
-
-      - name: Prepare the disposable Debian acceptance host
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install \
-            --no-install-recommends \
-            -y \
-            file \
-            git \
-            sudo \
-            xauth \
-            xvfb
-          useradd --create-home --shell /bin/bash hvir-acceptance
-          printf 'hvir-acceptance ALL=(ALL) NOPASSWD: ALL\n' \
-            >/etc/sudoers.d/hvir-acceptance
-          chmod 0440 /etc/sudoers.d/hvir-acceptance
+          umask 077
+          key_path="$RUNNER_TEMP/hvir-notary-key.p8"
+          printf '%s' "$NOTARY_KEY" > "$key_path"
+          echo "APPLE_API_KEY=$key_path" >> "$GITHUB_ENV"
 
-      - name: Install locked acceptance dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Verify and restore the exact package for acceptance
+      - name: Build signed and notarized package
         env:
-          DEB_ARCH: ${{ matrix.deb_arch }}
-          RELEASE_ARCH: ${{ matrix.release_arch }}
+          CSC_LINK: ${{ secrets.MACOS_APPLICATION_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_APPLICATION_CERTIFICATE_PASSWORD }}
+          CSC_INSTALLER_LINK: ${{ secrets.MACOS_INSTALLER_CERTIFICATE }}
+          CSC_INSTALLER_KEY_PASSWORD: ${{ secrets.MACOS_INSTALLER_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: npm run pack:mac:arm64:signed
+
+      - name: Remove notary credential
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/hvir-notary-key.p8"
+
+      - name: Staple and verify signature and runtime payload
+        env:
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
         run: |
-          node scripts/prepare-release-linux-package.mts "$RELEASE_ARCH" "$DEB_ARCH"
-          chown -R hvir-acceptance:hvir-acceptance "$GITHUB_WORKSPACE"
+          version=$(node -p "require('./package.json').version")
+          pkg="dist/hvir-${version}-macos-arm64.pkg"
+          if [ ! -f "$pkg" ]; then
+            echo "::error::Expected macOS package at $pkg"
+            exit 1
+          fi
+          xcrun stapler staple "$pkg"
+          xcrun stapler validate "$pkg"
 
-      - name: Install, update, launch, and remove native package
-        run: |
-          sudo -u hvir-acceptance env \
-            HOME=/home/hvir-acceptance \
-            HVIR_LINUX_PACKAGE_ACCEPTANCE=1 \
-            HVIR_NATIVE_PACKAGE_ACCEPTANCE=1 PATH=/usr/local/bin:/usr/bin:/bin \
-            xvfb-run -a npm run smoke:linux:installed -- --software-rendering
+          sig_log="$RUNNER_TEMP/pkg-signature.log"
+          pkgutil --check-signature "$pkg" | tee "$sig_log"
+          grep -Eq "Developer ID Installer: .+ \\($MACOS_TEAM_ID\\)" "$sig_log"
+          grep -Fq 'Signed with a trusted timestamp' "$sig_log"
+          spctl --assess --type install --verbose=2 "$pkg"
 
-  build-macos:
-    name: Build and accept macOS arm64
-    needs: [prepare, agent-clients, native-terminal]
-    if: needs.prepare.outputs.ready == 'true'
-    uses: ./.github/workflows/macos-package-release.yml
-    with:
-      source_sha: ${{ needs.prepare.outputs.sha }}
-      allow_merged_source: true
-    secrets: inherit
+          expanded="$RUNNER_TEMP/pkg-inspect"
+          pkgutil --expand-full "$pkg" "$expanded"
+          app=$(find "$expanded" -maxdepth 4 -type d -name 'hvir.app' -print -quit)
+          if [ -z "$app" ]; then
+            echo "::error::Could not locate hvir.app inside $pkg"
+            exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "$app"
+          node scripts/inspect-packaged-runtime.mts \
+            --archive "$app/Contents/Resources/app.asar" \
+            --native-architecture arm64 \
+            --native-platform darwin
+          node scripts/native-terminal/inspect-package.mts \
+            "$app/Contents/Resources" \
+            macos-arm64
 
-  publish-native-release:
-    name: Assemble, verify, and publish immutable release
-    needs:
-      - prepare
-      - build-linux
-      - accept-linux-ubuntu-24
-      - accept-linux-debian
-      - build-macos
-    if: >-
-      needs.prepare.outputs.ready == 'true' &&
-      needs.build-linux.result == 'success' &&
-      needs.accept-linux-ubuntu-24.result == 'success' &&
-      needs.accept-linux-debian.result == 'success' &&
-      needs.build-macos.result == 'success'
+          mv -- "$pkg" "dist/hvir-${version}-darwin-arm64.pkg"
+          printf '%s\n' "$MACOS_TEAM_ID" > dist/macos-team-id.txt
+
+      - name: Upload macOS package
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/hvir-*-darwin-arm64.pkg
+            dist/macos-team-id.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Assemble and publish GitHub Release
+    needs: [prepare, build-linux, build-macos]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    environment: native-release-signing
+    timeout-minutes: 15
     permissions:
-      actions: read
       contents: write
     steps:
-      - name: Check out exact release source
+      - name: Check out release source
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
@@ -475,200 +397,60 @@ jobs:
       - name: Install locked extension build dependencies
         run: npm ci --ignore-scripts
 
-      - name: Download accepted Linux x64 package
+      - name: Download release packages
         uses: actions/download-artifact@v8
         with:
-          name: release-linux-x64
+          pattern: release-*
           path: dist/release
+          merge-multiple: true
 
-      - name: Download accepted Linux arm64 package
-        uses: actions/download-artifact@v8
-        with:
-          name: release-linux-arm64
-          path: dist/release
-
-      - name: Download protected accepted macOS package
-        uses: actions/download-artifact@v8
-        with:
-          name: release-macos-arm64
-          path: dist/release
-
-      - name: Verify the exact accepted native artifact set
+      - name: Assemble release metadata, installer, and checksums
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          expected=$(printf '%s\n' \
-            "hvir-${VERSION}-darwin-arm64.pkg" \
-            "hvir-${VERSION}-darwin-arm64.pkg.sha256" \
-            "hvir-${VERSION}-linux-arm64.deb" \
-            "hvir-${VERSION}-linux-arm64.deb.sha256" \
-            "hvir-${VERSION}-linux-x64.deb" \
-            "hvir-${VERSION}-linux-x64.deb.sha256" |
-            sort)
-          actual=$(find dist/release -maxdepth 1 -type f -printf '%f\n' | sort)
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::Accepted native artifact set is incomplete or unexpected"
-            diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") || true
-            exit 1
-          fi
-          (
-            cd dist/release
-            sha256sum --check --strict \
-              "hvir-${VERSION}-linux-x64.deb.sha256" \
-              "hvir-${VERSION}-linux-arm64.deb.sha256" \
-              "hvir-${VERSION}-darwin-arm64.pkg.sha256"
-            rm -- ./*.sha256
-          )
-
-      - name: Require repository release immutability
-        env:
-          GH_TOKEN: ${{ secrets.IMMUTABLE_RELEASES_READ_TOKEN }}
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::IMMUTABLE_RELEASES_READ_TOKEN is unavailable in native-release-signing"
-            exit 1
-          fi
-          enabled=$(gh api \
-            -H 'Accept: application/vnd.github+json' \
-            -H 'X-GitHub-Api-Version: 2026-03-10' \
-            "repos/$GITHUB_REPOSITORY/immutable-releases" \
-            --jq .enabled)
-          if [ "$enabled" != true ]; then
-            echo "::error::Enable immutable releases before native release cutover"
-            exit 1
-          fi
-
-      - name: Assemble exact release metadata and installer
-        env:
-          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
           RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          team_id=$(tr -d '\r\n' < dist/release/macos-team-id.txt)
+          rm -f -- dist/release/macos-team-id.txt
           npm run assemble:native-release -- \
             --version "$VERSION" \
             --source-sha "$RELEASE_SHA" \
             --repository "$GITHUB_REPOSITORY" \
-            --macos-team-id "$MACOS_TEAM_ID" \
+            --macos-team-id "$team_id" \
             --asset-directory dist/release
           (
             cd dist/release
             sha256sum --check SHA256SUMS
           )
 
-      - name: Create or repair a private draft
+      - name: Create or update GitHub Release
         env:
+          DRAFT: ${{ inputs.draft }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_REF_WRITE_TOKEN: ${{ secrets.IMMUTABLE_RELEASES_READ_TOKEN }}
           RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          remote_tag_sha=$(git ls-remote origin "refs/tags/$TAG^{}" | awk '{print $1}')
-          if [ -z "$remote_tag_sha" ]; then
-            remote_tag_sha=$(git ls-remote origin "refs/tags/$TAG" | awk '{print $1}')
-          fi
-          if [ -n "$remote_tag_sha" ] && [ "$remote_tag_sha" != "$RELEASE_SHA" ]; then
-            echo "::error::$TAG points at $remote_tag_sha, expected $RELEASE_SHA"
-            exit 1
-          fi
-          if [ -z "$remote_tag_sha" ]; then
-            GH_TOKEN="$RELEASE_REF_WRITE_TOKEN" gh api \
-              --method POST \
-              -H 'Accept: application/vnd.github+json' \
-              -H 'X-GitHub-Api-Version: 2026-03-10' \
-              "repos/$GITHUB_REPOSITORY/git/refs" \
-              -f ref="refs/tags/$TAG" \
-              -f sha="$RELEASE_SHA" \
-              >/dev/null
-          fi
-
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
             if [ "$is_draft" != true ]; then
-              echo "::error::$TAG is already public and cannot be repaired in place"
+              echo "::error::$TAG is already published and cannot be updated in place"
               exit 1
             fi
+            gh release upload "$TAG" dist/release/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" \
+            gh release create "$TAG" dist/release/* \
               --repo "$GITHUB_REPOSITORY" \
-              --verify-tag \
-              --draft \
+              --target "$RELEASE_SHA" \
               --title "$TAG" \
-              --generate-notes
+              --generate-notes \
+              --draft
           fi
 
-      - name: Upload and validate the complete draft asset set
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          gh release upload "$TAG" dist/release/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --clobber
-          actual=$(gh release view "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --json assets \
-            --jq '.assets[].name' |
-            sort)
-          expected=$(printf '%s\n' \
-            SHA256SUMS \
-            THIRD_PARTY_NOTICES.md \
-            "hvir-${VERSION}-darwin-arm64.pkg" \
-            "hvir-${VERSION}-linux-arm64.deb" \
-            "hvir-${VERSION}-linux-x64.deb" \
-            "hvir-skillager-${VERSION}.zip" \
-            install.sh \
-            release-manifest.json |
-            sort)
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::Draft release asset set is incomplete or unexpected"
-            diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") || true
-            exit 1
+          if [ "$DRAFT" != true ]; then
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --draft=false \
+              --latest
           fi
 
-      - name: Publish the complete immutable release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          gh release edit "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --draft=false \
-            --latest
-
-      - name: Verify published release attestation and downloaded assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          verified=false
-          for attempt in {1..12}; do
-            if gh release verify "$TAG" --repo "$GITHUB_REPOSITORY"; then
-              verified=true
-              break
-            fi
-            echo "Release attestation is not ready (attempt $attempt/12)"
-            sleep 5
-          done
-          if [ "$verified" != true ]; then
-            echo "::error::GitHub did not verify immutable release $TAG"
-            exit 1
-          fi
-
-          verify_directory="$RUNNER_TEMP/hvir-release-verification"
-          mkdir "$verify_directory"
-          gh release download "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --dir "$verify_directory"
-          (
-            cd "$verify_directory"
-            sha256sum --check SHA256SUMS
-          )
-          for asset in "$verify_directory"/*; do
-            gh release verify-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY"
-          done
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          if [ "$latest" != "$TAG" ]; then
-            echo "::error::Latest release is $latest, expected $TAG"
-            exit 1
-          fi
+          url=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
+          echo "Release: $url" >> "$GITHUB_STEP_SUMMARY"

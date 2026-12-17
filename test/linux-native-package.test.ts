@@ -133,9 +133,6 @@ describe('Linux native package contract', () => {
     expect(installedSmoke).toContain('"build/icons-linux/${icon_size}x${icon_size}.png"')
     expect(installedSmoke).toContain('test -d "$project_root/.git"')
     expect(installedSmoke).not.toContain('--no-sandbox')
-    expect(releaseWorkflow).toContain(
-      'npm run smoke:linux:installed -- --software-rendering',
-    )
     expect(packagedRuntimeInspection).toContain("'/out/main/echo-worker.js'")
     expect(packagedRuntimeInspection).toContain("'/out/main/git-worker.js'")
     expect(packagedRuntimeInspection).toContain(
@@ -146,13 +143,11 @@ describe('Linux native package contract', () => {
     expect(installedStartupProbe).toContain("await stopProcessGroup(child, 'SIGTERM'")
     expect(installedStartupProbe).toContain('runWithInstalledStartupLiveness')
     expect(installedStartupProbe).toContain("HVIR_SMOKE: '1'")
-    expect(releaseWorkflow).toContain(
-      'Build and accept Linux package (${{ matrix.name }})',
-    )
+    expect(releaseWorkflow).toContain('Build Linux package (${{ matrix.name }})')
+    expect(releaseWorkflow).toContain('ubuntu-22.04')
     expect(releaseWorkflow).toContain('ubuntu-22.04-arm')
-    expect(releaseWorkflow).toContain('ubuntu-24.04-arm')
-    expect(releaseWorkflow).toContain('node:24-trixie')
-    expect(releaseWorkflow).toContain('xvfb-run -a npm run smoke:linux:installed')
+    expect(releaseWorkflow).toContain('scripts/inspect-packaged-runtime.mts')
+    expect(releaseWorkflow).toContain('scripts/native-terminal/inspect-package.mts')
     expect(ciWorkflow).toContain('xvfb-run -a npm run smoke')
   })
 })

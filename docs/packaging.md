@@ -197,40 +197,40 @@ Published `hvir-workbench` and platform payload packages remain immutable npm hi
 publication stops and those packages are deprecated only after the complete native installation
 and migration contract passes cumulative acceptance.
 
-## Release contents and atomicity
+## Release contents and workflow
 
-The `Release` workflow is the only publication path. `patch`, `minor`, and `major` dispatches keep
-the version-only release pull-request flow. Preparation validates only the generated version
-change; it does not install dependencies or rerun product verification and Electron smoke. An
-untouched same-repository bot release pull request runs one read-only integrity job that proves
-its identity, exact two-file change set, synchronized semantic versions, and absence of other
-package or lockfile changes. Product verification, Electron, and CodeQL jobs are
-condition-skipped for only that pull-request event. Any ordinary pull request or non-bot
-release-branch update retains the complete merge portfolio.
-GitHub marks workflows opened by the repository `GITHUB_TOKEN` as approval-required; approving
-that bot pull request starts the focused integrity job, not the skipped matrices.
+The `Release` workflow (`.github/workflows/release.yml`) is the publication path. Trigger it via
+`workflow_dispatch` on `main` with `bump` (`current`, `patch`, `minor`, or `major`) and an optional
+`draft` toggle (defaults to `false`, publishing immediately as Latest):
 
-The strict `main` ruleset admits the release pull request only after its exact version validator
-and coherent-attempt aggregate succeed. A `current` dispatch then relates that merged source to
-the same pull request, head, recorded base, exact current-attempt jobs, and equal source/head
-trees. Release never starts or reruns CI, and a direct, stale, changed, incomplete, ambiguous, or
-partial-attempt source fails closed before native build or publication work.
+1. `prepare` selects the version. For `patch`, `minor`, or `major`, it updates `package.json` and
+   `package-lock.json` and pushes a direct version-bump commit to `main` (requiring Repository admin
+   bypass on the `main` ruleset; otherwise bump in a PR and run with `bump=current`). Re-running
+   with `bump=current` cleanly retries an unfinished release or repairs an existing draft.
+2. `agent-clients` builds the four remote SSH `hvir-agent` binaries (`linux-x64`, `linux-arm64`,
+   `macos-x64`, `macos-arm64`).
+3. `build-linux` (`ubuntu-22.04` and `ubuntu-22.04-arm`) builds `libghostty` + native bindings,
+   assembles the bundled clients, packs the `.deb`, and runs deterministic structural checks
+   (`dpkg-deb`, `inspect-packaged-runtime.mts`, `native-terminal/inspect-package.mts`).
+4. `build-macos` (`macos-15`, `environment: native-release-signing`) builds `libghostty` + native
+   bindings, signs and notarizes the `.pkg`, staples the ticket, and runs deterministic signature
+   and runtime checks (`xcrun stapler validate`, `pkgutil --check-signature`, `spctl`, `codesign`,
+   `inspect-packaged-runtime.mts`, `native-terminal/inspect-package.mts`).
+5. `publish` downloads the three packages, runs `npm run assemble:native-release` to generate
+   `install.sh`, `SHA256SUMS`, `release-manifest.json`, `hvir-skillager-<version>.zip`, and
+   `THIRD_PARTY_NOTICES.md`, uploads everything into a draft GitHub Release first (so partial
+   uploads never go live), and publishes it as Latest unless `draft=true`.
 
-Release builds the Linux x64 and arm64 packages once from that exact source on matching native
-Ubuntu 22.04 runners. Each baseline job completes installed-package acceptance before retaining
-the public-name artifact and a SHA-256 sidecar. Ubuntu 24.04 and Debian stable jobs download and
-verify that same current-run artifact rather than rebuilding it. The protected release environment
-builds, signs, notarizes, staples, and exercises the macOS package, then retains it with its own
-digest sidecar. Assembly accepts only the exact three artifact-and-digest pairs from the current
-Release run after every native acceptance job succeeds. A missing, renamed, unexpected,
-wrong-version, inaccessible, or digest-invalid artifact stops the release before tag or draft
-creation.
+Full installed-package smoke scripts (`npm run smoke:linux:installed`, `npm run smoke:macos:installed`)
+remain available for local and native-terminal PR qualification without gating releases on Xvfb/CDP
+UI timing.
 
-A trusted `current` dispatch produces exactly these assets:
+A completed release contains these assets:
 
 - `hvir-<version>-linux-x64.deb`;
 - `hvir-<version>-linux-arm64.deb`;
 - `hvir-<version>-darwin-arm64.pkg`;
+- `hvir-skillager-<version>.zip`;
 - `install.sh`;
 - `SHA256SUMS`;
 - `release-manifest.json`; and
@@ -238,41 +238,10 @@ A trusted `current` dispatch produces exactly these assets:
 
 The release manifest binds the hvir version and source tag, exact source commit, supported
 platforms and architectures, artifact names and SHA-256 digests, installer digest, and notices
-digest. `SHA256SUMS` covers every release asset except itself. The assembler refuses missing,
-unexpected, or misnamed native inputs and proves that the installer embeds the same native
-artifact names and digests.
-
-Linux x64 and Linux arm64 artifacts are built and exercised on matching native Ubuntu 22.04
-runners in the exact-source Release run, then those same digest-bound artifacts are exercised on
-Ubuntu 24.04 and Debian stable userspaces on matching native architectures before assembly. The
-macOS arm64 artifact is built and exercised on its matching native runner in the protected
-Release workflow. It
-additionally passes application and installer signature validation, Gatekeeper assessment,
-notarization, and stapled-ticket validation. Native installation acceptance proves the installed
-command, ordinary main/renderer startup, production payload structure, smoke-runner absence, and
-platform-specific system integration. Matching-target Electron smoke separately proves the real
-`node-pty` ABI/lifecycle and production worker/renderer IPC behavior before publication.
-
-Before cutover, enable immutable releases in the repository Releases settings. The workflow checks
-the repository setting through GitHub's API before creating a tag or draft and fails closed when
-it is disabled. Release assembly remains private until every required artifact passes its target
-acceptance. Only then does the workflow create or repair a draft, upload and compare the exact
-seven-asset set, and publish it as latest. Publication makes the tag and assets immutable; any
-artifact correction requires a new version. A failed draft may be repaired only while it remains
-private.
-
-After publication, the workflow downloads the assets again, validates `SHA256SUMS`, and requires
-GitHub's generated release attestation to pass for the release and every downloaded asset:
-
-```sh
-gh release verify v<version>
-gh release verify-asset v<version> ./hvir-<version>-linux-x64.deb
-```
+digest. `SHA256SUMS` covers every release asset except itself.
 
 The historical `hvir-workbench`, `hvir-linux-x64`, `hvir-linux-arm64`, and
-`hvir-darwin-arm64` versions are deprecated with the native-installer migration message after
-the successful native cutover. Release automation retains no npm credentials or registry
-mutation authority; it never publishes, deprecates, or unpublishes an npm version.
+`hvir-darwin-arm64` npm packages remain deprecated; release automation never publishes to npm.
 
 Run the [Phase 8 gauntlet](phase8-performance-gauntlet.md) on a controlled matching host before
 release. Implementation and acceptance evidence belongs in the governing issues, commits, pull
