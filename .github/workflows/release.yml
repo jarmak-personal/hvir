@@ -181,6 +181,7 @@ jobs:
         run: |
           node scripts/native-terminal/build.mts "$TARGET" "$RUNNER_TEMP/native-sdk"
           node scripts/native-terminal/bindings.mts "$TARGET" "$RUNNER_TEMP/native-sdk/artifact" "$RUNNER_TEMP/native-bindings"
+          mkdir -p out
           node scripts/native-terminal/package.mts "$TARGET" "$RUNNER_TEMP/native-sdk/artifact" out/native-terminal
 
       - name: Download and assemble remote agent clients
@@ -290,6 +291,7 @@ jobs:
         run: |
           node scripts/native-terminal/build.mts macos-arm64 "$RUNNER_TEMP/native-sdk"
           node scripts/native-terminal/bindings.mts macos-arm64 "$RUNNER_TEMP/native-sdk/artifact" "$RUNNER_TEMP/native-bindings"
+          mkdir -p out
           node scripts/native-terminal/package.mts macos-arm64 "$RUNNER_TEMP/native-sdk/artifact" out/native-terminal
 
       - name: Download remote agent clients
