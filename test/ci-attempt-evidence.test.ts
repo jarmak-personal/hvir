@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   evaluateCiAttemptPrerequisites,
   loadCiAttemptJobs,
+  loadLatestCiRunJobs,
   MERGE_ACCEPTANCE_JOB,
   RELEASE_VERSION_INTEGRITY_JOB,
   REQUIRED_CI_JOBS,
@@ -85,7 +86,7 @@ describe('coherent CI attempt evidence', () => {
     }
   })
 
-  it('loads and accepts only the exact current workflow attempt', async () => {
+  it('loads and accepts latest job outcomes across reruns of the same workflow run', async () => {
     vi.stubEnv('GITHUB_REPOSITORY', 'jarmak-personal/hvir')
     vi.stubEnv('GITHUB_RUN_ID', '42')
     vi.stubEnv('GITHUB_RUN_ATTEMPT', '2')
@@ -94,11 +95,17 @@ describe('coherent CI attempt evidence', () => {
       Promise.resolve(
         githubJson({
           jobs: [
-            ...successfulJobs('version-only'),
+            ...successfulJobs('ordinary').map((job, index) => ({
+              ...job,
+              run_id: 42,
+              run_attempt: index === 1 ? 2 : 1,
+            })),
             {
               name: MERGE_ACCEPTANCE_JOB,
               status: 'in_progress',
               conclusion: null,
+              run_id: 42,
+              run_attempt: 2,
             },
           ],
         }),
@@ -108,15 +115,30 @@ describe('coherent CI attempt evidence', () => {
     const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
 
     await expect(requireCiAttemptEvidence()).resolves.toBeUndefined()
-    expect(stdout).toHaveBeenCalledWith('Coherent version-only CI attempt accepted.\n')
+    expect(stdout).toHaveBeenCalledWith('Coherent ordinary CI attempt accepted.\n')
     expect(fetchMock).toHaveBeenCalledOnce()
     const request = new URL(requestUrl(fetchMock.mock.calls[0]![0]))
-    expect(request.pathname).toBe(
-      '/repos/jarmak-personal/hvir/actions/runs/42/attempts/2/jobs',
-    )
+    expect(request.pathname).toBe('/repos/jarmak-personal/hvir/actions/runs/42/jobs')
+    expect(request.searchParams.get('filter')).toBe('latest')
     expect(fetchMock.mock.calls[0]![1]?.headers).toMatchObject({
       Authorization: 'Bearer test-token',
     })
+  })
+
+  it.each([
+    { run_id: 43, run_attempt: 2 },
+    { run_id: 42, run_attempt: 3 },
+    { run_id: 42, run_attempt: 0 },
+  ])('rejects invalid latest-run job identity %j', async (identity) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(githubJson({ jobs: [{ ...successfulJobs()[0], ...identity }] })),
+      ),
+    )
+    await expect(
+      loadLatestCiRunJobs('jarmak-personal/hvir', 42, 2, 'test-token'),
+    ).rejects.toThrow(/run=42 attempt=2: contradictory job identity/)
   })
 
   it('fails closed when the exact attempt contains only rerun jobs', async () => {

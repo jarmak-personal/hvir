@@ -178,7 +178,7 @@ jobs:
     needs: package
     runs-on: ${{ matrix.os }}
     container:
-      image: node:24-trixie
+      image: public.ecr.aws/docker/library/node:24-trixie
       options: --security-opt seccomp=unconfined
     timeout-minutes: 25
     strategy:

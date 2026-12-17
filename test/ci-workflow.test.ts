@@ -291,6 +291,18 @@ describe('CI workflow', () => {
   })
 
   it('keeps cancellation scoped to the current pull request', () => {
+    expect(workflow.jobs['electron-smoke']?.steps).toContainEqual(
+      expect.objectContaining({
+        name: 'Cache native Ghostty development runtime',
+        uses: 'actions/cache@v6',
+      }),
+    )
+    expect(workflow.jobs['macos-electron-smoke']?.steps).toContainEqual(
+      expect.objectContaining({
+        name: 'Cache native Ghostty development runtime',
+        uses: 'actions/cache@v6',
+      }),
+    )
     expect(workflow.concurrency).toEqual({
       group: 'ci-${{ github.event.pull_request.number || github.ref }}',
       'cancel-in-progress': true,
@@ -323,8 +335,12 @@ describe('focused native client verification', () => {
     expect(
       build.steps.find((step) => step.uses?.startsWith('actions/checkout@'))?.with?.ref,
     ).toBe('${{ inputs.source_sha }}')
-    expect(build.steps.map((step) => step.run).filter(Boolean)).toEqual([
+    const commands = build.steps.map((step) => step.run).filter(Boolean)
+    expect(commands).toHaveLength(3)
+    expect(commands[0]).toContain(
       'rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy',
+    )
+    expect(commands.slice(1)).toEqual([
       'node scripts/build-agent-client.mts "$TARGET"',
       'node scripts/probe-agent-client.mts "out/agent-clients/$TARGET/hvir-agent"',
     ])
