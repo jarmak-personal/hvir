@@ -21,10 +21,10 @@ interface Job {
 }
 const nativeSource = read('native-terminal')
 const packagesSource = read('native-terminal-packages')
-const signedSource = read('macos-package-release')
+const releaseSource = read('release')
 const native = parse(nativeSource) as { jobs: Record<string, Job> }
 const packages = parse(packagesSource) as { jobs: Record<string, Job> }
-const signed = parse(signedSource) as { jobs: Record<string, Job> }
+const release = parse(releaseSource) as { jobs: Record<string, Job> }
 
 describe('exact native candidate package workflow', () => {
   it('routes registered PR/dispatch builds into candidate-only packaging after exact SDK and clients', () => {
@@ -108,13 +108,11 @@ describe('exact native candidate package workflow', () => {
       resolve(dirname(workspace), 'native-package-inputs-unavailable'),
     )
   })
-  it('keeps candidate qualification unsigned and reserves the protected signing owner for releases', () => {
+  it('keeps candidate qualification unsigned and reserves macOS signing for releases', () => {
     expect(nativeSource).not.toContain('sign_candidate')
     expect(packagesSource).not.toMatch(
       /sign_candidate|signed-macos|macos-package-release/,
     )
-    for (const job of [...Object.values(native.jobs), ...Object.values(packages.jobs)])
-      expect(job.uses).not.toBe('./.github/workflows/macos-package-release.yml')
     expect(native.jobs.packages).not.toHaveProperty('secrets')
     expect(parse(nativeSource)).toMatchObject({
       concurrency: {
@@ -124,44 +122,14 @@ describe('exact native candidate package workflow', () => {
       },
     })
     expect(packages.jobs['signed-macos']).toBeUndefined()
-    expect(signedSource).not.toContain('candidate_only')
-    expect(signedSource).toContain('environment: native-release-signing')
-    expect(signedSource).toContain(
-      'git merge-base --is-ancestor "$SOURCE_SHA" "$branch_sha"',
-    )
-    expect(signedSource).toContain('npm run pack:mac:arm64:signed')
-    expect(signedSource).toContain('xcrun stapler validate')
+    expect(releaseSource).not.toContain('candidate_only')
+    expect(releaseSource).toContain('environment: native-release-signing')
+    expect(releaseSource).toContain('npm run pack:mac:arm64:signed')
+    expect(releaseSource).toContain('xcrun stapler validate')
     expect(
-      signed.jobs['signed-package']!.steps?.some((step) =>
+      release.jobs['build-macos']!.steps?.some((step) =>
         step.run?.includes('package.mts macos-arm64'),
       ),
     ).toBe(true)
-  })
-})
-
-const sourceGuard = signed.jobs['signed-package']!.steps?.find(
-  (step) => step.name === 'Require an exact protected merged release source',
-)?.run
-if (!sourceGuard) throw new Error('Exact signed-source intent guard missing')
-describe('formal release signed-source intent', () => {
-  it.each([
-    ['true', 'branch', 'a'.repeat(40), 0],
-    ['false', 'branch', 'a'.repeat(40), 1],
-    ['', 'branch', 'a'.repeat(40), 1],
-    ['true', 'tag', 'a'.repeat(40), 1],
-    ['true', 'branch', 'short', 1],
-    ['true', 'branch', 'g'.repeat(40), 1],
-  ])('merged=%s ref=%s source=%s yields %i', (merged, ref, source, expected) => {
-    const result = spawnSync('bash', ['-se'], {
-      input: sourceGuard,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        ALLOW_MERGED_SOURCE: String(merged),
-        REF_TYPE: String(ref),
-        SOURCE_SHA: String(source),
-      },
-    })
-    expect(result.status, result.stderr || result.stdout).toBe(expected)
   })
 })

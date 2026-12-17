@@ -352,7 +352,6 @@ describe('focused native client verification', () => {
       'build/native/sign-runtime-payloads.cjs',
       '.github/workflows/agent-clients.yml',
       '.github/workflows/release.yml',
-      '.github/workflows/macos-package-release.yml',
       'electron-builder.yml',
       'LICENSE',
     ])

@@ -51,25 +51,12 @@ const releaseSource = readFileSync(
   new URL('../.github/workflows/release.yml', import.meta.url),
   'utf8',
 )
-const signedWorkflowSource = readFileSync(
-  new URL('../.github/workflows/macos-package-release.yml', import.meta.url),
-  'utf8',
-)
-const signedWorkflow = parse(signedWorkflowSource) as {
-  on: {
-    workflow_call: {
-      inputs: Record<
-        string,
-        { default?: boolean; required: boolean; type: 'boolean' | 'string' }
-      >
-      secrets: Record<string, { required: boolean }>
-    }
-  }
+const releaseWorkflow = parse(releaseSource) as {
   jobs: Record<
     string,
     {
-      environment: string
-      steps: Array<{
+      environment?: string
+      steps?: Array<{
         env?: Record<string, string>
         name: string
         run?: string
@@ -310,96 +297,34 @@ describe('macOS native package contract', () => {
     expect(installedStartupProbe).toContain("HVIR_SMOKE: '1'")
   })
 
-  it('keeps credentials out of CI and gates signing behind explicit protected source intent', () => {
+  it('keeps credentials out of CI and signs, notarizes, staples, and verifies macOS packages in release', () => {
     expect(ci.jobs['native-macos-package']).toBeUndefined()
     expect(ci.jobs['signed-macos-epic-acceptance']).toBeUndefined()
     expect(ciSource).not.toMatch(/MACOS_(APPLICATION|INSTALLER|NOTARY|TEAM)/)
-    expect(releaseSource).toContain('uses: ./.github/workflows/macos-package-release.yml')
-    expect(releaseSource).toContain('source_sha: ${{ needs.prepare.outputs.sha }}')
-    expect(releaseSource).toContain('allow_merged_source: true')
-    expect(releaseSource).toContain('secrets: inherit')
 
-    expect(Object.keys(signedWorkflow.on)).toEqual(['workflow_call'])
-    const workflowCall = signedWorkflow.on.workflow_call
-    expect(Object.keys(workflowCall.inputs)).toEqual([
-      'source_sha',
-      'allow_merged_source',
-    ])
-    expect(workflowCall.inputs).toMatchObject({
-      source_sha: { required: true, type: 'string' },
-      allow_merged_source: {
-        required: false,
-        default: false,
-        type: 'boolean',
-      },
-    })
-    expect(Object.keys(workflowCall.secrets)).toEqual([
-      'MACOS_APPLICATION_CERTIFICATE',
-      'MACOS_APPLICATION_CERTIFICATE_PASSWORD',
-      'MACOS_INSTALLER_CERTIFICATE',
-      'MACOS_INSTALLER_CERTIFICATE_PASSWORD',
-      'MACOS_NOTARY_KEY',
-      'MACOS_NOTARY_KEY_ID',
-      'MACOS_NOTARY_ISSUER_ID',
-      'MACOS_TEAM_ID',
-    ])
-    for (const secret of Object.values(workflowCall.secrets)) {
-      expect(secret.required).toBe(false)
-    }
-    const signed = signedWorkflow.jobs['signed-package']
-    if (!signed) throw new Error('Missing signed-package release job')
+    const signed = releaseWorkflow.jobs['build-macos']
+    if (!signed?.steps) throw new Error('Missing build-macos release job')
     expect(signed.environment).toBe('native-release-signing')
-    const sourceGuard = signed.steps.find(
-      (step) => step.name === 'Require an exact protected merged release source',
-    )
-    expect(sourceGuard?.env).toEqual({
-      ALLOW_MERGED_SOURCE: '${{ inputs.allow_merged_source }}',
-      REF_TYPE: '${{ github.ref_type }}',
-      SOURCE_SHA: '${{ inputs.source_sha }}',
-    })
-    expect(sourceGuard?.run).toContain('[ "$REF_TYPE" != branch ]')
-    expect(sourceGuard?.run).toContain('[ "$ALLOW_MERGED_SOURCE" != true ]')
-    expect(sourceGuard?.run).toContain('^[0-9a-f]{40}$')
-    expect(
-      signed.steps.find((step) => step.name === 'Check out trusted source')?.with,
-    ).toEqual({
-      ref: '${{ inputs.source_sha }}',
-      'fetch-depth': 0,
-    })
-    const containment = signed.steps.find(
-      (step) => step.name === 'Confirm the protected branch contains the exact source',
-    )
-    expect(containment?.env).toEqual({
-      SOURCE_BRANCH: '${{ github.ref_name }}',
-      SOURCE_SHA: '${{ inputs.source_sha }}',
-    })
-    expect(containment?.run).toContain('git fetch origin "refs/heads/$SOURCE_BRANCH"')
-    expect(containment?.run).toContain('[ "$(git rev-parse HEAD)" != "$SOURCE_SHA" ]')
-    expect(containment?.run).toContain(
-      'git merge-base --is-ancestor "$SOURCE_SHA" "$branch_sha"',
-    )
-    expect(signedWorkflowSource).toContain('MACOS_APPLICATION_CERTIFICATE')
-    expect(signedWorkflowSource).toContain('MACOS_INSTALLER_CERTIFICATE')
-    expect(signedWorkflowSource).toContain('MACOS_NOTARY_KEY')
-    expect(signedWorkflowSource).toContain('Require protected signing credentials')
-    expect(signedWorkflowSource).toContain('xcrun stapler staple "$package"')
-    const acceptanceIndex = signed.steps.findIndex(
-      (step) => step.name === 'Install, update, launch, and remove signed package',
-    )
-    const digestIndex = signed.steps.findIndex(
-      (step) => step.name === 'Give the accepted artifact its public release name',
+    expect(releaseSource).toContain('MACOS_APPLICATION_CERTIFICATE')
+    expect(releaseSource).toContain('MACOS_INSTALLER_CERTIFICATE')
+    expect(releaseSource).toContain('MACOS_NOTARY_KEY')
+    expect(releaseSource).toContain('Require macOS signing credentials')
+    expect(releaseSource).toContain('xcrun stapler staple "$pkg"')
+    const verifyIndex = signed.steps.findIndex(
+      (step) => step.name === 'Staple and verify signature and runtime payload',
     )
     const uploadIndex = signed.steps.findIndex(
-      (step) => step.name === 'Retain accepted package for release assembly',
+      (step) => step.name === 'Upload macOS package',
     )
-    expect(digestIndex).toBeGreaterThan(acceptanceIndex)
-    expect(uploadIndex).toBeGreaterThan(digestIndex)
-    expect(signed.steps[digestIndex]?.run).toContain('shasum -a 256 --check')
+    expect(verifyIndex).toBeGreaterThanOrEqual(0)
+    expect(uploadIndex).toBeGreaterThan(verifyIndex)
+    expect(signed.steps[verifyIndex]?.run).toContain('pkgutil --check-signature')
+    expect(signed.steps[verifyIndex]?.run).toContain('codesign --verify --deep --strict')
     expect(signed.steps[uploadIndex]).toMatchObject({
       uses: 'actions/upload-artifact@v7',
       with: {
         name: 'release-macos-arm64',
-        path: 'dist/hvir-*-darwin-arm64.pkg\n' + 'dist/hvir-*-darwin-arm64.pkg.sha256\n',
+        path: 'dist/hvir-*-darwin-arm64.pkg\ndist/macos-team-id.txt\n',
         'if-no-files-found': 'error',
         'retention-days': 1,
       },
