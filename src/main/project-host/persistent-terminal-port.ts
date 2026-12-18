@@ -61,6 +61,8 @@ export interface PersistentTerminalCreateSpec {
   readonly pathPrefix?: HostPath
   readonly cols?: number
   readonly rows?: number
+  /** Invoked immediately before remote create dispatch; never called on pre-dispatch abort or unavailability. */
+  readonly onDispatched?: () => void
 }
 
 export interface PersistentTerminalRemoteIdentity {

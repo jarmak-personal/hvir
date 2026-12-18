@@ -579,6 +579,64 @@ describe('ssh-tmux-commands and ssh-tmux-parsers', () => {
     }
   })
 
+  it('probes tmux-256color independently before falling back to xterm-256color', async () => {
+    const syntheticUid = 980_000 + Math.floor(Math.random() * 9_000)
+    const fakeNsDir = `/tmp/hvir-${syntheticUid}`
+    const sandbox = await mkdtemp(join(tmpdir(), 'hvir-probe-ti-'))
+    const shimBin = join(sandbox, 'bin')
+    await mkdir(shimBin, { recursive: true })
+    await mkdir(fakeNsDir, { mode: 0o700, recursive: true })
+    await chmod(fakeNsDir, 0o700)
+
+    try {
+      await writeFile(join(shimBin, 'id'), `#!/bin/sh\necho ${syntheticUid}\n`, 'utf8')
+      await writeFile(
+        join(shimBin, 'stat'),
+        `#!/bin/sh\nif [ "$2" = "%u:%a" ] || [ "$2" = "%u:%Lp" ]; then echo "${syntheticUid}:700"; else echo "${syntheticUid}"; fi\n`,
+        'utf8',
+      )
+      await writeFile(join(shimBin, 'tmux'), '#!/bin/sh\necho "tmux 3.6"\n', 'utf8')
+      await writeFile(
+        join(shimBin, 'infocmp'),
+        '#!/bin/sh\ncase ",$FAKE_TERMINFO," in *,"$1",*) exit 0 ;; *) exit 1 ;; esac\n',
+        'utf8',
+      )
+      await writeFile(
+        join(shimBin, 'tput'),
+        '#!/bin/sh\ncase ",$FAKE_TERMINFO," in *,"$2",*) exit 0 ;; *) exit 1 ;; esac\n',
+        'utf8',
+      )
+      for (const bin of ['id', 'stat', 'tmux', 'infocmp', 'tput']) {
+        await chmod(join(shimBin, bin), 0o755)
+      }
+
+      const script = buildProbeScript()
+      const runTerminfo = (availableEntries: string) => {
+        const stdout = execFileSync('/bin/sh', ['-c', script], {
+          encoding: 'utf8',
+          env: { PATH: `${shimBin}:/usr/bin:/bin`, FAKE_TERMINFO: availableEntries },
+        })
+        return parseProbeOutput({ code: 0, signal: null, stdout, stderr: '' }).result
+      }
+
+      expect(runTerminfo('tmux-256color')).toMatchObject({
+        available: true,
+        defaultTerminal: 'tmux-256color',
+      })
+      expect(runTerminfo('xterm-256color')).toMatchObject({
+        available: true,
+        defaultTerminal: 'xterm-256color',
+      })
+      expect(runTerminfo('')).toMatchObject({
+        available: false,
+        code: 'terminfo-unavailable',
+      })
+    } finally {
+      await rm(fakeNsDir, { recursive: true, force: true })
+      await rm(sandbox, { recursive: true, force: true })
+    }
+  })
+
   it('parses create, queryByLaunchOp, queryExact, and terminateExact results accurately', () => {
     const spec = baseSpec()
     expect(
