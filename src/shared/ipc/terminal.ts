@@ -60,6 +60,34 @@ export interface StartPtyRequest {
   readonly parentHarnessSessionId?: string
 }
 
+export type TerminalPersistenceState =
+  | 'launching'
+  | 'live'
+  | 'unknown'
+  | 'confirmed-exited'
+  | 'confirmed-absent'
+  | 'termination-pending'
+
+/** Bounded, provider-neutral persistence facts. Never carries raw tmux handles or tokens. */
+export interface TerminalPersistenceSummary {
+  readonly state: TerminalPersistenceState
+  readonly exitCode?: number
+  readonly signal?: string
+}
+
+export type PersistentTerminalFailureReason =
+  | 'tmux-missing'
+  | 'tmux-unsupported-version'
+  | 'terminfo-unavailable'
+  | 'namespace-unsafe'
+  | 'server-incompatible'
+  | 'transport-unavailable'
+  | 'capacity-full'
+  | 'launch-uncertain'
+  | 'termination-pending'
+  | 'incarnation-mismatch'
+  | 'persistence-failed'
+
 export type StartPtyResponse =
   | {
       readonly outcome: 'started'
@@ -73,6 +101,7 @@ export type StartPtyResponse =
       readonly identityStatus: TerminalIdentityStatus
       readonly identityDiverged?: true
       readonly capabilities: import('../harness-provider').HarnessProviderCapabilities
+      readonly persistence?: TerminalPersistenceSummary
     }
   | {
       readonly outcome: 'resume-unavailable'
@@ -86,6 +115,19 @@ export type StartPtyResponse =
       readonly outcome: 'launch-unavailable'
       readonly reason: 'identity-baseline-unavailable'
       readonly retryable: true
+    }
+  | {
+      readonly outcome: 'persistent-unavailable'
+      readonly reason: PersistentTerminalFailureReason
+      readonly message: string
+      readonly retryable: boolean
+      readonly detectedVersion?: string
+    }
+  | {
+      readonly outcome: 'persistent-loss'
+      readonly status: 'confirmed-exited' | 'confirmed-absent'
+      readonly exitCode?: number
+      readonly signal?: string
     }
 
 export type TerminalIdentityStatus =
@@ -105,6 +147,7 @@ export interface TerminalRecoverySession extends TerminalName {
   readonly position: number
   readonly active: boolean
   readonly attention?: TerminalAttentionState
+  readonly persistence?: TerminalPersistenceSummary
   readonly updatedAt: number
 }
 
@@ -192,6 +235,42 @@ export interface TerminalNameChanged extends TerminalName {
   readonly root: HostPath
 }
 
+export interface ReattachPersistentTerminalRequest {
+  readonly id: string
+  readonly workspaceRoot: HostPath
+  readonly cols: number
+  readonly rows: number
+  readonly nativeViewport?: StartPtyRequest['nativeViewport']
+}
+
+export interface TerminatePersistentTerminalRequest {
+  readonly id: string
+  readonly workspaceRoot: HostPath
+}
+
+export type TerminatePersistentTerminalResponse =
+  | { readonly outcome: 'terminated' }
+  | { readonly outcome: 'already-absent' }
+  | { readonly outcome: 'termination-pending'; readonly message?: string }
+
+export interface AbandonPersistentTerminalRequest {
+  readonly id: string
+}
+
+export interface UnresolvedPersistentTerminal extends TerminalRecoverySession {
+  readonly workspaceRoot: HostPath
+  readonly persistence: TerminalPersistenceSummary
+}
+
+export type PersistentTerminalDetachedReason =
+  'detached' | 'transport-lost' | 'remote-detached'
+
+export interface TerminalPersistenceChanged {
+  readonly id: string
+  readonly root: HostPath
+  readonly persistence?: TerminalPersistenceSummary
+}
+
 export const terminalIpc = {
   invoke: {
     'terminal:rename': invoke<
@@ -216,6 +295,19 @@ export const terminalIpc = {
     'terminal:rebind-profile': invoke<
       RebindTerminalProfileRequest,
       TerminalRecoverySession
+    >(),
+    'terminal:reattach-persistent': invoke<
+      ReattachPersistentTerminalRequest,
+      StartPtyResponse
+    >(),
+    'terminal:terminate-persistent': invoke<
+      TerminatePersistentTerminalRequest,
+      TerminatePersistentTerminalResponse
+    >(),
+    'terminal:abandon-persistent': invoke<AbandonPersistentTerminalRequest, void>(),
+    'terminal:unresolved-persistent': invoke<
+      Record<string, never>,
+      readonly UnresolvedPersistentTerminal[]
     >(),
     'terminal:resolve-file-clipboard': invoke<
       Record<string, never>,
@@ -317,9 +409,14 @@ export const terminalIpc = {
     }>(),
     'native-terminal:presentation-status': payload<NativeTerminalPresentationStatus>(),
     'terminal:name-changed': payload<TerminalNameChanged>(),
+    'terminal:persistence-changed': payload<TerminalPersistenceChanged>(),
     'terminal:command-requested': payload<TerminalCommandRequest>(),
     'terminal:command-revoked': payload<{ readonly ticket: string }>(),
     'pty:data': payload<{ readonly id: string; readonly data: string }>(),
+    'pty:detached': payload<{
+      readonly id: string
+      readonly reason: PersistentTerminalDetachedReason
+    }>(),
     'pty:exit': payload<{
       readonly id: string
       readonly exitCode: number

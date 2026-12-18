@@ -6,32 +6,33 @@ import { randomUUID } from 'node:crypto'
 import type { TerminalInputSource } from '../../shared/terminal-input'
 import {
   hostPathEquals,
-  LOCAL_HOST_ID,
-  type HarnessProviderCapabilities,
   type HarnessTerminalInputCapabilities,
-  type HarnessLaunchMode,
   type HostPath,
 } from '../../shared'
 import {
   PtyWriteConfirmedRevokedError,
   type Disposer,
+  type PersistentTerminalAttachment,
+  type PersistentTerminalLaunchOpQuery,
+  type PersistentTerminalLaunchOpResult,
+  type PersistentTerminalQueryResult,
+  type PersistentTerminalTarget,
+  type PersistentTerminalTerminateResult,
+  type ProjectHost,
   type PtyExit,
   type PtyProcess,
   type PtyWriteData,
 } from '../project-host/project-host'
-import {
-  harnessProviderCapabilities,
-  harnessTerminalInputCapabilities,
-} from '../harness/harness-provider-capabilities'
-import { harnessShellCommandArgs } from '../harness/harness-shell-environment'
-import { AGENT_TERMINAL_ENVIRONMENT } from '../harness/protected-terminal-environment'
+import { harnessTerminalInputCapabilities } from '../harness/harness-provider-capabilities'
 import {
   PtyStartUnavailableError,
+  type PtyPersistentAttachOutcome,
+  type PtyPersistentAttachRequest,
+  type PtyPersistentLifecycleNotification,
   type PtySpawnRequest,
   type PtyPreparedTerminal,
   type ManagedPty,
   type ObservedManagedPty,
-  type HarnessSessionIdentityStatus,
   type PtyStreamHandlers,
   type PtySupervisorDiagnostic,
   type PtySupervisorOptions,
@@ -41,13 +42,41 @@ import { PtyLaunchAdmission } from './pty-launch-admission'
 import { PtyTerminalOutput, PtyTerminalOutputBudget } from './pty-terminal-output'
 import { PtyStreamAttachment } from './pty-stream-attachment'
 import { PtySessionObservation } from './pty-session-observation'
-import { PtySessionLifetime, type PendingPtyExit } from './pty-session-lifetime'
+import {
+  PtySessionLifetime,
+  waitForPendingPtyExits,
+  type PendingPtyExit,
+} from './pty-session-lifetime'
+import {
+  assertValidPreparedGeometry,
+  buildManagedPtyInfo,
+  buildPersistentAttachEntryInput,
+  buildPersistentCreateSpec,
+  buildSpawnEntryInput,
+  composeSpawnEnvironment,
+  connectPreparedPtyTerminal,
+  resolveSpawnRequest,
+  type InstallPtyEntryInput,
+} from './pty-launch-context'
+import {
+  PersistentAttachTracker,
+  PtyPersistentLifetime,
+  createAndAttachPersistentSession,
+  isClassifiedEarlyPtyExit,
+  missingPersistentPortError,
+  missingPersistentPortOutcome,
+  ptyLifetimeBucket,
+  supersededPersistentAttachError,
+  supersededPersistentAttachOutcome,
+  type PersistentAttachLease,
+} from './pty-persistent-lifetime'
 
 export * from './pty-contract'
 
 interface Entry {
   info: ManagedPty
-  readonly lifetime: PtySessionLifetime
+  readonly lifetime: PtySessionLifetime | PtyPersistentLifetime
+  readonly persistentTarget?: PersistentTerminalTarget
   readonly stream: PtyStreamAttachment
   readonly observation: PtySessionObservation
   readonly terminal?: PtyTerminalOutput
@@ -71,36 +100,31 @@ export class PtySupervisor {
   >()
   private readonly identityListeners = new Set<(info: ManagedPty) => void>()
   private readonly observationListeners = new Set<() => void>()
+  private readonly persistentLifecycleListeners = new Set<
+    (event: PtyPersistentLifecycleNotification) => void
+  >()
   private readonly identityAcceptances = new Set<Promise<boolean>>()
+  private readonly persistentAttaches = new PersistentAttachTracker()
   private readonly admission: PtyLaunchAdmission
 
   constructor(private readonly options: PtySupervisorOptions = {}) {
     this.admission = new PtyLaunchAdmission(options.bulkStartConcurrencyPerHost ?? 2)
   }
 
-  /** Spawn a PTY. The one and only site that calls `host.spawnPty`. */
+  /** Spawn a PTY. The one and only site that calls `host.spawnPty` or `host.persistentTerminals`. */
   async spawn(req: PtySpawnRequest): Promise<ManagedPty> {
     const sessionId = req.sessionId ?? randomUUID()
     const instanceId = randomUUID()
-    const effectiveCapabilities =
-      req.effectiveCapabilities ?? harnessProviderCapabilities(req.provider)
-    const requestedLaunchMode =
-      req.launchMode ?? (req.resume === true ? 'resume' : 'fresh')
-    const resumed = requestedLaunchMode === 'resume' && effectiveCapabilities.exactResume
-    const forked = requestedLaunchMode === 'fork'
-    if (
-      forked &&
-      (effectiveCapabilities.exactFork !== true ||
-        !req.provider.fork ||
-        !req.parentHarnessSessionId)
-    ) {
-      throw new Error(`Harness '${req.provider.manifest.id}' fork is not available`)
-    }
-    const launchMode: HarnessLaunchMode = forked ? 'fork' : resumed ? 'resume' : 'fresh'
-    const diagnosticContext = {
-      hostKind: req.host.hostId === LOCAL_HOST_ID ? ('local' as const) : ('ssh' as const),
+    const resolvedSpawn = resolveSpawnRequest(req, sessionId)
+    const {
+      effectiveCapabilities,
       launchMode,
-    }
+      resumed,
+      diagnosticContext,
+      artifact,
+      harnessSessionId,
+      discovery,
+    } = resolvedSpawn
     if (this.entries.has(sessionId) || this.admission.has(sessionId)) {
       this.reportDiagnostic({ kind: 'pty-spawn-failed', ...diagnosticContext })
       throw new Error(`PTY session '${sessionId}' is already active`)
@@ -114,18 +138,6 @@ export class PtySupervisor {
       },
       req.signal,
     )
-    const artifact = req.artifact ?? {
-      identity: `${req.host.hostId}:${req.provider.manifest.id}:default`,
-      environment: {},
-      unsetEnvironment: [],
-    }
-
-    const harnessSessionId = resumed
-      ? (req.harnessSessionId ??
-        (effectiveCapabilities.sessionIdentity === 'preassigned' ? sessionId : undefined))
-      : effectiveCapabilities.sessionIdentity === 'preassigned'
-        ? sessionId
-        : undefined
     if (resumed && !harnessSessionId) {
       pending.release()
       this.reportDiagnostic({ kind: 'pty-spawn-failed', ...diagnosticContext })
@@ -133,21 +145,29 @@ export class PtySupervisor {
         `Harness '${req.provider.manifest.id}' resume requires an exact session id`,
       )
     }
-
-    const discovery =
-      !resumed && effectiveCapabilities.sessionIdentity === 'discovered'
-        ? req.provider.sessionDiscovery
-        : undefined
     let discoverySnapshot: unknown
     let discoveryReady = false
     let releaseDiscoveryLaunch: Disposer | undefined
     let releaseStartAdmission: Disposer | undefined
-    let pty: PtyProcess
+    let pty: PtyProcess | undefined
+    let persistentCreated:
+      | {
+          readonly target: PersistentTerminalTarget
+          readonly attachment: PersistentTerminalAttachment
+          readonly attachmentGeneration: number
+        }
+      | undefined
+    let persistentLease: PersistentAttachLease | undefined
     let prepared: PtyPreparedTerminal | undefined
     let columns = req.cols,
       rows = req.rows
     let launchedAtMs: number
+    const persistentPort = req.host.persistentTerminals
     try {
+      if (req.persistent && !persistentPort) throw missingPersistentPortError()
+      if (req.persistent) {
+        persistentLease = this.persistentAttaches.begin(sessionId, pending.signal)
+      }
       if (req.admission === 'bulk') {
         releaseStartAdmission = await this.admission.acquireBulk(
           req.host.hostId,
@@ -183,43 +203,14 @@ export class PtySupervisor {
           pending.signal,
         )
         pending.assertCurrent()
-        if (
-          ![prepared.columns, prepared.rows].every(
-            (n) => Number.isInteger(n) && n > 0 && n <= 65535,
-          )
-        )
-          throw new Error('pty-native-initial-geometry-invalid')
+        assertValidPreparedGeometry(prepared)
         columns = prepared.columns
         rows = prepared.rows
-      }
-      const ctx = {
-        sessionId: harnessSessionId ?? sessionId,
-        cwd: req.cwd,
-        cols: columns,
-        rows,
-        defaultShell,
-        composerSubmitMode: req.composerSubmitMode,
-        effectiveCapabilities,
-        parentSessionId: req.parentHarnessSessionId,
       }
       const resolved = req.resolveLaunchSpec
         ? await req.resolveLaunchSpec({ cols: columns ?? 80, rows: rows ?? 24 })
         : undefined
       pending.assertCurrent()
-      const spec =
-        resolved ??
-        req.launchSpec ??
-        (launchMode === 'resume'
-          ? req.provider.resume(ctx)
-          : launchMode === 'fork'
-            ? req.provider.fork!(ctx)
-            : req.provider.launch(ctx))
-      const launch = spec.shellEnvironment
-        ? {
-            file: defaultShell,
-            args: harnessShellCommandArgs(spec.file, spec.args),
-          }
-        : spec
       const agent = this.agentTargetEnvironment
         ? await this.agentTargetEnvironment(
             {
@@ -232,31 +223,62 @@ export class PtySupervisor {
           )
         : undefined
       pending.assertCurrent()
-      if (req.beforeDispatch) await req.beforeDispatch()
-      pending.assertCurrent()
-      launchedAtMs = Date.now()
-      req.onDispatch?.()
-      pty = await req.host.spawnPty({
-        file: launch.file,
-        args: launch.args,
-        cwd: req.cwd,
-        env: {
-          ...spec.env,
-          TERM: 'xterm-256color',
-          COLORTERM: 'truecolor',
-          TERM_PROGRAM: 'hvir',
-          ...agent?.env,
-        },
-        unsetEnv: [...(req.unsetEnvironment ?? []), ...AGENT_TERMINAL_ENVIRONMENT],
-        pathPrefix: agent?.pathPrefix,
+      const launch = composeSpawnEnvironment({
+        req,
+        sessionId,
+        harnessSessionId,
+        effectiveCapabilities,
+        launchMode,
+        defaultShell,
+        resolved,
+        agent,
         cols: columns,
         rows,
       })
+      if (req.persistent) {
+        const callbacks = req.persistent
+        launchedAtMs = Date.now()
+        persistentCreated = await createAndAttachPersistentSession({
+          port: persistentPort!,
+          spec: buildPersistentCreateSpec({
+            host: req.host,
+            sessionId,
+            cwd: req.cwd,
+            callbacks,
+            launch,
+            cols: columns,
+            rows,
+          }),
+          callbacks,
+          signal: pending.signal,
+          attachLease: persistentLease!,
+          beforeDispatch: req.beforeDispatch,
+          onDispatch: req.onDispatch,
+          cols: columns,
+          rows,
+        })
+      } else {
+        if (req.beforeDispatch) await req.beforeDispatch()
+        pending.assertCurrent()
+        launchedAtMs = Date.now()
+        req.onDispatch?.()
+        pty = await req.host.spawnPty({
+          file: launch.file,
+          args: launch.args,
+          cwd: req.cwd,
+          env: launch.env,
+          unsetEnv: launch.unsetEnv,
+          pathPrefix: launch.pathPrefix,
+          cols: columns,
+          rows,
+        })
+      }
       // Keep same-provider baselines ordered through PTY creation, but never
       // hold a later terminal behind the bounded post-launch identity scan.
       void releaseDiscoveryLaunch?.()
       releaseDiscoveryLaunch = undefined
     } catch (error) {
+      persistentLease?.release()
       try {
         await prepared?.dispose()
       } catch {
@@ -272,195 +294,133 @@ export class PtySupervisor {
       pending.release()
     }
 
-    if (pending.cancelled) {
-      pty.kill()
-      try {
-        await prepared?.dispose()
-      } catch {
-        /* Preserve cancellation. */
+    try {
+      if (pending.cancelled) {
+        if (persistentCreated) persistentCreated.attachment.detach()
+        else pty?.kill()
+        await prepared?.dispose().catch(() => undefined)
+        throw new Error(`PTY session '${sessionId}' was cancelled before it started`)
       }
-      throw new Error(`PTY session '${sessionId}' was cancelled before it started`)
+      if (persistentCreated && !persistentLease!.isCurrent()) {
+        persistentCreated.attachment.detach()
+        await prepared?.dispose().catch(() => undefined)
+        throw supersededPersistentAttachError()
+      }
+      const info = await this.installEntry(
+        buildSpawnEntryInput({
+          req,
+          sessionId,
+          instanceId,
+          resolved: resolvedSpawn,
+          startedAt: launchedAtMs,
+          discoverySnapshot,
+          discoveryReady,
+          localPty: pty,
+          persistent: persistentCreated,
+          prepared,
+        }),
+      )
+      this.reportDiagnostic({ kind: 'pty-spawned', ...diagnosticContext })
+      this.publishObservation()
+      return info
+    } finally {
+      persistentLease?.release()
     }
+  }
 
-    const info: ManagedPty = {
-      instanceId,
-      id: sessionId,
-      ownerId: req.ownerId,
-      ownerGeneration: req.ownerGeneration ?? 0,
-      hostId: req.host.hostId,
-      cwd: req.cwd,
-      workspaceRoot: req.workspaceRoot ?? req.cwd,
-      providerId: req.provider.manifest.id,
-      capabilities: effectiveCapabilities,
-      profileId: req.profileId,
-      launchRevision: req.launchRevision,
-      providerContractVersion: req.providerContractVersion,
-      composerSubmitMode: req.composerSubmitMode,
-      pid: pty.pid,
-      startedAt: launchedAtMs,
-      resumed,
-      harnessSessionId,
-      identityStatus: identityStatus(
-        effectiveCapabilities.sessionIdentity,
-        harnessSessionId,
-        discoveryReady,
-      ),
+  /** Reattach to an exact surviving persistent SSH session without provider launch composition. */
+  async attachPersistent(
+    req: PtyPersistentAttachRequest,
+  ): Promise<PtyPersistentAttachOutcome> {
+    const port = req.host.persistentTerminals
+    if (!port) return missingPersistentPortOutcome()
+    const sessionId = req.target.terminalId
+    const instanceId = randomUUID()
+    const lease = this.persistentAttaches.begin(sessionId, req.signal)
+    try {
+      const attached = await this.persistentAttaches.attachWithLease(
+        port,
+        req,
+        instanceId,
+        lease,
+      )
+      if (attached.status !== 'attached') return attached
+      if (!lease.isCurrent()) {
+        attached.attachment.detach()
+        await attached.prepared?.dispose().catch(() => undefined)
+        return supersededPersistentAttachOutcome()
+      }
+      const existing = this.entries.get(sessionId)
+      if (existing) this.disposeEntry(sessionId, existing)
+      const info = await this.installEntry(
+        buildPersistentAttachEntryInput(req, instanceId, attached),
+      )
+      this.publishObservation()
+      return {
+        status: 'attached',
+        info,
+        hydration: attached.attachment.hydration,
+        metadata: attached.attachment.metadata,
+      }
+    } finally {
+      lease.release()
     }
+  }
 
-    const lifetime = new PtySessionLifetime(pty)
-    const stream = new PtyStreamAttachment()
-    const isCurrent = (): boolean =>
-      lifetime.current && this.entries.get(sessionId) === entry
-    const canReply = (): boolean => isCurrent() && pty.inputClosed !== true
-    const identityChanged = (): void => {
-      if (!isCurrent()) return
-      for (const cb of this.identityListeners) cb(entry.info)
+  reconcilePersistentLaunch(
+    host: ProjectHost,
+    query: PersistentTerminalLaunchOpQuery,
+    signal?: AbortSignal,
+  ): Promise<PersistentTerminalLaunchOpResult> {
+    const port = host.persistentTerminals
+    if (!port)
+      return Promise.resolve({
+        status: 'unreachable',
+        message: 'Host has no persistent SSH capability',
+      })
+    return port.queryByLaunchOp(query, signal)
+  }
+
+  queryPersistent(
+    host: ProjectHost,
+    target: PersistentTerminalTarget,
+    signal?: AbortSignal,
+  ): Promise<PersistentTerminalQueryResult> {
+    const port = host.persistentTerminals
+    if (!port)
+      return Promise.resolve({
+        status: 'unreachable',
+        message: 'Host has no persistent SSH capability',
+      })
+    return port.queryExact(target, signal)
+  }
+
+  terminatePersistent(
+    host: ProjectHost,
+    target: PersistentTerminalTarget,
+    signal?: AbortSignal,
+  ): Promise<PersistentTerminalTerminateResult> {
+    const existing = this.entries.get(target.terminalId)
+    if (existing?.persistentTarget?.incarnation === target.incarnation) {
+      this.disposeEntry(target.terminalId, existing)
       this.publishObservation()
     }
-    const telemetry = req.provider.telemetry
-    const observation = new PtySessionObservation(
-      {
-        terminalId: sessionId,
-        providerId: info.providerId,
-        cwd: req.cwd,
-        artifact,
-        effectiveCapabilities,
-        observe: telemetry
-          ? (context) => telemetry.observe(req.host, context)
-          : undefined,
-      },
-      {
-        isCurrent,
-        identityStatus: () => entry.info.identityStatus,
-        acceptCandidate: async (harnessSessionId) => {
-          let accepted = false
-          try {
-            accepted = await this.registerIdentity(sessionId, harnessSessionId)
-          } finally {
-            if (isCurrent()) {
-              entry.info = {
-                ...entry.info,
-                harnessSessionId: accepted ? harnessSessionId : undefined,
-                identityStatus: accepted ? 'identified' : 'unavailable',
-              }
-            }
-          }
-          return accepted && isCurrent()
-        },
-        setDiscoveryStatus: (identityStatus) => {
-          if (isCurrent()) entry.info = { ...entry.info, identityStatus }
-        },
-        identityChanged,
-        publishTelemetry: (telemetry) => {
-          if (!isCurrent()) return
-          stream.publishTelemetry(telemetry)
-          this.publishObservation()
-        },
-        identityDiverged: () => {
-          if (!isCurrent() || entry.info.identityDiverged) return
-          entry.info = { ...entry.info, identityDiverged: true }
-          identityChanged()
-        },
-      },
-    )
-    let terminal: PtyTerminalOutput | undefined
-    try {
-      if (prepared)
-        terminal = new PtyTerminalOutput(pty, prepared, this.terminalOutputBudget)
-    } catch (error) {
-      pty.kill()
-      try {
-        await prepared?.dispose()
-      } catch {
-        /* Preserve flow-control failure. */
-      }
-      throw error
-    }
-    const entry: Entry = {
-      info,
-      lifetime,
-      stream,
-      observation,
-      terminal,
-      terminalInput: harnessTerminalInputCapabilities(req.provider),
-      rendererReattachPending: false,
-    }
-
-    // Publish before subscribing: hosts may synchronously report an already-finished PTY.
-    this.entries.set(sessionId, entry)
-    lifetime.own(() => stream.dispose())
-    lifetime.own(() => observation.dispose())
-    lifetime.own(() => this.cancelPendingIdentity(sessionId))
-    try {
-      prepared?.connect({
-        get live() {
-          return canReply()
-        },
-        parsed: (bytes) => terminal!.parsed(bytes),
-        repliesDispatched: (bytes) => terminal!.repliesDispatched(bytes),
-        writeReply: async (bytes) => {
-          if (!canReply()) return
-          try {
-            // Native replies belong to this PTY lifetime, not a renderer lease.
-            await entry.lifetime.writeConfirmed(bytes)
-          } catch (error) {
-            // Known input closure or revocation stops replies while admitted output
-            // still drains; only a live transport failure is fatal.
-            if (canReply()) throw error
-          }
-        },
-        writeControl: async (bytes) => {
-          if (!canReply()) return
-          await entry.lifetime.writeConfirmed(bytes)
-        },
+    const port = host.persistentTerminals
+    if (!port)
+      return Promise.resolve({
+        status: 'uncertain',
+        message: 'Host has no persistent SSH capability',
       })
-      stream.start(
-        pty,
-        (data) => lifetime.recordLaunchOutput(data),
-        terminal ? (data) => terminal.output(data) : undefined,
-      )
-      lifetime.start(
-        (exit, launchOutput) => {
-          if (classifiedEarlyExit(exit, launchOutput, Date.now() - info.startedAt)) {
-            req.onClassifiedLaunchFailure?.()
-          }
-          this.reportDiagnostic({
-            kind: 'pty-exited',
-            ...diagnosticContext,
-            exitKind:
-              exit.signal !== undefined
-                ? 'signal'
-                : exit.exitCode === 0
-                  ? 'clean'
-                  : 'error',
-            lifetime: lifetimeBucket(Date.now() - info.startedAt),
-          })
-          void terminal?.exited(exit)
-          stream.publishExit(exit)
-          for (const cb of this.globalExitListeners) cb(entry.info, exit)
-        },
-        () => {
-          if (this.entries.get(sessionId) === entry) this.entries.delete(sessionId)
-          this.publishObservation()
-        },
-      )
-    } catch (error) {
-      this.disposeEntry(sessionId, entry)
-      throw error
-    }
+    return port.terminateExact(target, signal)
+  }
 
-    if (discovery && discoveryReady) {
-      observation.discover(
-        (context) => discovery.identify(req.host, discoverySnapshot, context),
-        launchedAtMs,
-      )
-    } else if (harnessSessionId) {
-      observation.startTelemetry(harnessSessionId)
+  onPersistentLifecycle(
+    cb: (event: PtyPersistentLifecycleNotification) => void,
+  ): Disposer {
+    this.persistentLifecycleListeners.add(cb)
+    return () => {
+      this.persistentLifecycleListeners.delete(cb)
     }
-
-    this.reportDiagnostic({ kind: 'pty-spawned', ...diagnosticContext })
-    this.publishObservation()
-    return info
   }
 
   /** Attach renderer stream handlers. Returns a disposer that detaches them. */
@@ -707,28 +667,25 @@ export class PtySupervisor {
     await Promise.all(
       identityAcceptances.map((acceptance) => acceptance.catch(() => false)),
     )
-    if (pendingExits.length === 0) return
-
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-      await Promise.race([
-        Promise.all(pendingExits.map(({ promise }) => promise)),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, timeoutMs)
-        }),
-      ])
-    } finally {
-      if (timer) clearTimeout(timer)
-      for (const pending of pendingExits) void pending.dispose()
-    }
+    await waitForPendingPtyExits(pendingExits, timeoutMs)
   }
 
   private beginSessionDisposal(waitForExit: boolean): PendingPtyExit[] {
     this.admission.cancelAll()
+    this.persistentAttaches.abortAll()
     const pendingExits: PendingPtyExit[] = []
     for (const entry of this.entries.values()) {
+      const wasPersistent = entry.persistentTarget !== undefined && entry.lifetime.current
       const pending = entry.lifetime.terminate(waitForExit)
       void entry.terminal?.dispose().catch(() => undefined)
+      if (wasPersistent && entry.persistentTarget) {
+        this.publishPersistentLifecycle({
+          kind: 'detached',
+          info: entry.info,
+          target: entry.persistentTarget,
+          reason: 'detached',
+        })
+      }
       if (pending) pendingExits.push(pending)
     }
     this.entries.clear()
@@ -748,6 +705,7 @@ export class PtySupervisor {
     this.globalExitListeners.clear()
     this.identityListeners.clear()
     this.observationListeners.clear()
+    this.persistentLifecycleListeners.clear()
   }
 
   /** Kill only the sessions and pending spawns owned by one renderer. */
@@ -796,11 +754,222 @@ export class PtySupervisor {
   }
 
   private disposeEntry(id: string, entry: Entry): boolean {
+    const wasPersistent = entry.persistentTarget !== undefined && entry.lifetime.current
     entry.lifetime.terminate()
     void entry.terminal?.dispose().catch(() => undefined)
     if (this.entries.get(id) !== entry) return false
     this.entries.delete(id)
+    if (wasPersistent && entry.persistentTarget) {
+      this.publishPersistentLifecycle({
+        kind: 'detached',
+        info: entry.info,
+        target: entry.persistentTarget,
+        reason: 'detached',
+      })
+    }
     return true
+  }
+
+  private async installEntry(input: InstallPtyEntryInput): Promise<ManagedPty> {
+    const { sessionId, prepared, persistent, localPty } = input
+    const ptySource = persistent ? persistent.attachment.pty : localPty!
+    const info = buildManagedPtyInfo({
+      ...input,
+      providerId: input.provider.manifest.id,
+      pid: ptySource.pid,
+      persistent: persistent
+        ? {
+            target: persistent.target,
+            attachmentGeneration: persistent.attachmentGeneration,
+          }
+        : undefined,
+    })
+    const lifetime = persistent
+      ? new PtyPersistentLifetime(
+          persistent.attachment,
+          persistent.target,
+          persistent.attachmentGeneration,
+        )
+      : new PtySessionLifetime(localPty!)
+    const stream = new PtyStreamAttachment()
+    const isCurrent = (): boolean =>
+      lifetime.current && this.entries.get(sessionId) === entry
+    const canReply = (): boolean => isCurrent() && ptySource.inputClosed !== true
+    const identityChanged = (): void => {
+      if (!isCurrent()) return
+      for (const cb of this.identityListeners) cb(entry.info)
+      this.publishObservation()
+    }
+    const telemetry = input.provider.telemetry
+    const observation = new PtySessionObservation(
+      {
+        terminalId: sessionId,
+        providerId: info.providerId,
+        cwd: input.cwd,
+        artifact: input.artifact,
+        effectiveCapabilities: input.effectiveCapabilities,
+        observe: telemetry ? (ctx) => telemetry.observe(input.host, ctx) : undefined,
+      },
+      {
+        isCurrent,
+        identityStatus: () => entry.info.identityStatus,
+        acceptCandidate: async (harnessSessionId) => {
+          let accepted = false
+          try {
+            accepted = await this.registerIdentity(sessionId, harnessSessionId)
+          } finally {
+            if (isCurrent()) {
+              entry.info = {
+                ...entry.info,
+                harnessSessionId: accepted ? harnessSessionId : undefined,
+                identityStatus: accepted ? 'identified' : 'unavailable',
+              }
+            }
+          }
+          return accepted && isCurrent()
+        },
+        setDiscoveryStatus: (status) => {
+          if (isCurrent()) entry.info = { ...entry.info, identityStatus: status }
+        },
+        identityChanged,
+        publishTelemetry: (value) => {
+          if (!isCurrent()) return
+          stream.publishTelemetry(value)
+          this.publishObservation()
+        },
+        identityDiverged: () => {
+          if (!isCurrent() || entry.info.identityDiverged) return
+          entry.info = { ...entry.info, identityDiverged: true }
+          identityChanged()
+        },
+      },
+    )
+    let terminal: PtyTerminalOutput | undefined
+    try {
+      if (prepared)
+        terminal = new PtyTerminalOutput(ptySource, prepared, this.terminalOutputBudget)
+    } catch (error) {
+      if (persistent) persistent.attachment.detach()
+      else localPty!.kill()
+      await prepared?.dispose().catch(() => undefined)
+      throw error
+    }
+    const entry: Entry = {
+      info,
+      lifetime,
+      persistentTarget: persistent?.target,
+      stream,
+      observation,
+      terminal,
+      terminalInput: harnessTerminalInputCapabilities(input.provider),
+      rendererReattachPending: false,
+    }
+    this.entries.set(sessionId, entry)
+    lifetime.own(() => stream.dispose())
+    lifetime.own(() => observation.dispose())
+    lifetime.own(() => this.cancelPendingIdentity(sessionId))
+    const handleExit = (exit: PtyExit, launchOutput: string): void => {
+      if (isClassifiedEarlyPtyExit(exit, launchOutput, Date.now() - info.startedAt)) {
+        input.onClassifiedLaunchFailure?.()
+      }
+      this.reportDiagnostic({
+        kind: 'pty-exited',
+        ...input.diagnosticContext,
+        exitKind:
+          exit.signal !== undefined ? 'signal' : exit.exitCode === 0 ? 'clean' : 'error',
+        lifetime: ptyLifetimeBucket(Date.now() - info.startedAt),
+      })
+      void terminal?.exited(exit)
+      stream.publishExit(exit)
+      for (const cb of this.globalExitListeners) cb(entry.info, exit)
+    }
+    const afterClose = (): void => {
+      if (this.entries.get(sessionId) === entry) this.entries.delete(sessionId)
+      this.publishObservation()
+    }
+    try {
+      connectPreparedPtyTerminal(prepared, {
+        canReply,
+        parsed: (bytes) => terminal!.parsed(bytes),
+        repliesDispatched: (bytes) => terminal!.repliesDispatched(bytes),
+        writeConfirmed: (bytes) => entry.lifetime.writeConfirmed(bytes),
+      })
+      stream.start(
+        ptySource,
+        (data) => lifetime.recordLaunchOutput(data),
+        terminal ? (data) => terminal.output(data) : undefined,
+      )
+      if (lifetime instanceof PtyPersistentLifetime) {
+        const target = persistent!.target
+        lifetime.start({
+          onRemoteExit: (exit, rawSignal, launchOutput) => {
+            handleExit(exit, launchOutput)
+            this.publishPersistentLifecycle({
+              kind: 'confirmed-exited',
+              info: entry.info,
+              target,
+              exitCode: exit.exitCode,
+              signal: rawSignal,
+            })
+          },
+          onDetached: (reason) => {
+            void terminal?.dispose().catch(() => undefined)
+            stream.publishDetached(reason)
+            this.publishPersistentLifecycle({
+              kind: 'detached',
+              info: entry.info,
+              target,
+              reason,
+            })
+          },
+          onSessionEnded: () => {
+            void terminal?.dispose().catch(() => undefined)
+            this.publishPersistentLifecycle({
+              kind: 'confirmed-absent',
+              info: entry.info,
+              target,
+            })
+          },
+          afterClose,
+        })
+      } else {
+        lifetime.start(handleExit, afterClose)
+      }
+    } catch (error) {
+      this.disposeEntry(sessionId, entry)
+      throw error
+    }
+    if (input.discovery && input.discoveryReady) {
+      observation.discover(
+        (ctx) => input.discovery!.identify(input.host, input.discoverySnapshot, ctx),
+        input.startedAt,
+      )
+    } else if (input.harnessSessionId) {
+      observation.startTelemetry(input.harnessSessionId)
+    }
+    if (persistent) {
+      this.publishPersistentLifecycle({
+        kind: 'attached',
+        info: entry.info,
+        target: persistent.target,
+      })
+    }
+    return info
+  }
+
+  private publishPersistentLifecycle(event: PtyPersistentLifecycleNotification): void {
+    try {
+      this.options.onPersistentLifecycle?.(event)
+    } catch (error) {
+      console.warn('[pty] persistent lifecycle option callback failed', error)
+    }
+    for (const listener of [...this.persistentLifecycleListeners]) {
+      try {
+        listener(event)
+      } catch (error) {
+        console.warn('[pty] persistent lifecycle listener failed', error)
+      }
+    }
   }
 
   private registerIdentity(
@@ -824,31 +993,4 @@ export class PtySupervisor {
   private publishObservation(): void {
     for (const listener of this.observationListeners) listener()
   }
-}
-
-function lifetimeBucket(elapsedMs: number): 'under-30s' | 'under-5m' | '5m-or-more' {
-  if (elapsedMs < 30_000) return 'under-30s'
-  if (elapsedMs < 5 * 60_000) return 'under-5m'
-  return '5m-or-more'
-}
-
-function classifiedEarlyExit(exit: PtyExit, output: string, elapsedMs: number): boolean {
-  if (elapsedMs > 30_000) return false
-  return (
-    exit.exitCode === 126 ||
-    exit.exitCode === 127 ||
-    /unknown option|unrecognized option|unsupported option|unsupported version|requires (?:a )?newer version/i.test(
-      output,
-    )
-  )
-}
-
-function identityStatus(
-  sessionIdentity: HarnessProviderCapabilities['sessionIdentity'],
-  harnessSessionId: string | undefined,
-  discoveryReady: boolean,
-): HarnessSessionIdentityStatus {
-  if (sessionIdentity === 'none') return 'none'
-  if (harnessSessionId) return 'identified'
-  return discoveryReady ? 'discovering' : 'unavailable'
 }

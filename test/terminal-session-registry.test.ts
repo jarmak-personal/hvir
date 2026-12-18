@@ -925,7 +925,7 @@ describe('TerminalSessionRegistry', () => {
     ])
     expect(JSON.parse(await host.readTextFile(file))).toEqual(
       expect.objectContaining({
-        version: 6,
+        version: 7,
         sessions: [
           expect.objectContaining({
             providerId: 'codex',
@@ -977,7 +977,7 @@ describe('TerminalSessionRegistry', () => {
     )
     expect(JSON.parse(await host.readTextFile(file))).toEqual(
       expect.objectContaining({
-        version: 6,
+        version: 7,
         sessions: [
           expect.objectContaining({
             id: SESSION_ID,
@@ -1031,7 +1031,7 @@ describe('TerminalSessionRegistry', () => {
       expect(migrated.list(root)[0]).toEqual(expect.objectContaining(expected))
       expect(JSON.parse(await host.readTextFile(file))).toEqual(
         expect.objectContaining({
-          version: 6,
+          version: 7,
           sessions: [expect.objectContaining(expected)],
         }),
       )

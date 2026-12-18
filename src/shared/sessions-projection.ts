@@ -236,6 +236,19 @@ export interface SessionsLivePtyQualifier {
   readonly rendererGeneration: number
 }
 
+export type SessionsPersistenceState =
+  | 'launching'
+  | 'live'
+  | 'unknown'
+  | 'confirmed-exited'
+  | 'confirmed-absent'
+  | 'termination-pending'
+
+/** Opaque persistent SSH state summary for Sessions projection; never carries raw targets. */
+export interface SessionsPersistenceSummary {
+  readonly state: SessionsPersistenceState
+}
+
 /** Main-safe facts before renderer runtime/attention state is joined. */
 export interface SessionsObservedSession extends TerminalName {
   readonly handle: SessionsTerminalHandle
@@ -247,6 +260,7 @@ export interface SessionsObservedSession extends TerminalName {
   }>
   readonly title: string
   readonly lifecycle: 'retained' | 'live'
+  readonly persistence?: SessionsPersistenceSummary
   readonly livePty?: SessionsLivePtyQualifier
   readonly telemetry: SessionsTelemetryFacts
 }
@@ -340,6 +354,7 @@ export interface SessionsProjectionRow extends TerminalName {
   readonly title: string
   readonly lifecycle: SessionsLifecycle
   readonly lifecycleReason?: SessionsReasonCode
+  readonly persistence?: SessionsPersistenceSummary
   readonly connectionState: HostConnectionState
   readonly attention: SessionsFact<'none' | 'ready' | 'bell'>
   readonly working: SessionsFact<boolean>

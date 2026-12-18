@@ -1,20 +1,35 @@
+import { randomUUID } from 'node:crypto'
 import {
-  parseStoredSession,
-  parsePreSkipStoredSession,
-  parseAttentionOrSkipStoredSession,
-  parseLegacyStoredSession,
+  TERMINAL_SESSION_FILE_VERSION,
+  parseSessionRegistryFile,
   cleanTitle,
   cleanPosition,
   isHarnessSessionId,
-  isRecord,
   type StoredTerminalSession,
   TERMINAL_ID,
   MAX_SESSIONS,
 } from './session-record-format'
+import {
+  MAX_PROTECTED_SSH_SESSIONS,
+  PersistentSshCapacityError,
+  isProtectedPersistentSsh,
+  isValidOwnerLineage,
+  toTerminalPersistenceSummary,
+  trimStoredSessions,
+  type AuthorizePersistentSshReattach,
+  type OwnedTerminalSession,
+  type PersistentSshLossOutcome,
+  type PersistentTerminalSessionRecord,
+  type ReservePersistentSshLaunchRequest,
+  type StoredPersistentSshRemote,
+  type StoredPersistentSshState,
+} from './session-persistence-format'
+import { PersistentSessionStore } from './session-persistence-store'
 
 import {
   isTerminalTitleText,
   hostPathEquals,
+  type HostId,
   type TerminalName,
   type HarnessProviderId,
   type HarnessProfileId,
@@ -25,16 +40,21 @@ import {
 import type { Disposer, ProjectHost } from '../project-host'
 import type { HarnessRecoveryProfileReference } from '../harness/harness-profile-store'
 
-const FILE_VERSION = 6
-const LEGACY_ATTENTION_OR_SKIP_FILE_VERSION = 5
-const LEGACY_PROFILE_FILE_VERSION = 4
-const LEGACY_WORKSPACE_FILE_VERSION = 3
-const LEGACY_PROVIDER_FILE_VERSION = 2
-const LEGACY_ADAPTER_FILE_VERSION = 1
-
 interface StoredFile {
-  readonly version: typeof FILE_VERSION
+  readonly version: typeof TERMINAL_SESSION_FILE_VERSION
+  readonly ownerLineage: string
   readonly sessions: readonly StoredTerminalSession[]
+}
+
+export { MAX_PROTECTED_SSH_SESSIONS, PersistentSshCapacityError }
+export type {
+  AuthorizePersistentSshReattach,
+  OwnedTerminalSession,
+  PersistentSshLossOutcome,
+  PersistentTerminalSessionRecord,
+  ReservePersistentSshLaunchRequest,
+  StoredPersistentSshRemote,
+  StoredPersistentSshState,
 }
 
 export interface RecordTerminalSpawn {
@@ -111,10 +131,6 @@ export interface MoveTerminalSession {
   readonly targetRoot: HostPath
 }
 
-export interface OwnedTerminalSession extends TerminalRecoverySession {
-  readonly workspaceRoot: HostPath
-}
-
 interface PendingIdentityRegistration {
   readonly harnessSessionId: string
   readonly acceptance: Promise<boolean>
@@ -181,24 +197,43 @@ export class TerminalSessionRegistry implements TerminalSessionStore {
   private readonly pendingIdentities = new Map<string, PendingIdentityRegistration>()
   private pendingWrite: Promise<void> = Promise.resolve()
   private readonly observationListeners = new Set<() => void>()
+  private readonly persistentStore: PersistentSessionStore
 
   private constructor(
     private readonly host: ProjectHost,
     private readonly file: HostPath,
+    private readonly lineage: string,
     sessions: readonly StoredTerminalSession[],
     private readonly onDiagnostic?: (event: TerminalSessionRegistryDiagnostic) => void,
   ) {
-    for (const session of sessions.slice(-MAX_SESSIONS)) {
+    for (const session of trimStoredSessions(sessions, MAX_SESSIONS)) {
       this.sessions.set(session.id, session)
     }
+    this.persistentStore = new PersistentSessionStore({
+      lineage: this.lineage,
+      sessions: this.sessions,
+      forgotten: this.forgotten,
+      publishSession: (session) => this.publishedSession(session),
+      persist: () => this.persist(),
+      publishObservation: () => this.publishObservation(),
+      cancelIdentityRegistration: (id) => this.cancelIdentityRegistration(id),
+    })
+  }
+
+  get ownerLineage(): string {
+    return this.lineage
   }
 
   static async load(
     host: ProjectHost,
     file: HostPath,
     onDiagnostic?: (event: TerminalSessionRegistryDiagnostic) => void,
+    defaultOwnerLineage?: string,
   ): Promise<TerminalSessionRegistry> {
     let sessions: StoredTerminalSession[] = []
+    let ownerLineage = isValidOwnerLineage(defaultOwnerLineage)
+      ? defaultOwnerLineage
+      : randomUUID()
     let migrated = false
     let content: string | undefined
     try {
@@ -216,47 +251,11 @@ export class TerminalSessionRegistry implements TerminalSessionStore {
         reportDiagnostic(onDiagnostic, { kind: 'load-failed', reason: 'invalid-json' })
       }
       if (value !== undefined) {
-        if (
-          isRecord(value) &&
-          (value['version'] === FILE_VERSION ||
-            value['version'] === LEGACY_ATTENTION_OR_SKIP_FILE_VERSION ||
-            value['version'] === LEGACY_PROFILE_FILE_VERSION ||
-            value['version'] === LEGACY_WORKSPACE_FILE_VERSION ||
-            value['version'] === LEGACY_PROVIDER_FILE_VERSION ||
-            value['version'] === LEGACY_ADAPTER_FILE_VERSION)
-        ) {
-          const rawSessions = value['sessions']
-          if (Array.isArray(rawSessions)) {
-            const parsed = rawSessions
-              .map((session) =>
-                value['version'] === FILE_VERSION
-                  ? parseStoredSession(session)
-                  : value['version'] === LEGACY_ATTENTION_OR_SKIP_FILE_VERSION
-                    ? parseAttentionOrSkipStoredSession(session)
-                    : value['version'] === LEGACY_PROFILE_FILE_VERSION ||
-                        value['version'] === LEGACY_WORKSPACE_FILE_VERSION
-                      ? parsePreSkipStoredSession(session)
-                      : parseLegacyStoredSession(
-                          session,
-                          value['version'] === LEGACY_ADAPTER_FILE_VERSION,
-                        ),
-              )
-              .filter((session): session is StoredTerminalSession => Boolean(session))
-            sessions = parsed
-            if (parsed.length !== rawSessions.length) {
-              reportDiagnostic(onDiagnostic, {
-                kind: 'load-failed',
-                reason: 'invalid-schema',
-              })
-            }
-            migrated = value['version'] !== FILE_VERSION
-          } else {
-            reportDiagnostic(onDiagnostic, {
-              kind: 'load-failed',
-              reason: 'invalid-schema',
-            })
-          }
-        } else {
+        const parsedFile = parseSessionRegistryFile(value)
+        sessions = [...parsedFile.sessions]
+        if (parsedFile.ownerLineage) ownerLineage = parsedFile.ownerLineage
+        migrated = parsedFile.migrated
+        if (parsedFile.invalidSchema) {
           reportDiagnostic(onDiagnostic, {
             kind: 'load-failed',
             reason: 'invalid-schema',
@@ -264,7 +263,13 @@ export class TerminalSessionRegistry implements TerminalSessionStore {
         }
       }
     }
-    const registry = new TerminalSessionRegistry(host, file, sessions, onDiagnostic)
+    const registry = new TerminalSessionRegistry(
+      host,
+      file,
+      ownerLineage,
+      sessions,
+      onDiagnostic,
+    )
     if (migrated) {
       await registry
         .persist()
@@ -348,6 +353,8 @@ export class TerminalSessionRegistry implements TerminalSessionStore {
       if (restore.has(id)) continue
       const current = this.sessions.get(id)
       if (!current || !hostPathEquals(current.workspaceRoot, workspaceRoot)) continue
+      // ADR-020 / ADR-097: recovery skips never forget protected persistent SSH records.
+      if (isProtectedPersistentSsh(current)) continue
       previous.set(id, current)
       if (current.recoverySkipCount === 1) {
         applied.set(id, undefined)
@@ -591,6 +598,7 @@ export class TerminalSessionRegistry implements TerminalSessionStore {
     if (current && !hostPathEquals(current.workspaceRoot, workspaceRoot)) {
       return Promise.resolve()
     }
+    if (isProtectedPersistentSsh(current)) return Promise.resolve()
     this.forgotten.add(id)
     this.cancelIdentityRegistration(id)
     if (!current) return Promise.resolve()
@@ -661,6 +669,7 @@ export class TerminalSessionRegistry implements TerminalSessionStore {
     const stored = this.sessions.get(request.id)
     return Boolean(
       stored &&
+      !isProtectedPersistentSsh(stored) &&
       stored.providerId === request.providerId &&
       stored.profileId === request.profileId &&
       stored.launchRevision === request.launchRevision &&
@@ -706,12 +715,95 @@ export class TerminalSessionRegistry implements TerminalSessionStore {
       !this.sessions.has(request.replacementId) &&
       !this.forgotten.has(request.replacementId) &&
       stored?.harnessSessionId &&
+      !isProtectedPersistentSsh(stored) &&
       stored.providerId === request.providerId &&
       stored.profileId === request.profileId &&
       stored.launchRevision === request.launchRevision &&
       hostPathEquals(stored.workspaceRoot, request.workspaceRoot) &&
       hostPathEquals(stored.cwd, request.cwd),
     )
+  }
+
+  /** ADR-097 / ADR-012: exact surviving SSH reattachment requires host/workspace authority, not profile match. */
+  authorizePersistentReattach(request: AuthorizePersistentSshReattach): boolean {
+    return this.persistentStore.authorizeReattach(request)
+  }
+
+  protectedPersistentSshCount(): number {
+    return this.persistentStore.protectedCount()
+  }
+
+  getPersistentSession(id: string): PersistentTerminalSessionRecord | undefined {
+    return this.persistentStore.get(id)
+  }
+
+  listUnresolvedPersistentSsh(filter?: {
+    readonly hostId?: HostId | string
+    readonly workspaceRoot?: HostPath
+  }): readonly PersistentTerminalSessionRecord[] {
+    return this.persistentStore.listUnresolved(filter)
+  }
+
+  reservePersistentSshLaunch(
+    request: ReservePersistentSshLaunchRequest,
+  ): Promise<PersistentTerminalSessionRecord> {
+    return this.persistentStore.reserveLaunch(request)
+  }
+
+  cancelUnstartedPersistentSshLaunch(
+    id: string,
+    launchOperationId: string,
+  ): Promise<void> {
+    return this.persistentStore.cancelUnstartedLaunch(id, launchOperationId)
+  }
+
+  confirmPersistentSshCreated(
+    id: string,
+    launchOperationId: string,
+    remote: StoredPersistentSshRemote,
+  ): Promise<PersistentTerminalSessionRecord | undefined> {
+    return this.persistentStore.confirmCreated(id, launchOperationId, remote)
+  }
+
+  markPersistentSshLive(
+    id: string,
+    remote: StoredPersistentSshRemote,
+    expectedIncarnation: string,
+  ): Promise<PersistentTerminalSessionRecord | undefined> {
+    return this.persistentStore.markLive(id, remote, expectedIncarnation)
+  }
+
+  markPersistentSshUnknown(
+    id: string,
+    expectedIncarnation?: string,
+  ): Promise<PersistentTerminalSessionRecord | undefined> {
+    return this.persistentStore.markUnknown(id, expectedIncarnation)
+  }
+
+  markPersistentSshConfirmedLoss(
+    id: string,
+    outcome: PersistentSshLossOutcome,
+    expectedIncarnation?: string,
+  ): Promise<'removed' | 'updated' | 'ignored'> {
+    return this.persistentStore.markConfirmedLoss(id, outcome, expectedIncarnation)
+  }
+
+  requestPersistentSshTermination(
+    id: string,
+    stopOperationId: string,
+  ): Promise<PersistentTerminalSessionRecord | undefined> {
+    return this.persistentStore.requestTermination(id, stopOperationId)
+  }
+
+  completePersistentSshTermination(
+    id: string,
+    expectedIncarnation?: string,
+  ): Promise<boolean> {
+    return this.persistentStore.completeTermination(id, expectedIncarnation)
+  }
+
+  abandonPersistentSsh(id: string, expectedIncarnation?: string): Promise<boolean> {
+    return this.persistentStore.completeTermination(id, expectedIncarnation)
   }
 
   async rename(
@@ -797,8 +889,9 @@ export class TerminalSessionRegistry implements TerminalSessionStore {
 
   private persist(beforeWrite?: () => void): Promise<void> {
     const snapshot: StoredFile = {
-      version: FILE_VERSION,
-      sessions: [...this.sessions.values()].slice(-MAX_SESSIONS),
+      version: TERMINAL_SESSION_FILE_VERSION,
+      ownerLineage: this.lineage,
+      sessions: trimStoredSessions([...this.sessions.values()], MAX_SESSIONS),
     }
     const write = this.pendingWrite
       .catch(() => undefined)
@@ -817,9 +910,19 @@ export class TerminalSessionRegistry implements TerminalSessionStore {
 
   private publishedSession(session: StoredTerminalSession): OwnedTerminalSession {
     const pending = this.pendingNames.get(session.id)
+    const { persistence, ...base } = session
+    const summary = toTerminalPersistenceSummary(persistence)
+    const publishedBase: OwnedTerminalSession = {
+      ...base,
+      ...(summary ? { persistence: summary } : {}),
+    }
     return pending
-      ? { ...session, customName: pending.customName, nameRevision: pending.nameRevision }
-      : { ...session }
+      ? {
+          ...publishedBase,
+          customName: pending.customName,
+          nameRevision: pending.nameRevision,
+        }
+      : publishedBase
   }
 
   private publishObservation(): void {

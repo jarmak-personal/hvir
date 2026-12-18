@@ -747,24 +747,7 @@ describe('PtySupervisor', () => {
     expect(spawnPty).toHaveBeenCalledTimes(2)
   })
 
-  it('reports one exit when an SSH PTY closes without exit-status', async () => {
-    const channel = Object.assign(new EventEmitter(), {
-      close: vi.fn(() => channel.emit('close')),
-      setWindow: vi.fn(),
-      write: vi.fn(),
-    })
-    const terminalClient = Object.assign(new EventEmitter(), {
-      connect: vi.fn(() => queueMicrotask(() => terminalClient.emit('ready'))),
-      exec: vi.fn(
-        (
-          _command: string,
-          _options: unknown,
-          callback: (error: Error | undefined, value: unknown) => void,
-        ) => callback(undefined, channel),
-      ),
-      end: vi.fn(() => terminalClient.emit('close')),
-      destroy: vi.fn(() => terminalClient.emit('close')),
-    })
+  it('routes persistent SshHost spawns through persistentTerminals without falling back to raw spawnPty', async () => {
     const primaryClient = Object.assign(new EventEmitter(), {
       end: vi.fn(() => primaryClient.emit('close')),
       destroy: vi.fn(() => primaryClient.emit('close')),
@@ -778,9 +761,15 @@ describe('PtySupervisor', () => {
         identityFiles: [],
       },
       prompter: { prompt: () => Promise.resolve(undefined) },
-      clientFactory: () => terminalClient as unknown as Client,
     })
     vi.spyOn(host, 'defaultShell').mockResolvedValue('/bin/sh')
+    vi.spyOn(host, 'exec').mockResolvedValue({
+      code: 0,
+      signal: null,
+      stdout: 'HVIR_TMUX_MISSING\n',
+      stderr: '',
+    })
+    const rawSpawnSpy = vi.spyOn(host, 'spawnPty')
     const internals = host as unknown as { state: 'connected'; client: Client }
     internals.state = 'connected'
     internals.client = primaryClient as unknown as Client
@@ -788,21 +777,24 @@ describe('PtySupervisor', () => {
     const onExit = vi.fn()
     supervisor.onExit(onExit)
 
-    await supervisor.spawn({
-      host,
-      provider: plainShellProvider,
-      cwd: hostPath(host.hostId, '/project'),
-      ownerId: OWNER_ID,
-      sessionId: 'remote-close',
-    })
-    channel.emit('close')
-    channel.emit('exit', 7)
-
-    expect(onExit).toHaveBeenCalledOnce()
-    expect(onExit).toHaveBeenCalledWith(expect.objectContaining({ id: 'remote-close' }), {
-      exitCode: 255,
-      signal: undefined,
-    })
+    await expect(
+      supervisor.spawn({
+        host,
+        provider: plainShellProvider,
+        cwd: hostPath(host.hostId, '/project'),
+        ownerId: OWNER_ID,
+        sessionId: 'remote-close',
+        persistent: {
+          ownerLineage: 'test-lineage',
+          launchOperationId: 'op-1',
+          incarnation: 'inc-1',
+          reserveBeforeDispatch: () => Promise.resolve(),
+          confirmCreated: () => Promise.resolve({ terminationPending: false }),
+        },
+      }),
+    ).rejects.toThrow(/tmux/i)
+    expect(rawSpawnSpy).not.toHaveBeenCalled()
+    expect(onExit).not.toHaveBeenCalled()
     await host.dispose()
   })
 

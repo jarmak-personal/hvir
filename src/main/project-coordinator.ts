@@ -52,7 +52,7 @@ export interface ProjectCleanupPort {
   revokeWorkspace(root: HostPath): Promise<void>
   closeWorkspaceWebPanes(root: HostPath): Promise<void>
   workspaceTerminalIds(root: HostPath): readonly string[]
-  closeWorkspaceTerminals(root: HostPath): void
+  closeWorkspaceTerminals(root: HostPath): void | Promise<void>
   forgetWorkspaceSessions(root: HostPath): Promise<void>
 }
 

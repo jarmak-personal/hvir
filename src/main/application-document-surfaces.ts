@@ -1,7 +1,7 @@
 import { TerminalCommandHandoffOwner } from './terminal/command-handoff-owner'
 import type { LiveSessionMetadataSources } from './terminal/live-session-metadata'
 import type { ProjectHostCatalog } from './project-host/project-host-catalog'
-import type { PtySupervisor } from './pty/pty-supervisor'
+import type { PtyAgentEnvironmentRegistrar } from './pty/pty-contract'
 import { localPath } from '../shared/host-path'
 import type { WorkbenchRuntime } from './workbench-runtime'
 import type { RendererResourceScopes } from './renderer-resource-scopes'
@@ -25,7 +25,7 @@ export function installDocumentSurfaces(
   start: (
     sources: LiveSessionMetadataSources,
     hosts: ProjectHostCatalog,
-    ptys: PtySupervisor,
+    ptys: PtyAgentEnvironmentRegistrar,
   ) => Promise<void>
 } {
   const htmlPreviews = runtime.own(

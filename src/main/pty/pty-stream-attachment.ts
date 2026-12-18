@@ -1,4 +1,4 @@
-import type { HarnessTelemetry } from '../../shared'
+import type { HarnessTelemetry, PersistentTerminalDetachedReason } from '../../shared'
 import type { Disposer, PtyExit, PtyProcess } from '../project-host/project-host'
 import type { PtyStreamHandlers } from './pty-contract'
 
@@ -8,6 +8,9 @@ const MAX_INITIAL_REPLAY_LENGTH = 256 * 1024
 export class PtyStreamAttachment {
   private readonly dataListeners = new Set<(data: string) => void>()
   private readonly exitListeners = new Set<(exit: PtyExit) => void>()
+  private readonly detachListeners = new Set<
+    (reason: PersistentTerminalDetachedReason) => void
+  >()
   private readonly telemetryListeners = new Set<
     (telemetry: HarnessTelemetry | undefined) => void
   >()
@@ -45,6 +48,7 @@ export class PtyStreamAttachment {
   attach(handlers: PtyStreamHandlers): Disposer {
     if (handlers.onData) this.dataListeners.add(handlers.onData)
     if (handlers.onExit) this.exitListeners.add(handlers.onExit)
+    if (handlers.onDetached) this.detachListeners.add(handlers.onDetached)
     if (handlers.onTelemetry) this.telemetryListeners.add(handlers.onTelemetry)
     if (handlers.onData && this.replayPending) {
       this.replayPending = false
@@ -56,12 +60,17 @@ export class PtyStreamAttachment {
     return () => {
       if (handlers.onData) this.dataListeners.delete(handlers.onData)
       if (handlers.onExit) this.exitListeners.delete(handlers.onExit)
+      if (handlers.onDetached) this.detachListeners.delete(handlers.onDetached)
       if (handlers.onTelemetry) this.telemetryListeners.delete(handlers.onTelemetry)
     }
   }
 
   publishExit(exit: PtyExit): void {
     for (const listener of this.exitListeners) listener(exit)
+  }
+
+  publishDetached(reason: PersistentTerminalDetachedReason): void {
+    for (const listener of this.detachListeners) listener(reason)
   }
 
   publishTelemetry(telemetry: HarnessTelemetry | undefined): void {
@@ -86,6 +95,7 @@ export class PtyStreamAttachment {
   private clearListeners(): void {
     this.dataListeners.clear()
     this.exitListeners.clear()
+    this.detachListeners.clear()
     this.telemetryListeners.clear()
   }
 
