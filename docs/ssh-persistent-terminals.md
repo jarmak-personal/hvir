@@ -103,7 +103,7 @@ export interface ProjectHost {
 | `create(spec, signal)` | Accepts durable `launchOperationId`, `ownerLineage`, `terminalId`, `incarnation`, provider-composed `file`/`args`, per-session `env`/`unsetEnv`/`pathPrefix`, `cwd`, and initial `cols`/`rows`. Persists in-memory `@hvir_*` markers on the new session. Returns `{ serverPid, serverStartTime, sessionId, paneId, panePid }` or throws/returns uncertain outcome if transport drops after dispatch. Cancellation before remote dispatch aborts cleanly; cancellation after dispatch does not silently destroy an unacknowledged session (reconciled by `#1083`). |
 | `queryByLaunchOp(launchOperationId, signal)` | Queries isolated server `list-sessions` for exact `@hvir_owner_lineage` + `@hvir_launch_op` to reconcile lost create acknowledgements without launching a duplicate. |
 | `queryExact(target, signal)` | Validates exact `(serverPid, serverStartTime, sessionId, paneId, incarnation)` and returns `{ status: 'live' \| 'exited' \| 'absent' \| 'mismatch' \| 'unreachable', exitCode?, signal?, title?, alternateScreen?, historySize?, historyLimit? }`. Never creates or respawns a session. |
-| `attach(target, opts, signal)` | Atomically verifies incarnation via `if-shell -t <session_id> -F`, performs bounded pre-attach scrollback capture (`capture-pane -t <pane_id> -p -e -J -S -2000 -E -1`), and opens the ordinary `tmux attach-session` PTY attachment stream. Returns a `PersistentTerminalAttachment` carrying `{ hydration, metadata, pty }` where `detach()` closes only the SSH attachment channel (leaving the remote tmux session alive) and `onDetached` is distinct from `onRemoteExit`. Cancellation or stale completion detaches only its own channel. |
+| `attach(target, opts, signal)` | Atomically verifies incarnation via `if-shell -t <session_id> -F` and opens the ordinary `tmux attach-session` PTY channel first while pausing/buffering incoming attach bytes (`<= 128 KiB`); once registered, runs one atomic single-turn control sequence (`display-message` metadata + `capture-pane -t <pane_id> -p -e -J -S -2000 -E -1` + `refresh-client -t <client_tty>`). Returns a `PersistentTerminalAttachment` carrying `{ hydration, metadata, pty }` where `detach()` closes only the SSH attachment channel (leaving the remote tmux session alive) and `onDetached` is distinct from `onRemoteExit`. Cancellation or stale completion detaches only its own channel. |
 | `terminateExact(target, signal)` | Atomically verifies `(serverPid, serverStartTime, sessionId, incarnation)` via `if-shell -t <session_id> -F` and executes `kill-session -t <session_id>`. Returns `'terminated' \| 'already-absent' \| 'mismatch' \| 'uncertain'`. Never kills a mismatched incarnation or unrelated session. |
 
 ### Main-owned terminal-lifecycle publisher and subscriber leaf contract
@@ -163,7 +163,9 @@ rendering strictly behind `libghostty` ([ADR-086](adr/ADR-086-native-terminal-st
 
 Applied once at isolated server creation (before attaching clients):
 
-- `default-terminal tmux-256color`
+- `default-terminal` set to the probed remote terminfo: `tmux-256color`, falling back to
+  `xterm-256color` when `tmux-256color` is absent from remote terminfo, and failing closed
+  with an actionable refusal when neither exists
 - `terminal-features`: append `,xterm-256color:RGB`, `,xterm-256color:extkeys`,
   `,xterm-256color:hyperlinks`, `,xterm-256color:clipboard`, `,xterm-256color:sync`
 - `terminal-overrides`: append `,xterm-256color:smcup@:rmcup@` (keeps outer `libghostty` on
@@ -189,13 +191,17 @@ Applied once at isolated server creation (before attaching clients):
    allocates a fresh `libghostty` state in `NativeTerminalSessions` (bound to that attachment
    generation) and disposes it when the attachment detaches, without terminating the remote
    tmux session. Native-host crash containment remains unchanged under ADR-086.
-2. **Pre-attach bounded scrollback capture (`#1082`):** Before opening the live attachment
-   stream, the SSH backend captures normal-screen scrollback strictly above the visible
-   viewport: `capture-pane -t <pane_id> -p -e -J -S -2000 -E -1`, capped at **2,000 lines** and
-   **1 MiB UTF-8 bytes** with a **10-second** control timeout, plus current pane metadata
-   (`historySize`, `historyLimit`, `alternateScreen`, `paneTitle`, `paneDead`,
-   `paneDeadStatus`, `paneDeadSignal`). If scrollback exceeds the capture cap or `history-limit`,
-   `historyTruncated: true` is reported explicitly without implying process loss.
+2. **Overlap-safe attach + atomic scrollback capture (`#1082`):** To eliminate an unguarded
+   pre-attach capture gap where burst output produced between capture and attach could be
+   silently omitted, the SSH backend opens the atomically incarnation-checked
+   `tmux attach-session` PTY channel **first** while holding incoming attach bytes in a
+   bounded local pre-hydration buffer (**128 KiB**). Once the attachment client registers on
+   the isolated server, one atomic single-turn tmux control command collects authoritative
+   pane metadata (`historySize`, `historyLimit`, `alternateScreen`, `paneTitle`, `paneDead`,
+   `paneDeadStatus`, `paneDeadSignal`), captures normal-screen scrollback strictly above the
+   visible viewport (`capture-pane -t <pane_id> -p -e -J -S -2000 -E -1`, capped at **2,000
+   lines** and **1 MiB UTF-8 bytes**, **10-second** control timeout), and issues
+   `refresh-client -t <client_tty>` in the same tmux server turn.
 3. **Main-owned hydration phase (`#1086`):** `NativeTerminalSessions` feeds the captured
    scrollback into the fresh native state under explicit **hydration provenance** (appending
    enough line breaks to push hydrated history above the initial viewport):
@@ -204,17 +210,22 @@ Applied once at isolated server creation (before attaching clients):
      remote PTY.
    - **Effect policy (ADR-089, ADR-035):** `NativeTerminalEffectPolicy` suppresses all
      transient side effects (OSC 52 clipboard writes, BEL, OSC 9 notifications) during
-     hydration regardless of transport liveness, while seeding latest retained title metadata
-     from `paneTitle` / parsed title effects.
+     hydration regardless of transport liveness, while still seeding latest retained title
+     metadata from `paneTitle` / parsed title effects.
    - **No input admission during hydration:** User input and paste remain rejected until live
      attachment admission succeeds.
-4. **Live stream transition:** Once hydration finishes its native feed IO fence, the live
-   `tmux attach-session` stream connects. With `smcup@:rmcup@`, `tmux attach-session` emits
-   `\x1b[H\x1b[2J` (clearing only the visible viewport, preserving hydrated scrollback above)
-   and repaints the current normal or alternate screen, cursor, active modes, and live title,
-   and sends live DA capability queries that `libghostty` answers normally under live reply
-   dispatch. Any fresh output arriving concurrently in the remote pane is reflected seamlessly
-   by tmux's live stream without duplicating visible rows.
+4. **Live stream transition and bounded burst behavior:** Once hydration finishes its native
+   feed IO fence, the buffered and live `tmux attach-session` stream is released. With
+   `smcup@:rmcup@`, `tmux attach-session` emits `\x1b[H\x1b[2J` (clearing only the visible
+   viewport, preserving hydrated scrollback above) and repaints the current normal or
+   alternate screen, cursor, active modes, and live title, while live DA capability queries
+   are answered normally under live reply dispatch. Brief concurrent lines scrolled during the
+   attach handshake may overlap at the scrollback seam without corrupting the repainted
+   viewport. Under extreme concurrent bursts exceeding tmux's `history-limit` (5,000 lines),
+   the hydration capture cap (2,000 lines / 1 MiB UTF-8), or the 128 KiB local pre-hydration
+   buffer, older excess scrollback is bounded/truncated and explicitly disclosed via
+   `historyTruncated: true` without implying process exit or claiming an unbounded zero-loss
+   transcript.
 5. **Backpressure and remote progress:** `PtyTerminalOutput` retains its `128 KiB` per-session
    and `1 MiB` active budgets with `pause()`/`resume()` on the SSH attachment channel. Live
    qualification proved that even with an attached client's PTY master completely unread
@@ -449,7 +460,7 @@ or `kill-session`.
 
 | Consumer | Accepted contract handoff |
 | --- | --- |
-| `#1082` — SSH backend | Minimum `tmux >= 3.4`; explicit discovery (`PATH`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`); `/tmp/hvir-<uid>/tmux.sock` (`0700` verified dir); `ProjectHost.persistentTerminals?: PersistentTerminalPort` (`undefined` on `LocalHost`); private SSH collaborator; `if-shell -t <id> -F` single-concat exact incarnation check; `capture-pane -p -e -J -S -2000 -E -1` (`<= 1 MiB`, `10 s` timeout); server options including `smcup@:rmcup@`, `window-size latest`, `extended-keys always` (`csi-u`), `remain-on-exit on`; `SPAWN_PTY_BAN` extension to `persistentTerminals` |
+| `#1082` — SSH backend | Minimum `tmux >= 3.4`; explicit discovery (`PATH`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`); probed `default-terminal` (`tmux-256color`, fallback `xterm-256color`, fail closed if neither); `/tmp/hvir-<uid>/tmux.sock` (`0700` verified dir); `ProjectHost.persistentTerminals?: PersistentTerminalPort` (`undefined` on `LocalHost`); private SSH collaborator; `if-shell -t <id> -F` single-concat exact incarnation check; attach-first (`<= 128 KiB` pre-hydration buffer) + atomic `capture-pane -p -e -J -S -2000 -E -1 \; refresh-client` (`<= 1 MiB`, `10 s` timeout, explicit `historyTruncated`); server options including `smcup@:rmcup@`, `window-size latest`, `extended-keys always` (`csi-u`), `remain-on-exit on`; `SPAWN_PTY_BAN` extension to `persistentTerminals` |
 | `#1083` — Lifecycle & registry | Registry v7 schema; `128` protected SSH cap inside `MAX_SESSIONS = 500`; durable `launching` and `termination-pending` before dispatch; lost-ack reconciliation via `@hvir_launch_op`; detach-vs-terminate across app exit, renderer loss, ADR-020/023/033, and project/host removal; profile-independent live attach vs confirmed-loss provider recovery; `terminal-lifecycle-contract.ts` + `terminal-lifecycle-publication.ts`; `AgentApplicationRuntime` leaf-port wiring conversion and ESLint direction rule |
 | `#1084` — Terminal & Sessions UI | Distinct states (`attached`, `attaching`, `detached`/`unknown`, `confirmed-exited`/`confirmed-absent`, `termination-pending`); no distributed conflict takeover UI (`window-size latest` + single-lineage); coalesced reconnect commands; passive Sessions zero-demand rule; explicit `SessionsCommandPort` reconnect, single-target materialization/Interact, and unresolved termination resolution; opaque handles only (no raw tmux targets, socket paths, or incarnation strings in renderer/DOM/logs) |
 | `#1085` — `hvir-agent` bridge | ADR-099 stable lineage-scoped `PATH` prefix + `HVIR_AGENT_DISCOVERY` pointer; Rust client bounded discovery-file resolution; explicit preparation demand matrix (including reconnect/startup and Off->On without process restart, excluding passive observation); per-session `RemoteClientCache` leases within 3-revision / 48-MiB / 16-MiB / 64-entry bounds; lifecycle-contract subscription & reverse-direction ESLint enforcement |

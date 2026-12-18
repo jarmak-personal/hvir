@@ -3,6 +3,7 @@
 > Lifecycle: Partially superseded
 > Supersedes: [ADR-014](ADR-014-modular-monolith-ownership.md) | partial | Expiry and removal metadata requirement for the named terminal-runtime.ts 600-line non-growth cap.
 > Superseded by: [ADR-086](ADR-086-native-terminal-state-and-presentation.md) | partial | Renderer-only OSC 52 parsing, decoding, and forwarding through TerminalRuntime.
+> Superseded by: [ADR-098](ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Liveness-only gating of OSC 52 clipboard writes during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes even while the attachment transport is live; bounded live OSC 52 text writes, strict refusal of OSC 52 reads, main clipboard authority, and local behavior remain unchanged.
 
 ## Context
 

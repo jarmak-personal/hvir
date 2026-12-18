@@ -1,11 +1,14 @@
 # ADR-098: Persistent SSH attachment hydration, native terminal effects, attention, and image leases
 
 > Lifecycle: Active
+> Supersedes: [ADR-009](ADR-009-hierarchical-attention.md) | partial | Idle-after-submission Ready timing during persistent SSH detachment: detached transport silence pauses the idle timer without raising Ready while offline, and application restart drops unavailable in-memory turn evidence; submission boundaries, focus clearing, signal priority, parent/OS rollups, and local attention remain unchanged.
 > Supersedes: [ADR-019](ADR-019-working-output-is-not-actionable-attention.md) | partial | Unqualified silence-to-Ready timing during persistent SSH detachment: detached transport silence neither completes an armed turn nor asserts live Working progress, and restart drops unavailable turn evidence; local attention, submission boundaries, focus clearing, and rollups remain unchanged.
 > Supersedes: [ADR-026](ADR-026-explicit-ssh-image-paste.md) | partial | Renderer-scoped workspace lease removing already-inserted SSH staged images on renderer revocation, disconnect cleanup, or application shutdown only for surviving persistent SSH sessions; explicit gesture, RemoteImagePasteCoordinator ownership, private storage, 24-hour and per-host 16-image/64-MiB caps, eventual-cleanup limitation, and local fallback remain unchanged.
+> Supersedes: [ADR-035](ADR-035-bounded-osc52-clipboard-write.md) | partial | Liveness-only gating of OSC 52 clipboard writes during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes even while the attachment transport is live; bounded live OSC 52 text writes, strict refusal of OSC 52 reads, main clipboard authority, and local behavior remain unchanged.
 > Supersedes: [ADR-086](ADR-086-native-terminal-state-and-presentation.md) | partial | One native terminal state per process lifetime only for persistent SSH sessions: each SSH attachment generation allocates a fresh native libghostty state with bounded pre-attach normal-screen scrollback hydration; native-host crash containment, sole engine ownership, and local state lifetimes remain unchanged.
 > Supersedes: [ADR-088](ADR-088-native-terminal-input-and-reply-completion.md) | partial | Unconditional dispatch of drained parser replies to the captured PTY writer only during main-owned persistent SSH hydration feeds, which drain and discard historical replies before switching to live reply dispatch.
 > Supersedes: [ADR-089](ADR-089-native-terminal-effect-authority.md) | partial | Liveness-only gating of transient native effects only during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes and BEL/OSC 9 attention while permitting latest title metadata retention before live attachment output begins.
+> Supersedes: [ADR-096](ADR-096-native-terminal-cutover.md) | partial | Prohibition on reconstructing terminal state from partial output only for bounded pre-attach normal-screen scrollback hydration into a fresh native libghostty state on persistent SSH reattachment to a surviving remote tmux process; sole libghostty engine ownership, verified packaging, and no crash reconstruction after native-host loss remain unchanged.
 
 ## Context
 
@@ -27,8 +30,10 @@ renderer-scoped workspace lease that cleared files on renderer revocation or app
 ### Ordinary tmux attachment and bounded scrollback hydration
 
 Persistent SSH terminals use ordinary `tmux attach-session` (not control mode) with the
-isolated server configured for `default-terminal tmux-256color`, `terminal-features` enabling
-`RGB`, `extkeys`, `hyperlinks`, `clipboard`, and `sync` for `xterm-256color`, `terminal-overrides`
+isolated server configured for `default-terminal` set to the probed remote terminfo
+(`tmux-256color`, falling back to `xterm-256color` when `tmux-256color` is absent, and failing
+closed with an actionable refusal when neither exists), `terminal-features` enabling `RGB`,
+`extkeys`, `hyperlinks`, `clipboard`, and `sync` for `xterm-256color`, `terminal-overrides`
 disabling outer `smcup@:rmcup@` so `libghostty` stays on its native normal screen for
 scrollback, selection, links, and search, `allow-passthrough on`, `set-clipboard on`,
 `extended-keys always` with `extended-keys-format csi-u`, `focus-events on`, `set-titles on`
@@ -42,16 +47,24 @@ remain unchanged under [ADR-086](ADR-086-native-terminal-state-and-presentation.
 [ADR-096](ADR-096-native-terminal-cutover.md); this decision does not authorize reconstructing
 native state after a utility-host crash.
 
-Before exposing the live `tmux attach-session` stream, the SSH persistence backend captures
-bounded normal-screen scrollback above the visible viewport
-(`capture-pane -t <pane_id> -p -e -J -S -2000 -E -1`, capped at 2,000 lines and 1 MiB UTF-8)
-together with authoritative pane metadata (`#{history_size}`, `#{history_limit}`,
-`#{alternate_on}`, `#{pane_title}`, `#{pane_dead}`, `#{pane_dead_status}`,
-`#{pane_dead_signal}`). Hydration feeds that bounded scrollback into the fresh native state so
-it scrolls above the viewport, followed by the live `tmux attach-session` stream which clears
-only the visible viewport (`\x1b[H\x1b[2J`) and repaints the current normal or alternate screen,
-cursor, and active modes without duplicating visible lines. History truncation or capture
-unavailability is reported explicitly and never implies process exit.
+To avoid an unguarded pre-attach capture gap where burst output produced between capture and
+attachment could be silently omitted, the SSH persistence backend opens the atomically
+incarnation-checked `tmux attach-session` PTY channel first while holding incoming attach bytes
+in a bounded local pre-hydration buffer (`128 KiB`). Once the client registers on the isolated
+server, one atomic single-turn tmux control invocation collects pane metadata
+(`#{history_size}`, `#{history_limit}`, `#{alternate_on}`, `#{pane_title}`, `#{pane_dead}`,
+`#{pane_dead_status}`, `#{pane_dead_signal}`), captures bounded normal-screen scrollback above
+the visible viewport (`capture-pane -t <pane_id> -p -e -J -S -2000 -E -1`, capped at 2,000
+lines and 1 MiB UTF-8), and issues `refresh-client -t <client_tty>` in the same tmux server
+turn. Hydration feeds that bounded scrollback into the fresh native state so it scrolls above
+the viewport, followed by releasing the buffered and live `tmux attach-session` stream, which
+clears only the visible viewport (`\x1b[H\x1b[2J`) and repaints the current normal or alternate
+screen, cursor, and active modes without corrupting the viewport. Under extreme concurrent
+bursts exceeding tmux's 5,000-line `history-limit`, the 2,000-line / 1 MiB capture cap, or the
+128 KiB local pre-hydration buffer, older scrollback is bounded/truncated and disclosed
+explicitly via `historyTruncated` (never claiming an unbounded zero-loss transcript or implying
+process exit); brief concurrent lines scrolled during the attach handshake may overlap at the
+scrollback boundary without corrupting the repainted viewport.
 
 ### Main-owned hydration provenance and backpressure
 

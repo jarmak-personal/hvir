@@ -171,6 +171,7 @@ worktree orchestrator.
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-019](adr/ADR-019-working-output-is-not-actionable-attention.md) | partial | Classifying ongoing post-submission output as actionable new-output attention.
 > Superseded by: [ADR-053](adr/ADR-053-local-agent-workbench-access.md) | partial | Terminal-only attention vocabulary: add separate quiet report attention, cleared by viewing that report.
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Idle-after-submission Ready timing during persistent SSH detachment: detached transport silence pauses the idle timer without raising Ready while offline, and application restart drops unavailable in-memory turn evidence; submission boundaries, focus clearing, signal priority, parent/OS rollups, and local attention remain unchanged.
 
 Terminal focus is the single clearing rule; workspace/project and OS surfaces only aggregate
 the appropriate unseen child attention.
@@ -428,6 +429,7 @@ changing navigation width, or overriding reduced-motion preferences.
 > Lifecycle: Partially superseded
 > Supersedes: [ADR-014](adr/ADR-014-modular-monolith-ownership.md) | partial | Expiry and removal metadata requirement for the named terminal-runtime.ts 600-line non-growth cap.
 > Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Renderer-only OSC 52 parsing, decoding, and forwarding through TerminalRuntime.
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Liveness-only gating of OSC 52 clipboard writes during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes even while the attachment transport is live; bounded live OSC 52 text writes, strict refusal of OSC 52 reads, main clipboard authority, and local behavior remain unchanged.
 
 A live terminal may place bounded, decoded OSC 52 text on the application-host clipboard without
 receiving any read access; valid text remains exact and main independently validates IPC authority
@@ -987,9 +989,10 @@ and selects them without changing packaged cutover or runtime ownership.
 
 ### [ADR-096 — Native terminal as the sole engine](adr/ADR-096-native-terminal-cutover.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Retention of the web engine as a compatibility route.
 > Supersedes: [ADR-095](adr/ADR-095-native-terminal-development-setup.md) | partial | Legacy development command and packaged engine selection.
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Prohibition on reconstructing terminal state from partial output only for bounded pre-attach normal-screen scrollback hydration into a fresh native libghostty state on persistent SSH reattachment to a surviving remote tmux process; sole libghostty engine ownership, verified packaging, and no crash reconstruction after native-host loss remain unchanged.
 
 Use one native terminal engine with verified package assets and package-level rollback.
 
@@ -1012,11 +1015,14 @@ separate detach-versus-termination lifetimes, and zero local tmux dependency. Se
 ### [ADR-098 — Persistent SSH attachment hydration, native terminal effects, attention, and image leases](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md)
 
 > Lifecycle: Active
+> Supersedes: [ADR-009](adr/ADR-009-hierarchical-attention.md) | partial | Idle-after-submission Ready timing during persistent SSH detachment: detached transport silence pauses the idle timer without raising Ready while offline, and application restart drops unavailable in-memory turn evidence; submission boundaries, focus clearing, signal priority, parent/OS rollups, and local attention remain unchanged.
 > Supersedes: [ADR-019](adr/ADR-019-working-output-is-not-actionable-attention.md) | partial | Unqualified silence-to-Ready timing during persistent SSH detachment: detached transport silence neither completes an armed turn nor asserts live Working progress, and restart drops unavailable turn evidence; local attention, submission boundaries, focus clearing, and rollups remain unchanged.
 > Supersedes: [ADR-026](adr/ADR-026-explicit-ssh-image-paste.md) | partial | Renderer-scoped workspace lease removing already-inserted SSH staged images on renderer revocation, disconnect cleanup, or application shutdown only for surviving persistent SSH sessions; explicit gesture, RemoteImagePasteCoordinator ownership, private storage, 24-hour and per-host 16-image/64-MiB caps, eventual-cleanup limitation, and local fallback remain unchanged.
+> Supersedes: [ADR-035](adr/ADR-035-bounded-osc52-clipboard-write.md) | partial | Liveness-only gating of OSC 52 clipboard writes during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes even while the attachment transport is live; bounded live OSC 52 text writes, strict refusal of OSC 52 reads, main clipboard authority, and local behavior remain unchanged.
 > Supersedes: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | One native terminal state per process lifetime only for persistent SSH sessions: each SSH attachment generation allocates a fresh native libghostty state with bounded pre-attach normal-screen scrollback hydration; native-host crash containment, sole engine ownership, and local state lifetimes remain unchanged.
 > Supersedes: [ADR-088](adr/ADR-088-native-terminal-input-and-reply-completion.md) | partial | Unconditional dispatch of drained parser replies to the captured PTY writer only during main-owned persistent SSH hydration feeds, which drain and discard historical replies before switching to live reply dispatch.
 > Supersedes: [ADR-089](adr/ADR-089-native-terminal-effect-authority.md) | partial | Liveness-only gating of transient native effects only during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes and BEL/OSC 9 attention while permitting latest title metadata retention before live attachment output begins.
+> Supersedes: [ADR-096](adr/ADR-096-native-terminal-cutover.md) | partial | Prohibition on reconstructing terminal state from partial output only for bounded pre-attach normal-screen scrollback hydration into a fresh native libghostty state on persistent SSH reattachment to a surviving remote tmux process; sole libghostty engine ownership, verified packaging, and no crash reconstruction after native-host loss remain unchanged.
 
 Ordinary `tmux attach-session` plus bounded normal-screen scrollback hydration feeds a fresh
 native `libghostty` state per SSH attachment generation under main-owned hydration provenance,
