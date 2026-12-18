@@ -15,6 +15,7 @@ import {
   spawnPersistentShell,
   startParentChildTickWorkload,
   stopTickWorkload,
+  terminateAndUntrackIfConfirmed,
   waitUntil,
   withDeadline,
   type PersistenceStack,
@@ -326,8 +327,11 @@ export async function verifyRealHostTerminalFidelity(
     }
   } catch (error) {
     console.error(`[real-host:ssh] fidelity stage failed (${stage})`)
-    await stack.coordinator.terminate(spawned.id, workspaceRoot).catch(() => undefined)
-    untrackOwnedSession(spawned.id)
+    await terminateAndUntrackIfConfirmed({
+      terminate: (id) => stack.coordinator.terminate(id, workspaceRoot),
+      id: spawned.id,
+      untrackOwnedSession,
+    })
     throw error
   }
 }
@@ -399,8 +403,11 @@ export async function verifyLogoutPolicySurvival(options: {
   } finally {
     if (currentHost.connectionState === 'connected') {
       await stopTickWorkload(currentHost, workload).catch(() => undefined)
-      await stack.coordinator.terminate(spawned.id, workspaceRoot).catch(() => undefined)
-      untrackOwnedSession(spawned.id)
+      await terminateAndUntrackIfConfirmed({
+        terminate: (id) => stack.coordinator.terminate(id, workspaceRoot),
+        id: spawned.id,
+        untrackOwnedSession,
+      })
     }
   }
 }

@@ -25,9 +25,15 @@ import {
 } from './real-host-ssh-base-exercises.mts'
 import {
   REAL_HOST_SSH_BASE_PHASES,
+  REAL_HOST_SSH_CLEANUP_RESERVE_MS,
+  REAL_HOST_SSH_DEFAULT_PHASE_TIMEOUT_MS,
+  REAL_HOST_SSH_RUN_DEADLINE_MS,
+  RealHostPhaseTimeoutError,
   createRealHostSshFailureEvidence,
   initialPersistenceEvidence,
   readRealHostSshConfiguration,
+  runWithPhaseDeadline,
+  selectCleanupFailureOutcome,
   writeRealHostSshFailureEvidence,
   writeRealHostSshResultEvidence,
   type RealHostSshConfiguration,
@@ -62,6 +68,8 @@ interface AcceptanceState {
   phase: RealHostSshPhase
   interrupted: boolean
   readonly startedAt: number
+  readonly runDeadlineAtMs: number
+  readonly runAbort: AbortController
   readonly completed: { phase: RealHostSshPhase; durationMs: number }[]
   readonly resources: MutableResources
   readonly supervisor: PtySupervisor
@@ -167,6 +175,8 @@ async function runConfiguredAcceptance(
     phase: 'configuration',
     interrupted: false,
     startedAt: performance.now(),
+    runDeadlineAtMs: Date.now() + REAL_HOST_SSH_RUN_DEADLINE_MS,
+    runAbort: new AbortController(),
     completed: [],
     resources: {
       rootRegistered: false,
@@ -185,6 +195,7 @@ async function runConfiguredAcceptance(
   let failure: RealHostSshFailureEvidence | undefined
   const interrupt = (): void => {
     state.interrupted = true
+    state.runAbort.abort(new Error('Real-host SSH acceptance was interrupted'))
     state.supervisor.disposeSessions()
     void host?.dispose().catch(() => undefined)
   }
@@ -212,12 +223,26 @@ async function runConfiguredAcceptance(
 
     await exerciseRealHost(configuration, host, state, inlinePrivateKey, passphrase)
   } catch (error) {
-    failure = captureFailure(state, host, classifyFailure(state, error))
+    if (error instanceof RealHostCleanupBlockedError) {
+      const primaryFailurePhase = error.primaryError
+        ? (error.primaryPhase ?? state.phase)
+        : undefined
+      const primaryFailureReason = error.primaryError
+        ? classifyFailure(state, error.primaryError)
+        : undefined
+      state.phase = 'cleanup'
+      failure = captureFailure(state, host, 'cleanup-blocked', {
+        primaryFailurePhase,
+        primaryFailureReason,
+      })
+    } else {
+      failure = captureFailure(state, host, classifyFailure(state, error))
+    }
   } finally {
     state.phase = 'cleanup'
     const cleanupStartedAt = performance.now()
     try {
-      await cleanupAcceptance(host, state)
+      await withTimeout(cleanupAcceptance(host, state), REAL_HOST_SSH_CLEANUP_RESERVE_MS)
       if (!failure) {
         state.completed.push({
           phase: 'cleanup',
@@ -228,12 +253,30 @@ async function runConfiguredAcceptance(
         )
       }
     } catch {
-      failure = captureFailure(state, host, 'cleanup-failed')
+      const merged = selectCleanupFailureOutcome({
+        existingFailure: failure,
+        cleanupReason: 'cleanup-failed',
+      })
+      if (!merged.keepExisting) {
+        failure = captureFailure(state, host, merged.reason, {
+          primaryFailurePhase: merged.primaryFailurePhase,
+          primaryFailureReason: merged.primaryFailureReason,
+        })
+      }
     } finally {
       try {
-        await host?.dispose()
+        await withTimeout(host?.dispose() ?? Promise.resolve(), OPERATION_TIMEOUT_MS)
       } catch {
-        failure ??= captureFailure(state, host, 'dispose-failed')
+        const merged = selectCleanupFailureOutcome({
+          existingFailure: failure,
+          cleanupReason: 'dispose-failed',
+        })
+        if (!merged.keepExisting) {
+          failure = captureFailure(state, host, merged.reason, {
+            primaryFailurePhase: merged.primaryFailurePhase,
+            primaryFailureReason: merged.primaryFailureReason,
+          })
+        }
       }
       for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM'] as const) {
         process.removeListener(signal, interrupt)
@@ -471,7 +514,7 @@ async function exerciseRealHost(
         buildAcceptanceSshHost(configuration, inlinePrivateKey, passphrase, override),
       inlinePrivateKey,
       passphrase,
-      runPhase: (phase, task) => runPhase(state, phase, task),
+      runPhase: (phase, task, timeoutMs) => runPhase(state, phase, task, timeoutMs),
       updatePersistence: (patch) => {
         state.persistence = {
           ...state.persistence,
@@ -576,12 +619,20 @@ async function cleanupAcceptance(
 async function runPhase(
   state: AcceptanceState,
   phase: RealHostSshPhase,
-  task: () => Promise<void>,
+  task: (signal: AbortSignal) => Promise<void>,
+  phaseTimeoutMs = REAL_HOST_SSH_DEFAULT_PHASE_TIMEOUT_MS,
 ): Promise<void> {
   state.phase = phase
   if (state.interrupted) throw new Error('Real-host SSH acceptance was interrupted')
   const startedAt = performance.now()
-  await task()
+  await runWithPhaseDeadline({
+    phase,
+    phaseTimeoutMs,
+    runDeadlineAtMs: state.runDeadlineAtMs,
+    cleanupReserveMs: REAL_HOST_SSH_CLEANUP_RESERVE_MS,
+    parentSignal: state.runAbort.signal,
+    task,
+  })
   if (state.interrupted) throw new Error('Real-host SSH acceptance was interrupted')
   const durationMs = performance.now() - startedAt
   state.completed.push({ phase, durationMs })
@@ -597,10 +648,20 @@ function captureFailure(
   state: AcceptanceState,
   host: SshHost | undefined,
   reason: RealHostSshFailureReason,
+  primary?: {
+    readonly primaryFailurePhase?: RealHostSshPhase
+    readonly primaryFailureReason?: RealHostSshFailureReason
+  },
 ): RealHostSshFailureEvidence {
   return createRealHostSshFailureEvidence({
     phase: state.phase,
     reason,
+    ...(primary?.primaryFailurePhase
+      ? { primaryFailurePhase: primary.primaryFailurePhase }
+      : {}),
+    ...(primary?.primaryFailureReason
+      ? { primaryFailureReason: primary.primaryFailureReason }
+      : {}),
     durationMs: performance.now() - state.startedAt,
     connectionState: host?.connectionState ?? 'disconnected',
     watchTier: host?.watchTier ?? 'polling',
@@ -617,7 +678,10 @@ function classifyFailure(
   if (state.interrupted) return 'interrupted'
   if (error instanceof RealHostPrerequisiteRefusedError) return 'prerequisite-refused'
   if (error instanceof RealHostCleanupBlockedError) return 'cleanup-blocked'
-  if (error instanceof Error && error.message === 'Real-host SSH operation timed out') {
+  if (
+    error instanceof RealHostPhaseTimeoutError ||
+    (error instanceof Error && error.message === 'Real-host SSH operation timed out')
+  ) {
     return 'operation-timeout'
   }
   return 'operation-failed'

@@ -67,6 +67,8 @@ describe('real-host SSH workflow', () => {
     expect(acceptance?.env).not.toHaveProperty('HVIR_REAL_SSH_CAPABILITIES')
     expect(acceptance?.env).not.toHaveProperty('HVIR_REAL_SSH_DISPOSABLE_HOST')
     expect(acceptance?.env).not.toHaveProperty('HVIR_REAL_SSH_OUTAGE_MS')
+    expect(acceptance?.env).not.toHaveProperty('HVIR_REAL_SSH_REBOOT_COMMAND')
+    expect(acceptance?.env).not.toHaveProperty('HVIR_REAL_SSH_REBOOT_TIMEOUT_MS')
     expect(acceptance).toMatchObject({ 'timeout-minutes': 20 })
     const exercise = acceptance?.steps.find(
       (step) => step.run === 'npm run acceptance:ssh:real-host',

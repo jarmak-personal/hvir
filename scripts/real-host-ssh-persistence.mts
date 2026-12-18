@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -30,14 +29,18 @@ import {
   readRemoteEpoch,
   readTicks,
   removeRegistryDirectory,
+  runSigkillChildAndKill,
+  runSigkillChildMode,
   sleep,
   spawnPersistentShell,
   startParentChildTickWorkload,
   stopTickWorkload,
+  terminateAndUntrackIfConfirmed,
   waitForTerminalOutput,
   waitUntil,
   withDeadline,
 } from './real-host-ssh-persistence-helpers.mts'
+import { verifyHostRebootLoss } from './real-host-ssh-reboot.mts'
 import { RealHostSshOutageRelay } from './real-host-ssh-relay.mts'
 
 export interface PersistenceRunContext {
@@ -49,7 +52,11 @@ export interface PersistenceRunContext {
   }) => SshHost
   readonly inlinePrivateKey: Buffer | undefined
   readonly passphrase: string | undefined
-  readonly runPhase: (phase: RealHostSshPhase, task: () => Promise<void>) => Promise<void>
+  readonly runPhase: (
+    phase: RealHostSshPhase,
+    task: (signal: AbortSignal) => Promise<void>,
+    timeoutMs?: number,
+  ) => Promise<void>
   readonly updatePersistence: (patch: Partial<RealHostSshPersistenceEvidence>) => void
   readonly setScenarioOutcome: (
     scenario: keyof RealHostSshPersistenceEvidence['scenarios'],
@@ -87,13 +94,28 @@ export async function runOptedInPersistenceSuite(
     prerequisiteRefusedExpected: false,
   }
   let primaryError: Error | undefined
+  let failedPhase: RealHostSshPhase | undefined
   let cleanupBlockedError: RealHostCleanupBlockedError | undefined
+  const runTrackedPhase = async (
+    phase: RealHostSshPhase,
+    task: (signal: AbortSignal) => Promise<void>,
+    timeoutMs?: number,
+  ): Promise<void> => {
+    try {
+      await ctx.runPhase(phase, task, timeoutMs)
+    } catch (error) {
+      failedPhase = phase
+      throw error
+    }
+  }
 
   const reconnectFreshHost = async (override?: {
     readonly hostname: string
     readonly port: number
   }): Promise<SshHost> => {
-    await activeHost.dispose().catch(() => undefined)
+    await withDeadline(activeHost.dispose(), PERSISTENCE_TIMEOUT_MS).catch(
+      () => undefined,
+    )
     activeHost = ctx.createHost(override)
     await withDeadline(activeHost.connect(), PERSISTENCE_TIMEOUT_MS)
     return activeHost
@@ -104,32 +126,30 @@ export async function runOptedInPersistenceSuite(
 
     // 1. Prerequisite gate through production PtySupervisor + PersistentSshLifecycleCoordinator.
     let prerequisiteRefusedExpected = false
-    await ctx.runPhase('persistence-prerequisite', async () => {
+    await runTrackedPhase('persistence-prerequisite', async () => {
       try {
         const probeSession = await spawnPersistentShell(stack, activeHost, projectRoot, {
           title: 'Real-host prerequisite check',
         })
         trackOwned(probeSession.id)
         if (configuration.expectPrerequisiteRefusal) {
-          await stack.coordinator
-            .terminate(probeSession.id, projectRoot)
-            .catch(() => undefined)
-          untrackOwned(probeSession.id)
+          await terminateAndUntrackIfConfirmed({
+            terminate: (id) => stack.coordinator.terminate(id, projectRoot),
+            id: probeSession.id,
+            untrackOwnedSession: untrackOwned,
+          })
           throw new Error(
             'Expected tmux prerequisite refusal, but persistent launch succeeded',
           )
         }
-        const terminated = await withDeadline(
-          stack.coordinator.terminate(probeSession.id, projectRoot),
-          PERSISTENCE_TIMEOUT_MS,
-        )
-        if (
-          terminated.outcome !== 'terminated' &&
-          terminated.outcome !== 'already-absent'
-        ) {
-          throw new Error(`Prerequisite session cleanup returned ${terminated.outcome}`)
+        const confirmed = await terminateAndUntrackIfConfirmed({
+          terminate: (id) => stack.coordinator.terminate(id, projectRoot),
+          id: probeSession.id,
+          untrackOwnedSession: untrackOwned,
+        })
+        if (!confirmed) {
+          throw new Error('Prerequisite session cleanup did not confirm termination')
         }
-        untrackOwned(probeSession.id)
       } catch (error) {
         if (error instanceof RealHostPrerequisiteRefusedError) {
           ctx.setScenarioOutcome('persistence', 'prerequisite-refused')
@@ -150,7 +170,7 @@ export async function runOptedInPersistenceSuite(
     }
 
     // 2. Continuous execution (parent + child), clean quit/restart, competing lineage, personal tmux.
-    await ctx.runPhase('persistence-continuous-execution', async () => {
+    await runTrackedPhase('persistence-continuous-execution', async () => {
       personalFixture = await createPersonalTmuxFixture(activeHost, projectRoot)
       const spawned = await spawnPersistentShell(stack, activeHost, projectRoot, {
         title: 'Real-host continuous shell',
@@ -278,176 +298,172 @@ export async function runOptedInPersistenceSuite(
       } finally {
         if (activeHost.connectionState === 'connected') {
           await stopTickWorkload(activeHost, workload).catch(() => undefined)
-          const done = await stack.coordinator
-            .terminate(spawned.id, projectRoot)
-            .catch(() => undefined)
-          if (
-            done &&
-            (done.outcome === 'terminated' || done.outcome === 'already-absent')
-          ) {
-            untrackOwned(spawned.id)
-          }
+          await terminateAndUntrackIfConfirmed({
+            terminate: (id) => stack.coordinator.terminate(id, projectRoot),
+            id: spawned.id,
+            untrackOwnedSession: untrackOwned,
+          })
         }
       }
     })
 
     // 3. Controlled outage exceeding 30s keepalive/teardown + repeated abrupt TCP reset.
     if (capabilities.has('outage')) {
-      await ctx.runPhase('persistence-outage', async () => {
-        outageRelay = await RealHostSshOutageRelay.start(
-          configuration.hostname,
-          configuration.port,
-        )
-        await reconnectFreshHost({ hostname: '127.0.0.1', port: outageRelay.port })
-        const spawned = await spawnPersistentShell(stack, activeHost, projectRoot, {
-          title: 'Real-host outage shell',
-        })
-        trackOwned(spawned.id)
-        const originalTarget = spawned.record.target!
-        const workload = await startParentChildTickWorkload(
-          stack,
-          activeHost,
-          spawned.managed,
-          projectRoot,
-          'outage',
-        )
-        const beforeOutageEpoch = await readRemoteEpoch(activeHost)
-
-        try {
-          const outageStartedAt = performance.now()
-          outageRelay.blackhole()
-
-          // Wait for SshHost's genuine 30s keepalive/teardown to detect the blackhole.
-          await waitUntil(
-            () =>
-              Promise.resolve(
-                activeHost.connectionState !== 'connected' &&
-                  !stack.supervisor.get(spawned.id)
-                  ? true
-                  : undefined,
-              ),
-            50_000,
-            'SshHost did not tear down during controlled blackhole outage',
-            250,
+      await runTrackedPhase(
+        'persistence-outage',
+        async () => {
+          outageRelay = await RealHostSshOutageRelay.start(
+            configuration.hostname,
+            configuration.port,
           )
-
-          const remainingMs =
-            configuration.outageMs - (performance.now() - outageStartedAt)
-          if (remainingMs > 0) await sleep(remainingMs)
-          const outageDurationMs = Math.round(performance.now() - outageStartedAt)
-
-          outageRelay.restore()
           await reconnectFreshHost({ hostname: '127.0.0.1', port: outageRelay.port })
-          await withDeadline(
-            stack.coordinator.reconcileHost(activeHost),
-            PERSISTENCE_TIMEOUT_MS,
-          )
-          const reattached = await withDeadline(
-            stack.coordinator.reattach({
-              id: spawned.id,
-              workspaceRoot: projectRoot,
-              ownerId: PERSISTENCE_OWNER_ID,
-              ownerGeneration: 3,
-              cols: 80,
-              rows: 24,
-            }),
-            PERSISTENCE_TIMEOUT_MS,
-          )
-          if (reattached.outcome !== 'started') {
-            throw new Error(`Post-outage reattach returned ${reattached.outcome}`)
-          }
-          if (
-            !targetsMatch(
-              originalTarget,
-              stack.sessions.getPersistentSession(spawned.id)?.target,
-            )
-          ) {
-            throw new Error('Post-outage reattach did not preserve exact incarnation')
-          }
-
-          const afterOutageEpoch = await readRemoteEpoch(activeHost)
-          await assertRemoteProcessesAlive(activeHost, [
-            workload.parentPid,
-            workload.childPid,
-          ])
-          const parentTicks = await readTicks(activeHost, workload.parentLog)
-          const childTicks = await readTicks(activeHost, workload.childLog)
-          const offlineParent = parentTicks.filter(
-            (s) =>
-              s.pid === workload.parentPid &&
-              s.epoch >= beforeOutageEpoch + 5 &&
-              s.epoch <= afterOutageEpoch - 1,
-          )
-          const offlineChild = childTicks.filter(
-            (s) =>
-              s.pid === workload.childPid &&
-              s.epoch >= beforeOutageEpoch + 5 &&
-              s.epoch <= afterOutageEpoch - 1,
-          )
-          if (offlineParent.length < 3 || offlineChild.length < 3) {
-            throw new Error(
-              'Parent and child did not both advance continuously during the keepalive outage',
-            )
-          }
-
-          // Second break: abrupt TCP reset + rapid reconnect + reattach.
-          outageRelay.abruptReset()
-          await waitUntil(
-            () => Promise.resolve(!stack.supervisor.get(spawned.id) ? true : undefined),
-            15_000,
-            'Attachment did not detach after abrupt TCP reset',
-            150,
-          )
-          await sleep(1_500)
-          outageRelay.restore()
-          await reconnectFreshHost({ hostname: '127.0.0.1', port: outageRelay.port })
-          const secondAttach = await withDeadline(
-            stack.coordinator.reattach({
-              id: spawned.id,
-              workspaceRoot: projectRoot,
-              ownerId: PERSISTENCE_OWNER_ID,
-              ownerGeneration: 4,
-              cols: 80,
-              rows: 24,
-            }),
-            PERSISTENCE_TIMEOUT_MS,
-          )
-          if (secondAttach.outcome !== 'started') {
-            throw new Error(`Repeated-break reattach returned ${secondAttach.outcome}`)
-          }
-          await assertRemoteProcessesAlive(activeHost, [
-            workload.parentPid,
-            workload.childPid,
-          ])
-
-          ctx.updatePersistence({
-            outageExceededKeepalive: outageDurationMs >= 32_000,
-            outageDurationMs,
+          const spawned = await spawnPersistentShell(stack, activeHost, projectRoot, {
+            title: 'Real-host outage shell',
           })
-          ctx.setScenarioOutcome('outage', 'passed')
-        } finally {
-          outageRelay.restore()
-          await reconnectFreshHost().catch(() => undefined)
-          if (activeHost.connectionState === 'connected') {
-            await stopTickWorkload(activeHost, workload).catch(() => undefined)
-            const done = await stack.coordinator
-              .terminate(spawned.id, projectRoot)
-              .catch(() => undefined)
-            if (
-              done &&
-              (done.outcome === 'terminated' || done.outcome === 'already-absent')
-            ) {
-              untrackOwned(spawned.id)
+          trackOwned(spawned.id)
+          const originalTarget = spawned.record.target!
+          const workload = await startParentChildTickWorkload(
+            stack,
+            activeHost,
+            spawned.managed,
+            projectRoot,
+            'outage',
+          )
+          const beforeOutageEpoch = await readRemoteEpoch(activeHost)
+
+          try {
+            const outageStartedAt = performance.now()
+            outageRelay.blackhole()
+
+            // Wait for SshHost's genuine 30s keepalive/teardown to detect the blackhole.
+            await waitUntil(
+              () =>
+                Promise.resolve(
+                  activeHost.connectionState !== 'connected' &&
+                    !stack.supervisor.get(spawned.id)
+                    ? true
+                    : undefined,
+                ),
+              50_000,
+              'SshHost did not tear down during controlled blackhole outage',
+              250,
+            )
+
+            const remainingMs =
+              configuration.outageMs - (performance.now() - outageStartedAt)
+            if (remainingMs > 0) await sleep(remainingMs)
+            const outageDurationMs = Math.round(performance.now() - outageStartedAt)
+
+            outageRelay.restore()
+            await reconnectFreshHost({ hostname: '127.0.0.1', port: outageRelay.port })
+            await withDeadline(
+              stack.coordinator.reconcileHost(activeHost),
+              PERSISTENCE_TIMEOUT_MS,
+            )
+            const reattached = await withDeadline(
+              stack.coordinator.reattach({
+                id: spawned.id,
+                workspaceRoot: projectRoot,
+                ownerId: PERSISTENCE_OWNER_ID,
+                ownerGeneration: 3,
+                cols: 80,
+                rows: 24,
+              }),
+              PERSISTENCE_TIMEOUT_MS,
+            )
+            if (reattached.outcome !== 'started') {
+              throw new Error(`Post-outage reattach returned ${reattached.outcome}`)
             }
+            if (
+              !targetsMatch(
+                originalTarget,
+                stack.sessions.getPersistentSession(spawned.id)?.target,
+              )
+            ) {
+              throw new Error('Post-outage reattach did not preserve exact incarnation')
+            }
+
+            const afterOutageEpoch = await readRemoteEpoch(activeHost)
+            await assertRemoteProcessesAlive(activeHost, [
+              workload.parentPid,
+              workload.childPid,
+            ])
+            const parentTicks = await readTicks(activeHost, workload.parentLog)
+            const childTicks = await readTicks(activeHost, workload.childLog)
+            const offlineParent = parentTicks.filter(
+              (s) =>
+                s.pid === workload.parentPid &&
+                s.epoch >= beforeOutageEpoch + 5 &&
+                s.epoch <= afterOutageEpoch - 1,
+            )
+            const offlineChild = childTicks.filter(
+              (s) =>
+                s.pid === workload.childPid &&
+                s.epoch >= beforeOutageEpoch + 5 &&
+                s.epoch <= afterOutageEpoch - 1,
+            )
+            if (offlineParent.length < 3 || offlineChild.length < 3) {
+              throw new Error(
+                'Parent and child did not both advance continuously during the keepalive outage',
+              )
+            }
+
+            // Second break: abrupt TCP reset + rapid reconnect + reattach.
+            outageRelay.abruptReset()
+            await waitUntil(
+              () => Promise.resolve(!stack.supervisor.get(spawned.id) ? true : undefined),
+              15_000,
+              'Attachment did not detach after abrupt TCP reset',
+              150,
+            )
+            await sleep(1_500)
+            outageRelay.restore()
+            await reconnectFreshHost({ hostname: '127.0.0.1', port: outageRelay.port })
+            const secondAttach = await withDeadline(
+              stack.coordinator.reattach({
+                id: spawned.id,
+                workspaceRoot: projectRoot,
+                ownerId: PERSISTENCE_OWNER_ID,
+                ownerGeneration: 4,
+                cols: 80,
+                rows: 24,
+              }),
+              PERSISTENCE_TIMEOUT_MS,
+            )
+            if (secondAttach.outcome !== 'started') {
+              throw new Error(`Repeated-break reattach returned ${secondAttach.outcome}`)
+            }
+            await assertRemoteProcessesAlive(activeHost, [
+              workload.parentPid,
+              workload.childPid,
+            ])
+
+            ctx.updatePersistence({
+              outageExceededKeepalive: outageDurationMs >= 32_000,
+              outageDurationMs,
+            })
+            ctx.setScenarioOutcome('outage', 'passed')
+          } finally {
+            outageRelay.restore()
+            await reconnectFreshHost().catch(() => undefined)
+            if (activeHost.connectionState === 'connected') {
+              await stopTickWorkload(activeHost, workload).catch(() => undefined)
+              await terminateAndUntrackIfConfirmed({
+                terminate: (id) => stack.coordinator.terminate(id, projectRoot),
+                id: spawned.id,
+                untrackOwnedSession: untrackOwned,
+              })
+            }
+            await outageRelay.close().catch(() => undefined)
+            outageRelay = undefined
           }
-          await outageRelay.close().catch(() => undefined)
-          outageRelay = undefined
-        }
-      })
+        },
+        configuration.outageMs + 90_000,
+      )
     }
 
     // 4. Real abrupt hvir process termination (SIGKILL) recovery.
-    await ctx.runPhase('persistence-sigkill-recovery', async () => {
+    await runTrackedPhase('persistence-sigkill-recovery', async () => {
       const childRegistryDir = await mkdtemp(join(tmpdir(), 'hvir-real-ssh-sigkill-'))
       registryDirs.add(childRegistryDir)
       const childResult = await runSigkillChildAndKill({
@@ -522,22 +538,18 @@ export async function runOptedInPersistenceSuite(
               'stop\n',
             )
             .catch(() => undefined)
-          const done = await recoveryStack.coordinator
-            .terminate(childResult.sessionId, projectRoot)
-            .catch(() => undefined)
-          if (
-            done &&
-            (done.outcome === 'terminated' || done.outcome === 'already-absent')
-          ) {
-            untrackOwned(childResult.sessionId)
-          }
+          await terminateAndUntrackIfConfirmed({
+            terminate: (id) => recoveryStack.coordinator.terminate(id, projectRoot),
+            id: childResult.sessionId,
+            untrackOwnedSession: untrackOwned,
+          })
         }
         await recoveryStack.disposeRuntime()
       }
     })
 
     // 5. Interrupted operations: lost create ack reconciliation, offline stop retention/settlement, exit while offline.
-    await ctx.runPhase('persistence-interrupted-ops', async () => {
+    await runTrackedPhase('persistence-interrupted-ops', async () => {
       // 5a. Lost create acknowledgement reconciliation via @hvir_launch_op (zero duplicate launch).
       const spawned = await spawnPersistentShell(stack, activeHost, projectRoot, {
         title: 'Real-host interrupted-op shell',
@@ -656,17 +668,19 @@ export async function runOptedInPersistenceSuite(
           `Expected confirmed-exited(42) after offline exit, got ${exitCheck.outcome}`,
         )
       }
-      await withDeadline(
-        stack.supervisor.terminatePersistent(activeHost, shortSession.record.target!),
-        PERSISTENCE_TIMEOUT_MS,
-      ).catch(() => undefined)
-      await stack.sessions.forget(projectRoot, shortSession.id)
-      untrackOwned(shortSession.id)
+      const exitedCleaned = await terminateAndUntrackIfConfirmed({
+        terminate: (id) => stack.coordinator.terminate(id, projectRoot),
+        id: shortSession.id,
+        untrackOwnedSession: untrackOwned,
+      })
+      if (!exitedCleaned) {
+        throw new Error('Could not confirm cleanup of offline-exited persistent session')
+      }
       ctx.updatePersistence({ interruptedOpsReconciled: true })
     })
 
     // 6. Terminal fidelity: burst beyond capture cap with no reader, title, resize, alt-screen, live input.
-    await ctx.runPhase('persistence-fidelity', async () => {
+    await runTrackedPhase('persistence-fidelity', async () => {
       const outcome = await verifyRealHostTerminalFidelity(
         stack,
         activeHost,
@@ -690,7 +704,7 @@ export async function runOptedInPersistenceSuite(
 
     // 7. Opted-in logout-policy check (requires disposableHost).
     if (capabilities.has('logout-policy')) {
-      await ctx.runPhase('persistence-logout-policy', async () => {
+      await runTrackedPhase('persistence-logout-policy', async () => {
         await verifyLogoutPolicySurvival({
           stack,
           host: activeHost,
@@ -705,7 +719,7 @@ export async function runOptedInPersistenceSuite(
 
     // 8. Opted-in destructive isolated tmux server replacement (requires disposableHost).
     if (capabilities.has('tmux-server-loss')) {
-      await ctx.runPhase('persistence-tmux-server-loss', async () => {
+      await runTrackedPhase('persistence-tmux-server-loss', async () => {
         await verifyTmuxServerLoss({
           stack,
           host: activeHost,
@@ -717,14 +731,25 @@ export async function runOptedInPersistenceSuite(
       })
     }
 
-    // 9. Opted-in destructive disposable VM host reboot (requires disposableHost + explicit controller).
+    // 9. Opted-in destructive disposable VM host reboot (requires disposableHost + HVIR_REAL_SSH_REBOOT_COMMAND).
     if (capabilities.has('host-reboot')) {
-      await ctx.runPhase('persistence-host-reboot', () =>
-        Promise.reject(
-          new Error(
-            'Automated host-reboot requires an explicitly provisioned disposable VM reboot controller outside shared host acceptance.',
-          ),
-        ),
+      await runTrackedPhase(
+        'persistence-host-reboot',
+        async (signal) => {
+          activeHost = await verifyHostRebootLoss({
+            stack,
+            host: activeHost,
+            workspaceRoot: projectRoot,
+            rebootCommand: configuration.rebootCommand!,
+            rebootTimeoutMs: configuration.rebootTimeoutMs,
+            signal,
+            reconnectHost: () => reconnectFreshHost(),
+            trackOwnedSession: trackOwned,
+            untrackOwnedSession: untrackOwned,
+          })
+          ctx.setScenarioOutcome('hostReboot', 'passed')
+        },
+        configuration.rebootTimeoutMs + 60_000,
       )
     }
 
@@ -732,7 +757,10 @@ export async function runOptedInPersistenceSuite(
   } catch (error) {
     primaryError = error instanceof Error ? error : new Error(String(error))
   } finally {
-    await outageRelay?.close().catch(() => undefined)
+    await withDeadline(
+      outageRelay?.close() ?? Promise.resolve(),
+      PERSISTENCE_TIMEOUT_MS,
+    ).catch(() => undefined)
     let cleanupBlocked = false
     if (ownedSessionIds.size > 0) {
       try {
@@ -740,188 +768,51 @@ export async function runOptedInPersistenceSuite(
           await reconnectFreshHost()
         }
         for (const id of [...ownedSessionIds]) {
-          const result = await withDeadline(
-            stack.coordinator.terminate(id, projectRoot),
-            PERSISTENCE_TIMEOUT_MS,
-          )
-          if (result.outcome === 'terminated' || result.outcome === 'already-absent') {
-            untrackOwned(id)
-          }
+          await terminateAndUntrackIfConfirmed({
+            terminate: (targetId) => stack.coordinator.terminate(targetId, projectRoot),
+            id,
+            untrackOwnedSession: untrackOwned,
+          })
         }
       } catch {
         cleanupBlocked = ownedSessionIds.size > 0
       }
     }
-    if (personalFixture) {
-      if (activeHost.connectionState === 'connected') {
-        await personalFixture.cleanup(activeHost).catch(() => undefined)
-      }
+    if (personalFixture && activeHost.connectionState === 'connected') {
+      await withDeadline(
+        personalFixture.cleanup(activeHost),
+        PERSISTENCE_TIMEOUT_MS,
+      ).catch(() => undefined)
     }
     await stack.disposeRuntime().catch(() => undefined)
-    await activeHost.dispose().catch(() => undefined)
-    for (const dir of registryDirs) {
-      await removeRegistryDirectory(dir).catch(() => undefined)
-    }
+    await withDeadline(activeHost.dispose(), PERSISTENCE_TIMEOUT_MS).catch(
+      () => undefined,
+    )
     if (cleanupBlocked || ownedSessionIds.size > 0) {
       ctx.updatePersistence({
         cleanupBlocked: true,
         remainingOwnedSessions: ownedSessionIds.size,
       })
       console.error(
-        '[real-host:ssh] cleanup-blocked: host unreachable while owned persistent sessions remained. Manual recovery: inspect `tmux -S /tmp/hvir-$(id -u)/tmux.sock list-sessions` and terminate only the hvir-owned test sessions before removing the disposable acceptance directory.',
+        '[real-host:ssh] cleanup-blocked: could not confirm cleanup of owned persistent sessions; local reconciliation registries retained. Manual recovery: inspect `tmux -f /dev/null -S /tmp/hvir-$(id -u)/tmux.sock list-sessions` and terminate only the hvir-owned test sessions before removing the disposable acceptance directory.',
       )
       cleanupBlockedError = new RealHostCleanupBlockedError(
         ownedSessionIds.size,
-        'Unreachable host prevented exact cleanup of owned persistent SSH sessions',
+        'Could not confirm exact cleanup of owned persistent SSH sessions',
+        primaryError ? { phase: failedPhase, error: primaryError } : undefined,
       )
+    } else {
+      for (const dir of registryDirs) {
+        await removeRegistryDirectory(dir).catch(() => undefined)
+      }
     }
   }
-  if (primaryError) throw primaryError
   if (cleanupBlockedError) throw cleanupBlockedError
+  if (primaryError) throw primaryError
   return outcome
 }
 
-export async function runSigkillChildMode(options: {
-  readonly configuration: RealHostSshConfiguration
-  readonly createHost: () => SshHost
-}): Promise<number> {
-  const registryDir = process.env.HVIR_REAL_SSH_SIGKILL_REGISTRY_DIR
-  const rootPath = process.env.HVIR_REAL_SSH_SIGKILL_ROOT
-  if (!registryDir || !rootPath) {
-    console.error('[real-host:ssh] sigkill child missing required state parameters')
-    return 1
-  }
-  const host = options.createHost()
-  await withDeadline(host.connect(), PERSISTENCE_TIMEOUT_MS)
-  const stack = await openPersistenceStack({
-    getHost: (hostId) => (hostId === host.hostId ? host : undefined),
-    registryDir,
-  })
-  const workspaceRoot = hostPath(host.hostId, rootPath)
-  const spawned = await spawnPersistentShell(stack, host, workspaceRoot, {
-    title: 'Real-host SIGKILL shell',
-  })
-  const workload = await startParentChildTickWorkload(
-    stack,
-    host,
-    spawned.managed,
-    workspaceRoot,
-    'sigkill',
-  )
-  const remoteEpoch = await readRemoteEpoch(host)
-  await stack.sessions.flush()
-  console.log(
-    `HVIR_SIGKILL_CHILD_READY ${JSON.stringify({
-      sessionId: spawned.id,
-      parentPid: workload.parentPid,
-      childPid: workload.childPid,
-      remoteEpoch,
-    })}`,
-  )
-  // Stay alive in steady state until the parent delivers SIGKILL.
-  await new Promise<void>(() => undefined)
-  return 0
-}
-
-async function runSigkillChildAndKill(options: {
-  readonly configuration: RealHostSshConfiguration
-  readonly projectRoot: HostPath
-  readonly registryDir: string
-  readonly inlinePrivateKey: Buffer | undefined
-  readonly passphrase: string | undefined
-}): Promise<{
-  readonly sessionId: string
-  readonly parentPid: number
-  readonly childPid: number
-  readonly remoteEpoch: number
-}> {
-  const childEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    HVIR_REAL_SSH_HOST: options.configuration.hostname,
-    HVIR_REAL_SSH_PORT: String(options.configuration.port),
-    HVIR_REAL_SSH_USER: options.configuration.user,
-    HVIR_REAL_SSH_HOST_KEY: options.configuration.trustedHostKey,
-    HVIR_REAL_SSH_ROOT_PARENT: options.configuration.rootParent,
-    HVIR_REAL_SSH_CAPABILITIES: 'persistence',
-    HVIR_REAL_SSH_SIGKILL_REGISTRY_DIR: options.registryDir,
-    HVIR_REAL_SSH_SIGKILL_ROOT: options.projectRoot.path,
-  }
-  if (options.configuration.credential.kind === 'file') {
-    childEnv.HVIR_REAL_SSH_IDENTITY_FILE = options.configuration.credential.path
-    delete childEnv.HVIR_REAL_SSH_PRIVATE_KEY
-  } else if (options.inlinePrivateKey) {
-    childEnv.HVIR_REAL_SSH_PRIVATE_KEY = options.inlinePrivateKey.toString('utf8')
-    delete childEnv.HVIR_REAL_SSH_IDENTITY_FILE
-  }
-  if (options.passphrase) {
-    childEnv.HVIR_REAL_SSH_PASSPHRASE = options.passphrase
-  }
-
-  const child = spawn(process.execPath, [process.argv[1]!, '--sigkill-child'], {
-    env: childEnv,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-
-  let stdout = ''
-  const ready = new Promise<{
-    readonly sessionId: string
-    readonly parentPid: number
-    readonly childPid: number
-    readonly remoteEpoch: number
-  }>((resolve, reject) => {
-    child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => {
-      stdout += chunk
-      for (const line of stdout.split('\n')) {
-        if (!line.startsWith('HVIR_SIGKILL_CHILD_READY ')) continue
-        try {
-          resolve(
-            JSON.parse(line.slice('HVIR_SIGKILL_CHILD_READY '.length)) as {
-              readonly sessionId: string
-              readonly parentPid: number
-              readonly childPid: number
-              readonly remoteEpoch: number
-            },
-          )
-        } catch (error) {
-          reject(
-            error instanceof Error ? error : new Error('Invalid SIGKILL child payload'),
-          )
-        }
-      }
-    })
-    child.once('exit', (code, signal) => {
-      reject(
-        new Error(
-          `SIGKILL child exited before ready (code=${code ?? 'null'} signal=${signal ?? 'null'})`,
-        ),
-      )
-    })
-    child.once('error', reject)
-  })
-
-  try {
-    const info = await withDeadline(ready, 30_000, 'SIGKILL child did not become ready')
-    const killed = new Promise<NodeJS.Signals | null>((resolve) => {
-      child.once('exit', (_code, signal) => resolve(signal))
-    })
-    child.kill('SIGKILL')
-    const exitSignal = await withDeadline(
-      killed,
-      10_000,
-      'SIGKILL child did not terminate after SIGKILL',
-    )
-    if (exitSignal !== 'SIGKILL') {
-      throw new Error(`Expected child exit signal SIGKILL, got ${exitSignal ?? 'none'}`)
-    }
-    return info
-  } catch (error) {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGKILL')
-    }
-    throw error
-  }
-}
+export { runSigkillChildMode }
 
 function targetsMatch(
   left:

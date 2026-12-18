@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -5,6 +6,7 @@ import { join } from 'node:path'
 
 import {
   asHarnessProfileId,
+  hostPath,
   joinHostPath,
   localPath,
   type Disposer,
@@ -25,9 +27,14 @@ import {
   type PersistentTerminalSessionRecord,
 } from '../src/main/terminal/session-registry.ts'
 import { TerminalLifecyclePublication } from '../src/main/terminal/terminal-lifecycle-publication.ts'
+import type {
+  RealHostSshConfiguration,
+  RealHostSshPhase,
+} from './real-host-ssh-contract.mts'
 
 export const PERSISTENCE_OWNER_ID = 1
 export const PERSISTENCE_TIMEOUT_MS = 20_000
+export const PERSISTENCE_DISPOSE_TIMEOUT_MS = 15_000
 
 export class RealHostPrerequisiteRefusedError extends Error {
   constructor(
@@ -40,12 +47,18 @@ export class RealHostPrerequisiteRefusedError extends Error {
 }
 
 export class RealHostCleanupBlockedError extends Error {
+  readonly primaryPhase?: RealHostSshPhase
+  readonly primaryError?: Error
+
   constructor(
     readonly remainingOwnedSessions: number,
     message: string,
+    primary?: { readonly phase?: RealHostSshPhase; readonly error?: Error },
   ) {
     super(message)
     this.name = 'RealHostCleanupBlockedError'
+    this.primaryPhase = primary?.phase
+    this.primaryError = primary?.error
   }
 }
 
@@ -95,11 +108,67 @@ export async function openPersistenceStack(options: {
     async disposeRuntime(): Promise<void> {
       coordinator.dispose()
       lifecycle.dispose()
-      await supervisor.disposeAllAndWait(5_000)
-      await sessions.flush()
-      await localHost.dispose()
+      await withDeadline(
+        (async () => {
+          await supervisor.disposeAllAndWait(5_000)
+          await sessions.flush()
+          await localHost.dispose()
+        })(),
+        PERSISTENCE_DISPOSE_TIMEOUT_MS,
+        'Persistent SSH acceptance runtime disposal timed out',
+      )
     },
   }
+}
+
+/**
+ * Terminates a tracked owned persistent SSH session and untracks it ONLY after
+ * exact remote termination (`terminated`) or confirmed absence (`already-absent`).
+ * Any error, timeout, or pending/unavailable outcome keeps the session tracked so
+ * outer cleanup retries it and classifies `cleanup-blocked` if still unresolved.
+ */
+export async function terminateAndUntrackIfConfirmed(options: {
+  readonly terminate: (id: string) => Promise<{ readonly outcome: string }>
+  readonly id: string
+  readonly untrackOwnedSession: (id: string) => void
+  readonly timeoutMs?: number
+}): Promise<boolean> {
+  try {
+    const result = await withDeadline(
+      options.terminate(options.id),
+      options.timeoutMs ?? PERSISTENCE_TIMEOUT_MS,
+    )
+    if (result.outcome === 'terminated' || result.outcome === 'already-absent') {
+      options.untrackOwnedSession(options.id)
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export async function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new Error('Real-host SSH operation aborted')
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new Error('Real-host SSH operation aborted'),
+      )
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 export async function removeRegistryDirectory(dir: string): Promise<void> {
@@ -443,5 +512,151 @@ function normalizeUnavailableCode(reason: string): PersistentTerminalUnavailable
       return reason
     default:
       return 'transport-unavailable'
+  }
+}
+
+export async function runSigkillChildMode(options: {
+  readonly configuration: RealHostSshConfiguration
+  readonly createHost: () => SshHost
+}): Promise<number> {
+  const registryDir = process.env.HVIR_REAL_SSH_SIGKILL_REGISTRY_DIR
+  const rootPath = process.env.HVIR_REAL_SSH_SIGKILL_ROOT
+  if (!registryDir || !rootPath) {
+    console.error('[real-host:ssh] sigkill child missing required state parameters')
+    return 1
+  }
+  const host = options.createHost()
+  await withDeadline(host.connect(), PERSISTENCE_TIMEOUT_MS)
+  const stack = await openPersistenceStack({
+    getHost: (hostId) => (hostId === host.hostId ? host : undefined),
+    registryDir,
+  })
+  const workspaceRoot = hostPath(host.hostId, rootPath)
+  const spawned = await spawnPersistentShell(stack, host, workspaceRoot, {
+    title: 'Real-host SIGKILL shell',
+  })
+  const workload = await startParentChildTickWorkload(
+    stack,
+    host,
+    spawned.managed,
+    workspaceRoot,
+    'sigkill',
+  )
+  const remoteEpoch = await readRemoteEpoch(host)
+  await stack.sessions.flush()
+  console.log(
+    `HVIR_SIGKILL_CHILD_READY ${JSON.stringify({
+      sessionId: spawned.id,
+      parentPid: workload.parentPid,
+      childPid: workload.childPid,
+      remoteEpoch,
+    })}`,
+  )
+  // Stay alive in steady state until the parent delivers SIGKILL.
+  await new Promise<void>(() => undefined)
+  return 0
+}
+
+export async function runSigkillChildAndKill(options: {
+  readonly configuration: RealHostSshConfiguration
+  readonly projectRoot: HostPath
+  readonly registryDir: string
+  readonly inlinePrivateKey: Buffer | undefined
+  readonly passphrase: string | undefined
+}): Promise<{
+  readonly sessionId: string
+  readonly parentPid: number
+  readonly childPid: number
+  readonly remoteEpoch: number
+}> {
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    HVIR_REAL_SSH_HOST: options.configuration.hostname,
+    HVIR_REAL_SSH_PORT: String(options.configuration.port),
+    HVIR_REAL_SSH_USER: options.configuration.user,
+    HVIR_REAL_SSH_HOST_KEY: options.configuration.trustedHostKey,
+    HVIR_REAL_SSH_ROOT_PARENT: options.configuration.rootParent,
+    HVIR_REAL_SSH_CAPABILITIES: 'persistence',
+    HVIR_REAL_SSH_SIGKILL_REGISTRY_DIR: options.registryDir,
+    HVIR_REAL_SSH_SIGKILL_ROOT: options.projectRoot.path,
+  }
+  delete childEnv.HVIR_REAL_SSH_OUTAGE_MS
+  delete childEnv.HVIR_REAL_SSH_REBOOT_COMMAND
+  delete childEnv.HVIR_REAL_SSH_REBOOT_TIMEOUT_MS
+  delete childEnv.HVIR_REAL_SSH_EXPECT_PREREQUISITE_REFUSAL
+  if (options.configuration.credential.kind === 'file') {
+    childEnv.HVIR_REAL_SSH_IDENTITY_FILE = options.configuration.credential.path
+    delete childEnv.HVIR_REAL_SSH_PRIVATE_KEY
+  } else if (options.inlinePrivateKey) {
+    childEnv.HVIR_REAL_SSH_PRIVATE_KEY = options.inlinePrivateKey.toString('utf8')
+    delete childEnv.HVIR_REAL_SSH_IDENTITY_FILE
+  }
+  if (options.passphrase) {
+    childEnv.HVIR_REAL_SSH_PASSPHRASE = options.passphrase
+  }
+
+  const child = spawn(process.execPath, [process.argv[1]!, '--sigkill-child'], {
+    env: childEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+
+  let stdout = ''
+  const ready = new Promise<{
+    readonly sessionId: string
+    readonly parentPid: number
+    readonly childPid: number
+    readonly remoteEpoch: number
+  }>((resolve, reject) => {
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk
+      for (const line of stdout.split('\n')) {
+        if (!line.startsWith('HVIR_SIGKILL_CHILD_READY ')) continue
+        try {
+          resolve(
+            JSON.parse(line.slice('HVIR_SIGKILL_CHILD_READY '.length)) as {
+              readonly sessionId: string
+              readonly parentPid: number
+              readonly childPid: number
+              readonly remoteEpoch: number
+            },
+          )
+        } catch (error) {
+          reject(
+            error instanceof Error ? error : new Error('Invalid SIGKILL child payload'),
+          )
+        }
+      }
+    })
+    child.once('exit', (code, signal) => {
+      reject(
+        new Error(
+          `SIGKILL child exited before ready (code=${code ?? 'null'} signal=${signal ?? 'null'})`,
+        ),
+      )
+    })
+    child.once('error', reject)
+  })
+
+  try {
+    const info = await withDeadline(ready, 30_000, 'SIGKILL child did not become ready')
+    const killed = new Promise<NodeJS.Signals | null>((resolve) => {
+      child.once('exit', (_code, signal) => resolve(signal))
+    })
+    child.kill('SIGKILL')
+    const exitSignal = await withDeadline(
+      killed,
+      10_000,
+      'SIGKILL child did not terminate after SIGKILL',
+    )
+    if (exitSignal !== 'SIGKILL') {
+      throw new Error(`Expected child exit signal SIGKILL, got ${exitSignal ?? 'none'}`)
+    }
+    return info
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL')
+    }
+    throw error
   }
 }

@@ -7,6 +7,10 @@ import type { ProjectHost } from '../src/main/project-host/project-host'
 import { SshHost } from '../src/main/project-host/ssh-host'
 import { RemoteAgentClientOwner } from '../src/main/agent/remote-client-owner'
 import { RemoteClientCache } from '../src/main/agent/remote-client-cache'
+import {
+  resolvePersistentBase,
+  sessionLeaseFileName,
+} from '../src/main/agent/remote-agent-discovery'
 import { AgentStreamAdmission } from '../src/main/agent/stream-admission'
 import { AgentForwardScopeOwner } from '../src/main/agent/forward-scope'
 import { AgentWorkbenchCommandOwner } from '../src/main/agent/command-owner'
@@ -18,7 +22,14 @@ import { PtySupervisor, type ManagedPty } from '../src/main/pty/pty-supervisor'
 import { PersistentSshLifecycleCoordinator } from '../src/main/terminal/persistent-ssh-lifecycle'
 import { TerminalSessionRegistry } from '../src/main/terminal/session-registry'
 import { TerminalLifecyclePublication } from '../src/main/terminal/terminal-lifecycle-publication'
-import { asHarnessProfileId, hostPath, localPath, type Disposer } from '../src/shared'
+import {
+  asHarnessProfileId,
+  hostPath,
+  joinHostPath,
+  localPath,
+  type Disposer,
+  type HostPath,
+} from '../src/shared'
 import { staticAgentReference } from '../src/shared/agent/commands'
 import type { ProjectState } from '../src/shared/workspace-types'
 
@@ -28,6 +39,153 @@ export interface PersistentAgentProbeOptions {
   readonly createHost: () => SshHost
   readonly rootPath: string
   readonly alias: string
+}
+
+export class PersistentAgentCleanupBlockedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PersistentAgentCleanupBlockedError'
+  }
+}
+
+const PROBE_TEARDOWN_TIMEOUT_MS = 15_000
+
+function isMissingEntryError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('code' in error)) return false
+  const code = String((error as { code?: unknown }).code)
+  return code === '2' || code === 'ENOENT'
+}
+
+async function withProbeDeadline<T>(
+  operation: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/**
+ * Physically inspects `<persistentBase>/agent-client/c.*` on the remote host to
+ * confirm whether an exact `slease.<digest>` file exists or was removed.
+ */
+export async function verifyRemoteSessionLeaseState(options: {
+  readonly host: Pick<ProjectHost, 'readdir'>
+  readonly persistentBase: HostPath
+  readonly leaseFileName: string
+  readonly expectedPresent: boolean
+}): Promise<void> {
+  const cacheRoot = joinHostPath(options.persistentBase, 'agent-client')
+  let revisions: readonly { readonly name: string; readonly type: string }[]
+  try {
+    revisions = await options.host.readdir(cacheRoot)
+  } catch (error) {
+    if (!options.expectedPresent && isMissingEntryError(error)) return
+    throw error
+  }
+  let found = false
+  for (const entry of revisions) {
+    if (entry.type !== 'dir' || !/^c\.[a-f0-9]{64}\.[a-f0-9-]{36}$/.test(entry.name)) {
+      continue
+    }
+    let children: readonly { readonly name: string; readonly type: string }[]
+    try {
+      children = await options.host.readdir(joinHostPath(cacheRoot, entry.name))
+    } catch (error) {
+      if (isMissingEntryError(error)) continue
+      throw error
+    }
+    if (children.some((child) => child.name === options.leaseFileName)) {
+      found = true
+      break
+    }
+  }
+  if (options.expectedPresent && !found) {
+    throw new Error(
+      'Expected remote hvir-agent session lease file was not present before termination',
+    )
+  }
+  if (!options.expectedPresent && found) {
+    throw new Error(
+      'Remote hvir-agent session lease file remained present after confirmed termination',
+    )
+  }
+}
+
+/**
+ * Teardown policy for the persistent SSH agent probe:
+ * - Attempts exact termination (reconnecting first if disconnected) when an owned
+ *   remote session remains.
+ * - Retains the local registry directory and throws `PersistentAgentCleanupBlockedError`
+ *   with manual recovery instructions whenever cleanup cannot be confirmed.
+ */
+export async function finalizePersistentAgentProbeTeardown(options: {
+  readonly remainingSessionId: string | undefined
+  readonly isConnected: () => boolean
+  readonly reconnect: () => Promise<void>
+  readonly terminate: (id: string) => Promise<{ readonly outcome: string }>
+  readonly settleRemote: () => Promise<void>
+  readonly disposeRuntime: () => Promise<void>
+  readonly removeRegistryDir: () => Promise<void>
+  readonly primaryError?: Error
+  readonly reportCleanupBlocked?: (message: string) => void
+}): Promise<void> {
+  let unresolvedSessionId = options.remainingSessionId
+  if (unresolvedSessionId) {
+    try {
+      if (!options.isConnected()) {
+        await withProbeDeadline(
+          options.reconnect(),
+          PROBE_TEARDOWN_TIMEOUT_MS,
+          'Persistent agent probe reconnect during cleanup timed out',
+        )
+      }
+      const result = await withProbeDeadline(
+        options.terminate(unresolvedSessionId),
+        PROBE_TEARDOWN_TIMEOUT_MS,
+        'Persistent agent probe termination during cleanup timed out',
+      )
+      await withProbeDeadline(
+        options.settleRemote(),
+        PROBE_TEARDOWN_TIMEOUT_MS,
+        'Persistent agent probe remote settle during cleanup timed out',
+      ).catch(() => undefined)
+      if (result.outcome === 'terminated' || result.outcome === 'already-absent') {
+        unresolvedSessionId = undefined
+      }
+    } catch {
+      // Keep unresolvedSessionId set so registry is preserved and cleanup-blocked is reported.
+    }
+  }
+
+  await withProbeDeadline(
+    options.disposeRuntime(),
+    PROBE_TEARDOWN_TIMEOUT_MS,
+    'Persistent agent probe runtime disposal timed out',
+  ).catch(() => undefined)
+
+  if (unresolvedSessionId) {
+    const recovery =
+      '[probe:agent:ssh] cleanup-blocked: could not confirm cleanup of owned persistent SSH session; local reconciliation registry retained. Manual recovery: inspect `tmux -f /dev/null -S /tmp/hvir-$(id -u)/tmux.sock list-sessions` and terminate only the hvir-owned probe session.'
+    ;(options.reportCleanupBlocked ?? ((line) => console.error(line)))(recovery)
+    throw new PersistentAgentCleanupBlockedError(
+      'Could not confirm exact cleanup of owned persistent SSH probe session',
+    )
+  }
+
+  await options.removeRegistryDir().catch(() => undefined)
+  if (options.primaryError !== undefined) {
+    throw options.primaryError
+  }
 }
 
 /**
@@ -185,19 +343,27 @@ export async function runPersistentAgentSshProbe(
         lifetime.abort()
         coordinator.dispose()
         lifecycle.dispose()
-        await supervisor.disposeAllAndWait(5_000)
-        await sessions.flush()
-        await remote.dispose()
-        admission.dispose()
-        reports.dispose()
-        access.dispose()
-        await host.dispose()
+        await withProbeDeadline(
+          (async () => {
+            await supervisor.disposeAllAndWait(5_000)
+            await sessions.flush()
+            await remote.dispose()
+            admission.dispose()
+            reports.dispose()
+            access.dispose()
+            await host.dispose()
+          })(),
+          PROBE_TEARDOWN_TIMEOUT_MS,
+          'Persistent agent probe stack disposal timed out',
+        )
       },
     }
   }
 
   let stack = await makeStack(false)
-  let sessionId: string = randomUUID()
+  const sessionId: string = randomUUID()
+  let remainingSessionId: string | undefined
+  let primaryError: Error | undefined
   try {
     // 1. Launch persistent SSH shell with Agent Access OFF.
     const callbacks = stack.coordinator.buildSpawnCallbacks({
@@ -223,6 +389,7 @@ export async function runPersistentAgentSshProbe(
       cols: 120,
       rows: 24,
     })
+    remainingSessionId = sessionId
     await stack.sessions.flush()
     await stack.remote.settle()
 
@@ -380,13 +547,42 @@ export async function runPersistentAgentSshProbe(
       )
     }
 
-    // 6. Explicit termination releases remote tmux session & client cache lease.
+    // 6. Explicit termination releases remote tmux session & physically removes remote client cache lease.
+    const persistedBeforeTerminate = stack.sessions.getPersistentSession(sessionId)
+    const remoteIncarnation = persistedBeforeTerminate?.target?.incarnation
+    if (!remoteIncarnation) {
+      throw new Error(
+        'Persistent agent probe record missing remote incarnation before termination',
+      )
+    }
+    const leaseFileName = sessionLeaseFileName({
+      ownerLineage: stack.sessions.ownerLineage,
+      terminalId: sessionId,
+      remoteIncarnation,
+    })
+    const persistentBase = await resolvePersistentBase(
+      stack.host,
+      AbortSignal.timeout(10_000),
+    )
+    await verifyRemoteSessionLeaseState({
+      host: stack.host,
+      persistentBase,
+      leaseFileName,
+      expectedPresent: true,
+    })
+
     const terminated = await stack.coordinator.terminate(sessionId, stack.root)
     if (terminated.outcome !== 'terminated' && terminated.outcome !== 'already-absent') {
       throw new Error(`Persistent agent probe termination returned ${terminated.outcome}`)
     }
+    remainingSessionId = undefined
     await stack.remote.settle()
-    sessionId = ''
+    await verifyRemoteSessionLeaseState({
+      host: stack.host,
+      persistentBase,
+      leaseFileName,
+      expectedPresent: false,
+    })
 
     console.log(
       JSON.stringify({
@@ -402,12 +598,19 @@ export async function runPersistentAgentSshProbe(
         exactTerminationAndLeaseRelease: true,
       }),
     )
+  } catch (error) {
+    primaryError =
+      error instanceof Error ? error : new Error('Persistent SSH agent probe failed')
   } finally {
-    if (sessionId && stack.host.connectionState === 'connected') {
-      await stack.coordinator.terminate(sessionId, stack.root).catch(() => undefined)
-      await stack.remote.settle().catch(() => undefined)
-    }
-    await stack.disposeRuntime().catch(() => undefined)
-    await rm(registryDir, { recursive: true, force: true }).catch(() => undefined)
+    await finalizePersistentAgentProbeTeardown({
+      remainingSessionId,
+      isConnected: () => stack.host.connectionState === 'connected',
+      reconnect: () => stack.reconnectHost(),
+      terminate: (id) => stack.coordinator.terminate(id, stack.root),
+      settleRemote: () => stack.remote.settle(),
+      disposeRuntime: () => stack.disposeRuntime(),
+      removeRegistryDir: () => rm(registryDir, { recursive: true, force: true }),
+      primaryError,
+    })
   }
 }

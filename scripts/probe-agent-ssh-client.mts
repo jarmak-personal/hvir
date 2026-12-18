@@ -1,7 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
-import { runPersistentAgentSshProbe } from './probe-agent-ssh-persistent.mts'
+import {
+  PersistentAgentCleanupBlockedError,
+  runPersistentAgentSshProbe,
+} from './probe-agent-ssh-persistent.mts'
 import { SshHost } from '../src/main/project-host/ssh-host'
 import { LocalSshIdentitySource } from '../src/main/project-host/ssh-identity-source'
 import { RemoteAgentClientOwner } from '../src/main/agent/remote-client-owner'
@@ -491,9 +494,13 @@ async function main(): Promise<void> {
     await host.dispose()
   }
 }
-void main().catch((_error: unknown) => {
+void main().catch((error: unknown) => {
+  const category =
+    error instanceof PersistentAgentCleanupBlockedError
+      ? 'cleanup-blocked'
+      : 'transport-or-assertion'
   console.error(
-    `SSH client probe failed operation=${operation} status=${status ?? 'unknown'} category=transport-or-assertion`,
+    `SSH client probe failed operation=${operation} status=${status ?? 'unknown'} category=${category}`,
   )
   process.exitCode = 1
 })

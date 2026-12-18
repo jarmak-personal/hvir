@@ -793,6 +793,7 @@ export default tseslint.config(
       'scripts/real-host-ssh-relay.mts',
       'scripts/real-host-ssh-persistence-helpers.mts',
       'scripts/real-host-ssh-fidelity.mts',
+      'scripts/real-host-ssh-reboot.mts',
       'scripts/real-host-ssh-persistence.mts',
       'scripts/run-real-host-ssh-acceptance.mts',
       'scripts/require-release-ci-evidence.mts',

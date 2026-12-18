@@ -21,6 +21,8 @@ export const REAL_HOST_SSH_OPT_IN_ENVIRONMENT_KEYS = [
   'HVIR_REAL_SSH_DISPOSABLE_HOST',
   'HVIR_REAL_SSH_EXPECT_PREREQUISITE_REFUSAL',
   'HVIR_REAL_SSH_OUTAGE_MS',
+  'HVIR_REAL_SSH_REBOOT_COMMAND',
+  'HVIR_REAL_SSH_REBOOT_TIMEOUT_MS',
 ] as const
 
 export const ALL_REAL_HOST_SSH_ENVIRONMENT_KEYS = [
@@ -42,6 +44,19 @@ export type RealHostSshCapability = (typeof REAL_HOST_SSH_CAPABILITIES)[number]
 export const REAL_HOST_SSH_MIN_OUTAGE_MS = 32_000
 export const REAL_HOST_SSH_DEFAULT_OUTAGE_MS = 36_000
 export const REAL_HOST_SSH_MAX_OUTAGE_MS = 180_000
+
+/** Bounded disposable-VM reboot wait limits (only used when host-reboot is explicitly opted in). */
+export const REAL_HOST_SSH_MIN_REBOOT_TIMEOUT_MS = 30_000
+export const REAL_HOST_SSH_DEFAULT_REBOOT_TIMEOUT_MS = 240_000
+export const REAL_HOST_SSH_MAX_REBOOT_TIMEOUT_MS = 600_000
+
+/**
+ * Overall acceptance run budget inside the 20-minute CI workflow limit, reserving
+ * dedicated cleanup time so timed-out phases always leave room for teardown.
+ */
+export const REAL_HOST_SSH_RUN_DEADLINE_MS = 18 * 60 * 1_000
+export const REAL_HOST_SSH_CLEANUP_RESERVE_MS = 120_000
+export const REAL_HOST_SSH_DEFAULT_PHASE_TIMEOUT_MS = 90_000
 
 export const REAL_HOST_SSH_BASE_PHASES = [
   'configuration',
@@ -110,6 +125,8 @@ export interface RealHostSshConfiguration {
   readonly disposableHost: boolean
   readonly expectPrerequisiteRefusal: boolean
   readonly outageMs: number
+  readonly rebootCommand?: string
+  readonly rebootTimeoutMs: number
 }
 
 export type RealHostSshConfigurationResult =
@@ -155,6 +172,8 @@ export interface RealHostSshFailureEvidence {
   readonly status: 'failed'
   readonly phase: RealHostSshPhase
   readonly reason: RealHostSshFailureReason
+  readonly primaryFailurePhase?: RealHostSshPhase
+  readonly primaryFailureReason?: RealHostSshFailureReason
   readonly durationMs: number
   readonly connection: {
     readonly state: HostConnectionState
@@ -259,7 +278,28 @@ export function readRealHostSshConfiguration(
     }
   }
 
+  const rawRebootCommand = trimmed(environment.HVIR_REAL_SSH_REBOOT_COMMAND)
+  if (rawRebootCommand && hasControl(rawRebootCommand)) {
+    fields.push('HVIR_REAL_SSH_REBOOT_COMMAND')
+  }
+
+  const rawRebootTimeout = trimmed(environment.HVIR_REAL_SSH_REBOOT_TIMEOUT_MS)
+  let rebootTimeoutMs = REAL_HOST_SSH_DEFAULT_REBOOT_TIMEOUT_MS
+  if (rawRebootTimeout) {
+    const parsedRebootTimeout = Number(rawRebootTimeout)
+    if (
+      !Number.isSafeInteger(parsedRebootTimeout) ||
+      parsedRebootTimeout < REAL_HOST_SSH_MIN_REBOOT_TIMEOUT_MS ||
+      parsedRebootTimeout > REAL_HOST_SSH_MAX_REBOOT_TIMEOUT_MS
+    ) {
+      fields.push('HVIR_REAL_SSH_REBOOT_TIMEOUT_MS')
+    } else {
+      rebootTimeoutMs = parsedRebootTimeout
+    }
+  }
+
   const hasPersistence = capabilities.includes('persistence')
+  const hasHostReboot = capabilities.includes('host-reboot')
   if (capabilities.some((cap) => cap !== 'persistence') && !hasPersistence) {
     pushUnique(fields, 'HVIR_REAL_SSH_CAPABILITIES')
   }
@@ -268,6 +308,15 @@ export function readRealHostSshConfiguration(
     !disposableHost
   ) {
     pushUnique(fields, 'HVIR_REAL_SSH_DISPOSABLE_HOST')
+  }
+  if (hasHostReboot && !rawRebootCommand) {
+    pushUnique(fields, 'HVIR_REAL_SSH_REBOOT_COMMAND')
+  }
+  if (rawRebootCommand && !hasHostReboot) {
+    pushUnique(fields, 'HVIR_REAL_SSH_REBOOT_COMMAND')
+  }
+  if (rawRebootTimeout && !hasHostReboot) {
+    pushUnique(fields, 'HVIR_REAL_SSH_REBOOT_TIMEOUT_MS')
   }
   if (
     expectPrerequisiteRefusal &&
@@ -295,6 +344,8 @@ export function readRealHostSshConfiguration(
       disposableHost,
       expectPrerequisiteRefusal,
       outageMs,
+      ...(rawRebootCommand ? { rebootCommand: rawRebootCommand } : {}),
+      rebootTimeoutMs,
     },
   }
 }
@@ -318,6 +369,8 @@ export function initialPersistenceEvidence(
 export function createRealHostSshFailureEvidence(options: {
   readonly phase: RealHostSshPhase
   readonly reason: RealHostSshFailureReason
+  readonly primaryFailurePhase?: RealHostSshPhase
+  readonly primaryFailureReason?: RealHostSshFailureReason
   readonly durationMs: number
   readonly connectionState: HostConnectionState
   readonly watchTier: HostWatchTier
@@ -330,6 +383,12 @@ export function createRealHostSshFailureEvidence(options: {
     status: 'failed',
     phase: options.phase,
     reason: options.reason,
+    ...(options.primaryFailurePhase
+      ? { primaryFailurePhase: options.primaryFailurePhase }
+      : {}),
+    ...(options.primaryFailureReason
+      ? { primaryFailureReason: options.primaryFailureReason }
+      : {}),
     durationMs: boundedDuration(options.durationMs),
     connection: {
       state: options.connectionState,
@@ -507,4 +566,159 @@ function boundedCount(value: number): number {
 function boundedDuration(value: number): number {
   if (!Number.isFinite(value) || value < 0) return 0
   return Math.min(Math.round(value), 86_400_000)
+}
+
+export class RealHostPhaseTimeoutError extends Error {
+  readonly phase: RealHostSshPhase
+
+  constructor(phase: RealHostSshPhase, message = 'Real-host SSH operation timed out') {
+    super(message)
+    this.name = 'RealHostPhaseTimeoutError'
+    this.phase = phase
+  }
+}
+
+/**
+ * Runs a single acceptance phase under both an explicit per-phase timeout and the
+ * overall run deadline (preserving a dedicated cleanup reserve), passing a phase
+ * AbortSignal and settling timed-out work briefly before returning control.
+ */
+export async function runWithPhaseDeadline<T>(options: {
+  readonly phase: RealHostSshPhase
+  readonly phaseTimeoutMs: number
+  readonly runDeadlineAtMs: number
+  readonly cleanupReserveMs?: number
+  readonly settleMs?: number
+  readonly now?: () => number
+  readonly parentSignal?: AbortSignal
+  readonly task: (signal: AbortSignal) => Promise<T>
+}): Promise<T> {
+  const now = options.now ?? Date.now
+  const reserveMs = options.cleanupReserveMs ?? REAL_HOST_SSH_CLEANUP_RESERVE_MS
+  const remainingRunMs = options.runDeadlineAtMs - reserveMs - now()
+  const effectiveTimeoutMs = Math.min(options.phaseTimeoutMs, remainingRunMs)
+  if (!Number.isFinite(effectiveTimeoutMs) || effectiveTimeoutMs <= 0) {
+    throw new RealHostPhaseTimeoutError(
+      options.phase,
+      'Real-host SSH run deadline exhausted before cleanup reserve',
+    )
+  }
+
+  const controller = new AbortController()
+  const onParentAbort = (): void => {
+    controller.abort(options.parentSignal?.reason ?? new Error('Parent run aborted'))
+  }
+  if (options.parentSignal) {
+    if (options.parentSignal.aborted) {
+      onParentAbort()
+    } else {
+      options.parentSignal.addEventListener('abort', onParentAbort, { once: true })
+    }
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
+  const timeoutError = new RealHostPhaseTimeoutError(options.phase)
+  const taskPromise = Promise.resolve().then(() => options.task(controller.signal))
+  // Prevent unhandled rejection if the task settles after timeout.
+  const settledTask = taskPromise.then(
+    () => undefined,
+    () => undefined,
+  )
+
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        controller.abort(timeoutError)
+        reject(timeoutError)
+      }, effectiveTimeoutMs)
+      taskPromise.then(
+        (value) => {
+          if (!timedOut) resolve(value)
+        },
+        (error) => {
+          if (!timedOut) {
+            reject(error instanceof Error ? error : new Error(String(error)))
+          }
+        },
+      )
+    })
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    if (options.parentSignal) {
+      options.parentSignal.removeEventListener('abort', onParentAbort)
+    }
+    if (timedOut) {
+      const settleMs = Math.max(0, options.settleMs ?? 1_500)
+      if (settleMs > 0) {
+        let settleTimer: ReturnType<typeof setTimeout> | undefined
+        await Promise.race([
+          settledTask,
+          new Promise<void>((resolve) => {
+            settleTimer = setTimeout(resolve, settleMs)
+          }),
+        ])
+        if (settleTimer !== undefined) clearTimeout(settleTimer)
+      }
+    }
+  }
+}
+
+/**
+ * Ensures `cleanup-blocked` always takes precedence as the final failure reason
+ * when owned remote sessions could not be confirmed cleaned, without losing
+ * the original failing exercise phase/reason or letting generic cleanup errors
+ * overwrite `cleanup-blocked`.
+ */
+export function selectCleanupFailureOutcome(options: {
+  readonly existingFailure: RealHostSshFailureEvidence | undefined
+  readonly cleanupReason: 'cleanup-blocked' | 'cleanup-failed' | 'dispose-failed'
+}): {
+  readonly keepExisting: boolean
+  readonly reason: RealHostSshFailureReason
+  readonly primaryFailurePhase?: RealHostSshPhase
+  readonly primaryFailureReason?: RealHostSshFailureReason
+} {
+  const { existingFailure, cleanupReason } = options
+  if (existingFailure?.reason === 'cleanup-blocked') {
+    return {
+      keepExisting: true,
+      reason: 'cleanup-blocked',
+      ...(existingFailure.primaryFailurePhase
+        ? { primaryFailurePhase: existingFailure.primaryFailurePhase }
+        : {}),
+      ...(existingFailure.primaryFailureReason
+        ? { primaryFailureReason: existingFailure.primaryFailureReason }
+        : {}),
+    }
+  }
+  if (cleanupReason === 'cleanup-blocked') {
+    return {
+      keepExisting: false,
+      reason: 'cleanup-blocked',
+      ...(existingFailure
+        ? {
+            primaryFailurePhase: existingFailure.phase,
+            primaryFailureReason: existingFailure.reason,
+          }
+        : {}),
+    }
+  }
+  if (existingFailure && cleanupReason === 'dispose-failed') {
+    return {
+      keepExisting: true,
+      reason: existingFailure.reason,
+    }
+  }
+  return {
+    keepExisting: false,
+    reason: cleanupReason,
+    ...(existingFailure
+      ? {
+          primaryFailurePhase: existingFailure.phase,
+          primaryFailureReason: existingFailure.reason,
+        }
+      : {}),
+  }
 }
