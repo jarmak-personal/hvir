@@ -2,6 +2,7 @@ import { TerminalCommandHandoffOwner } from './terminal/command-handoff-owner'
 import type { LiveSessionMetadataSources } from './terminal/live-session-metadata'
 import type { ProjectHostCatalog } from './project-host/project-host-catalog'
 import type { PtyAgentEnvironmentRegistrar } from './pty/pty-contract'
+import type { TerminalLifecycleSource } from './terminal/terminal-lifecycle-contract'
 import { localPath } from '../shared/host-path'
 import type { WorkbenchRuntime } from './workbench-runtime'
 import type { RendererResourceScopes } from './renderer-resource-scopes'
@@ -25,7 +26,12 @@ export function installDocumentSurfaces(
   start: (
     sources: LiveSessionMetadataSources,
     hosts: ProjectHostCatalog,
-    ptys: PtyAgentEnvironmentRegistrar,
+    terminals:
+      | PtyAgentEnvironmentRegistrar
+      | {
+          readonly ptySupervisor: PtyAgentEnvironmentRegistrar
+          readonly terminalLifecycle?: TerminalLifecycleSource
+        },
   ) => Promise<void>
 } {
   const htmlPreviews = runtime.own(
@@ -66,10 +72,13 @@ export function installDocumentSurfaces(
     extensions,
     agents,
     terminalHandoffs,
-    start: async (sources, hosts, ptys) => {
+    start: async (sources, hosts, terminals) => {
+      const ptys = 'agentEnvironment' in terminals ? terminals : terminals.ptySupervisor
+      const lifecycle =
+        'agentEnvironment' in terminals ? undefined : terminals.terminalLifecycle
       await Promise.all([
         extensions.start(hosts.local, sources, hosts),
-        agents.start(hosts.local, sources, hosts, ptys),
+        agents.start(hosts.local, sources, hosts, ptys, lifecycle),
       ])
     },
   }

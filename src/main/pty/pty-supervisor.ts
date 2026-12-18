@@ -52,6 +52,7 @@ import {
   buildManagedPtyInfo,
   buildPersistentAttachEntryInput,
   buildPersistentCreateSpec,
+  buildPtyAgentTarget,
   buildSpawnEntryInput,
   composeSpawnEnvironment,
   connectPreparedPtyTerminal,
@@ -213,12 +214,7 @@ export class PtySupervisor {
       pending.assertCurrent()
       const agent = this.agentTargetEnvironment
         ? await this.agentTargetEnvironment(
-            {
-              instanceId,
-              ownerId: req.ownerId,
-              ownerGeneration: req.ownerGeneration ?? 0,
-              workspaceRoot: req.workspaceRoot ?? req.cwd,
-            },
+            buildPtyAgentTarget(req, sessionId, instanceId),
             pending.signal,
           )
         : undefined

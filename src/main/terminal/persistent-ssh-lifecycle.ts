@@ -116,6 +116,15 @@ export class PersistentSshLifecycleCoordinator {
           root: spawnRecord.workspaceRoot,
           persistence: undefined,
         })
+        this.deps.lifecycle.publish({
+          hostId: asHostId(spawnRecord.workspaceRoot.hostId),
+          terminalId: spawnRecord.id,
+          ownerLineage: this.deps.sessions.ownerLineage,
+          remoteIncarnation: incarnation,
+          workspaceRoot: spawnRecord.workspaceRoot,
+          phase: 'confirmed-absent',
+          occurredAt: Date.now(),
+        })
       },
       confirmCreated: async (identity) => {
         const confirmed = await this.deps.sessions.confirmPersistentSshCreated(
