@@ -54,6 +54,7 @@ interface Entry {
   cached?: CachedRemoteClient
   forwardUncertain?: boolean
   forward?: StreamLocalForward
+  closeWork?: Promise<void>
   releaseWork?: Promise<void>
   state: AgentForwardState
 }
@@ -231,7 +232,7 @@ export class RemoteAgentClientOwner {
       const empty = this.demand.endLaunch(host.hostId, launchToken)
       if (empty) {
         const current = this.entries.get(host.hostId)
-        if (current?.persistent) void this.close(current).catch(() => undefined)
+        if (current?.persistent) this.trackBackground(this.close(current))
       }
     }
     launch.addEventListener('abort', onLaunchAbort, { once: true })
@@ -337,12 +338,12 @@ export class RemoteAgentClientOwner {
     this.entries.set(host.hostId, entry)
     const created = entry
     disposeState = host.onConnectionState((state) => {
-      if (state !== 'connected') void this.close(created).catch(() => undefined)
+      if (state !== 'connected') this.trackBackground(this.close(created))
     })
     lifecycle.addEventListener(
       'abort',
       () => {
-        void this.close(created).catch(() => undefined)
+        this.trackBackground(this.close(created))
       },
       { once: true },
     )
@@ -672,21 +673,27 @@ export class RemoteAgentClientOwner {
     void settled.finally(() => this.backgroundWork.delete(settled))
   }
 
-  private async close(entry: Entry): Promise<void> {
-    if (this.entries.get(entry.host.hostId) !== entry) return
+  private close(entry: Entry): Promise<void> {
+    if (entry.closeWork) return entry.closeWork
+    if (this.entries.get(entry.host.hostId) !== entry) return Promise.resolve()
     this.entries.delete(entry.host.hostId)
     this.ports.scopes.revoke(entry.host.hostId, entry.generation)
     entry.controller.abort()
-    await entry.disposeState()
-    this.ports.changed()
-    const pointers = this.demand.takeHostPointers(entry.host.hostId)
-    await entry.work?.catch(() => undefined)
-    if (pointers.length && entry.host.connectionState === 'connected') {
-      await Promise.all(
-        pointers.map((pointer) => this.safeInvalidatePointer(entry.host, pointer)),
-      )
-    }
-    await this.release(entry)
+    const work = (async () => {
+      await entry.disposeState()
+      this.ports.changed()
+      const pointers = this.demand.takeHostPointers(entry.host.hostId)
+      await entry.work?.catch(() => undefined)
+      if (pointers.length && entry.host.connectionState === 'connected') {
+        await Promise.all(
+          pointers.map((pointer) => this.safeInvalidatePointer(entry.host, pointer)),
+        )
+      }
+      await this.release(entry)
+    })()
+    entry.closeWork = work
+    this.trackBackground(work)
+    return work
   }
 
   private release(entry: Entry): Promise<void> {
