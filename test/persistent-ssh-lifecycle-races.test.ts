@@ -24,6 +24,7 @@ import type {
   PersistentTerminalPort,
   PersistentTerminalQueryResult,
   PersistentTerminalRemoteIdentity,
+  PersistentTerminalTerminateResult,
   ProjectHost,
 } from '../src/main/project-host'
 import { plainShellProvider } from '../src/main/harness/harness-provider'
@@ -70,19 +71,30 @@ function createControllableSshHost(options: {
   initialGeneration?: string
   onCreate?: (
     spec: PersistentTerminalCreateSpec,
+    signal?: AbortSignal,
   ) => Promise<PersistentTerminalCreateResult>
   onAttach?: () => Promise<PersistentTerminalAttachResult>
-  onQueryByLaunchOp?: () => Promise<PersistentTerminalLaunchOpResult>
-  onQueryExact?: () => Promise<PersistentTerminalQueryResult>
+  onQueryByLaunchOp?: (signal?: AbortSignal) => Promise<PersistentTerminalLaunchOpResult>
+  onQueryExact?: (signal?: AbortSignal) => Promise<PersistentTerminalQueryResult>
+  onTerminateExact?: (signal?: AbortSignal) => Promise<PersistentTerminalTerminateResult>
 }) {
   let state: HostConnectionState = 'connected'
   let generation = options.initialGeneration ?? 'gen-1'
-  const terminateExactSpy = vi.fn(() =>
-    Promise.resolve({ status: 'terminated' as const }),
+  const terminateExactSpy = vi.fn(
+    (
+      _target: unknown,
+      signal?: AbortSignal,
+    ): Promise<PersistentTerminalTerminateResult> =>
+      options.onTerminateExact
+        ? options.onTerminateExact(signal)
+        : Promise.resolve({ status: 'terminated' as const }),
   )
   const createSpy = vi.fn(
-    (spec: PersistentTerminalCreateSpec): Promise<PersistentTerminalCreateResult> => {
-      if (options.onCreate) return options.onCreate(spec)
+    (
+      spec: PersistentTerminalCreateSpec,
+      signal?: AbortSignal,
+    ): Promise<PersistentTerminalCreateResult> => {
+      if (options.onCreate) return options.onCreate(spec, signal)
       const identity: PersistentTerminalRemoteIdentity = {
         hostId: spec.hostId,
         ownerLineage: spec.ownerLineage,
@@ -103,15 +115,17 @@ function createControllableSshHost(options: {
       ? options.onAttach()
       : Promise.resolve<PersistentTerminalAttachResult>({ status: 'absent' }),
   )
-  const queryByLaunchOpSpy = vi.fn(() =>
-    options.onQueryByLaunchOp
-      ? options.onQueryByLaunchOp()
-      : Promise.resolve<PersistentTerminalLaunchOpResult>({ status: 'absent' }),
+  const queryByLaunchOpSpy = vi.fn(
+    (_query: unknown, signal?: AbortSignal): Promise<PersistentTerminalLaunchOpResult> =>
+      options.onQueryByLaunchOp
+        ? options.onQueryByLaunchOp(signal)
+        : Promise.resolve<PersistentTerminalLaunchOpResult>({ status: 'absent' }),
   )
-  const queryExactSpy = vi.fn(() =>
-    options.onQueryExact
-      ? options.onQueryExact()
-      : Promise.resolve<PersistentTerminalQueryResult>({ status: 'absent' }),
+  const queryExactSpy = vi.fn(
+    (_target: unknown, signal?: AbortSignal): Promise<PersistentTerminalQueryResult> =>
+      options.onQueryExact
+        ? options.onQueryExact(signal)
+        : Promise.resolve<PersistentTerminalQueryResult>({ status: 'absent' }),
   )
   const port: PersistentTerminalPort = {
     probe: vi.fn(() =>
@@ -686,5 +700,231 @@ describe('PersistentSshLifecycleCoordinator race and confirmed-loss contracts', 
     tracker.abortAll()
     expect(tracker.activeCount).toBe(0)
     expect(lease3.isCurrent()).toBe(false)
+  })
+
+  it('cancels the durable launching reservation on pre-dispatch create abort and preserves it after onDispatched fires', async () => {
+    const storage = createMemoryStorageHost()
+    const sessions = await TerminalSessionRegistry.load(storage, STORAGE_FILE)
+    const supervisor = new PtySupervisor()
+    const lifecycle = new TerminalLifecyclePublication()
+
+    let fireOnDispatched = false
+    const ssh = createControllableSshHost({
+      onCreate: (spec) => {
+        if (fireOnDispatched) spec.onDispatched?.()
+        return Promise.reject(new Error('SSH create aborted'))
+      },
+    })
+    const coordinator = new PersistentSshLifecycleCoordinator({
+      ptySupervisor: supervisor,
+      sessions,
+      lifecycle,
+      getHost: (id) => (id === SSH_HOST_ID ? ssh.host : undefined),
+    })
+
+    // Case 1: Abort/error inside port.create() BEFORE onDispatched fires rolls back the launching record.
+    const preDispatchSpy = vi.fn()
+    await expect(
+      supervisor.spawn({
+        host: ssh.host,
+        provider: plainShellProvider,
+        cwd: SSH_ROOT,
+        workspaceRoot: SSH_ROOT,
+        ownerId: 1,
+        sessionId: 'pre-dispatch-abort',
+        onDispatch: preDispatchSpy,
+        persistent: coordinator.buildSpawnCallbacks({
+          id: 'pre-dispatch-abort',
+          providerId: PROVIDER_SHELL,
+          profileId: PROFILE_SHELL,
+          launchRevision: 1,
+          workspaceRoot: SSH_ROOT,
+          cwd: SSH_ROOT,
+          title: 'Pre-dispatch abort',
+          position: 0,
+          active: true,
+        }),
+      }),
+    ).rejects.toThrow('SSH create aborted')
+    expect(preDispatchSpy).not.toHaveBeenCalled()
+    expect(sessions.getPersistentSession('pre-dispatch-abort')).toBeUndefined()
+
+    // Case 2: Error AFTER onDispatched fires preserves the durable launching record for @hvir_launch_op reconciliation.
+    fireOnDispatched = true
+    const postDispatchSpy = vi.fn()
+    await expect(
+      supervisor.spawn({
+        host: ssh.host,
+        provider: plainShellProvider,
+        cwd: SSH_ROOT,
+        workspaceRoot: SSH_ROOT,
+        ownerId: 1,
+        sessionId: 'post-dispatch-error',
+        onDispatch: postDispatchSpy,
+        persistent: coordinator.buildSpawnCallbacks({
+          id: 'post-dispatch-error',
+          providerId: PROVIDER_SHELL,
+          profileId: PROFILE_SHELL,
+          launchRevision: 1,
+          workspaceRoot: SSH_ROOT,
+          cwd: SSH_ROOT,
+          title: 'Post-dispatch error',
+          position: 1,
+          active: false,
+        }),
+      }),
+    ).rejects.toThrow('SSH create aborted')
+    expect(postDispatchSpy).toHaveBeenCalledOnce()
+    expect(sessions.getPersistentSession('post-dispatch-error')?.persistence.state).toBe(
+      'launching',
+    )
+
+    coordinator.dispose()
+    lifecycle.dispose()
+    await supervisor.disposeAllAndWait()
+  })
+
+  it('aborts in-flight reconciles on dispose() and fences late queryByLaunchOp, queryExact, and terminateExact completions', async () => {
+    // Exercise each remote reconciliation path independently with a fresh coordinator.
+    const runDisposeFenceCase = async (
+      kind: 'launching' | 'unknown' | 'termination-pending',
+    ) => {
+      const storage = createMemoryStorageHost()
+      const writeSpy = vi.spyOn(storage, 'writeFile')
+      const sessions = await TerminalSessionRegistry.load(storage, STORAGE_FILE)
+      const supervisor = new PtySupervisor()
+      const lifecycle = new TerminalLifecyclePublication()
+      const events: TerminalLifecycleEvent[] = []
+      lifecycle.subscribe((e) => events.push(e))
+
+      const id = `dispose-${kind}`
+      await sessions.reservePersistentSshLaunch({
+        id,
+        providerId: PROVIDER_SHELL,
+        profileId: PROFILE_SHELL,
+        launchRevision: 1,
+        workspaceRoot: SSH_ROOT,
+        cwd: SSH_ROOT,
+        title: id,
+        position: 0,
+        active: true,
+        launchOperationId: `op-${kind}`,
+        incarnation: `inc-${kind}`,
+      })
+      if (kind !== 'launching') {
+        await sessions.confirmPersistentSshCreated(id, `op-${kind}`, {
+          serverPid: 9101,
+          serverStartTime: 1700000900,
+          sessionId: '$9',
+          paneId: '%9',
+        })
+        if (kind === 'unknown') {
+          await sessions.markPersistentSshUnknown(id, `inc-${kind}`)
+        } else {
+          await sessions.requestPersistentSshTermination(id, `stop-${kind}`)
+        }
+      }
+
+      let capturedSignal: AbortSignal | undefined
+      let resolveRemote!: () => void
+      const remoteGate = new Promise<void>((resolve) => {
+        resolveRemote = resolve
+      })
+
+      const ssh = createControllableSshHost({
+        onQueryByLaunchOp: async (signal) => {
+          capturedSignal = signal
+          await remoteGate
+          return {
+            status: 'found',
+            identity: {
+              hostId: SSH_HOST_ID,
+              ownerLineage: sessions.ownerLineage,
+              terminalId: id,
+              launchOperationId: `op-${kind}`,
+              incarnation: `inc-${kind}`,
+              serverPid: 9101,
+              serverStartTime: 1700000900,
+              sessionId: '$9',
+              paneId: '%9',
+              panePid: 9102,
+            },
+            metadata: {
+              cols: 80,
+              rows: 24,
+              paneDead: false,
+              alternateScreen: false,
+              historySize: 0,
+              historyLimit: 5000,
+              title: 'sh',
+            },
+          }
+        },
+        onQueryExact: async (signal) => {
+          capturedSignal = signal
+          await remoteGate
+          return {
+            status: 'exited',
+            metadata: {
+              cols: 80,
+              rows: 24,
+              paneDead: true,
+              alternateScreen: false,
+              historySize: 0,
+              historyLimit: 5000,
+              title: 'sh',
+              exitCode: 9,
+            },
+            exitCode: 9,
+            signal: undefined,
+          }
+        },
+        onTerminateExact: async (signal) => {
+          capturedSignal = signal
+          await remoteGate
+          return { status: 'terminated' }
+        },
+      })
+
+      const persistenceChanges: unknown[] = []
+      const coordinator = new PersistentSshLifecycleCoordinator({
+        ptySupervisor: supervisor,
+        sessions,
+        lifecycle,
+        getHost: (hostId) => (hostId === SSH_HOST_ID ? ssh.host : undefined),
+        onPersistenceChanged: (e) => persistenceChanges.push(e),
+      })
+
+      const reconcilePromise = coordinator.reconcileHost(ssh.host)
+      while (!capturedSignal) {
+        await new Promise((resolve) => setTimeout(resolve, 1))
+      }
+      expect(capturedSignal.aborted).toBe(false)
+
+      const writesBeforeDispose = writeSpy.mock.calls.length
+      const eventsBeforeDispose = events.length
+      const changesBeforeDispose = persistenceChanges.length
+      const stateBeforeDispose = sessions.getPersistentSession(id)?.persistence.state
+
+      coordinator.dispose()
+      expect(capturedSignal.aborted).toBe(true)
+
+      resolveRemote()
+      await reconcilePromise
+
+      expect(writeSpy.mock.calls.length).toBe(writesBeforeDispose)
+      expect(events.length).toBe(eventsBeforeDispose)
+      expect(persistenceChanges.length).toBe(changesBeforeDispose)
+      expect(sessions.getPersistentSession(id)?.persistence.state).toBe(
+        stateBeforeDispose,
+      )
+
+      lifecycle.dispose()
+      await supervisor.disposeAllAndWait()
+    }
+
+    await runDisposeFenceCase('launching')
+    await runDisposeFenceCase('unknown')
+    await runDisposeFenceCase('termination-pending')
   })
 })
