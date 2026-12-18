@@ -10,6 +10,25 @@ export interface PendingPtyExit {
   readonly dispose: Disposer
 }
 
+export async function waitForPendingPtyExits(
+  pendingExits: readonly PendingPtyExit[],
+  timeoutMs: number,
+): Promise<void> {
+  if (pendingExits.length === 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      Promise.all(pendingExits.map(({ promise }) => promise)),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+    for (const pending of pendingExits) void pending.dispose()
+  }
+}
+
 /** Monotonic resource state, revoked by the facade or an actual process exit. */
 export class PtySessionLifetime {
   private exited = false

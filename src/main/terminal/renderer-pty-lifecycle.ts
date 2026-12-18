@@ -140,6 +140,13 @@ export function attachRendererPty(
           sendRendererEvent(sender, 'pty:exit', { id: managed.id, ...exit })
         }
       },
+      onDetached: (reason) => {
+        void detach()
+        ptyLease.release()
+        if (deps.rendererResources.isCurrent(owner) && !sender.isDestroyed()) {
+          sendRendererEvent(sender, 'pty:detached', { id: managed.id, reason })
+        }
+      },
       onTelemetry: (telemetry) => {
         if (deps.rendererResources.isCurrent(owner) && !sender.isDestroyed()) {
           sendRendererEvent(sender, 'pty:telemetry', { id: managed.id, telemetry })

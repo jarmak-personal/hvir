@@ -7,11 +7,11 @@ import type { RendererResourceScopes, RendererOwner } from '../renderer-resource
 import type { RendererEventPublisher } from '../renderer-event-publisher'
 import type { ExtensionApplicationRuntime } from '../extensions/extension-application'
 import type {
-  PtySupervisor,
+  PtyAgentEnvironmentRegistrar,
   PtyAgentTarget,
   PtyAgentEnvironment,
   PtyAgentEnvironmentProvider,
-} from '../pty/pty-supervisor'
+} from '../pty/pty-contract'
 import { plannedAgentEndpoint } from '../project-host/local-agent-endpoint'
 import { AgentReportOwner } from '../viewer/agent-report-owner'
 import { LocalAgentAccessOwner } from './access-owner'
@@ -80,7 +80,7 @@ export class AgentApplicationRuntime {
     host: ProjectHost,
     sources: LiveSessionMetadataSources,
     hosts: Pick<ProjectHostCatalog, 'hostById'>,
-    ptys: PtySupervisor,
+    ptys: PtyAgentEnvironmentRegistrar,
   ): Promise<void> {
     if (!this.disposeEnvironment) {
       this.access.endpoint = plannedAgentEndpoint(this.access.instance)

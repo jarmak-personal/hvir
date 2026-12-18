@@ -375,6 +375,22 @@ export default tseslint.config(
       'PersistentTerminalPort is a leaf host contract and cannot import concrete SSH, local, provider, supervisor, or renderer implementations.',
     ),
   },
+  // Terminal lifecycle leaf contract imports no concrete publisher, state owner, or host adapter.
+  {
+    files: ['src/main/terminal/terminal-lifecycle-contract.ts'],
+    rules: dependencyDirectionRules(
+      '^electron$|^ssh2$|^node-pty$|(^|/)(preload|renderer|workers)(/|$)|(^|/)(pty|harness|agent|project-host)(/|$)|(^|/)(terminal-lifecycle-publication|session-registry|session-persistence|persistent-ssh-lifecycle|pty-supervisor|ssh-|local-host)',
+      'The terminal lifecycle leaf contract depends only on shared leaves, never on concrete publishers, supervisors, registries, hosts, or subscribers.',
+    ),
+  },
+  // Agent-access and bridge subscribers consume leaf contracts, never concrete terminal/SSH owners.
+  {
+    files: ['src/main/agent/**/*.{ts,tsx,mts,cts}'],
+    rules: dependencyDirectionRules(
+      '(^|/)(terminal-lifecycle-publication|pty-supervisor|session-registry|session-persistence-store|persistent-ssh-lifecycle)(\\.[cm]?[jt]sx?)?$|(^|/)project-host/ssh-|(^|/)ssh-(host|tmux|transport|client|file|watch|pty|stream|auth|config|command|abort|buffered|exclusive|identity|sftp|text)',
+      'Agent-access and bridge subscribers consume leaf contracts (terminal-lifecycle-contract, pty-contract, project-host), never concrete publishers, PtySupervisor, TerminalSessionRegistry, or SSH implementations.',
+    ),
+  },
   // Concrete catalogs implement host capabilities without project persistence/workflows.
   // The ProjectHost contract cannot depend on any concrete owner it describes.
   {

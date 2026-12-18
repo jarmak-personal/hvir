@@ -24,7 +24,6 @@ import { createWorkspaceCleanup } from './workspace-cleanup'
 import { WorkspaceRemovalCoordinator } from './workspace-removal-coordinator'
 import { TerminalSessionRegistry } from './terminal/session-registry'
 import { TerminalWorkspaceMoveCoordinator } from './terminal/terminal-workspace-move-coordinator'
-import { installTerminalIdentityPublication } from './terminal/terminal-identity-publication'
 import { RendererResourceScopes, type RendererOwner } from './renderer-resource-scopes'
 import { createRendererPresentationInstaller } from './renderer-presentation-resources'
 import { createElectronWindowManager } from './window/electron-window-manager'
@@ -237,6 +236,8 @@ function createWorkbenchEntry(): void {
       diagnostics,
       terminalSessionRegistry,
       rendererScopes,
+      hostCatalog,
+      rendererEvents,
     )
     ptySupervisor = terminals.ptySupervisor
     const sessionsPorts = installApplicationSessionsObservation(
@@ -266,7 +267,7 @@ function createWorkbenchEntry(): void {
       (coordinator) => coordinator.dispose(),
     )
     const workspaceCleanup = createWorkspaceCleanup({
-      ptys: ptySupervisor,
+      ...terminals,
       resources: rendererScopes,
       sessions: terminalSessionRegistry,
       webPanes: webPaneRoutes,
@@ -339,7 +340,6 @@ function createWorkbenchEntry(): void {
       }),
       (badge) => badge.clear(),
     )
-    installTerminalIdentityPublication(runtime, ptySupervisor, rendererEvents)
     const withSshPresentation = <T>(owner: RendererOwner, operation: () => T): T => {
       if (!sshPrompter) throw new Error('SSH prompting is unavailable')
       return sshPrompter.runForOwner(owner, operation)

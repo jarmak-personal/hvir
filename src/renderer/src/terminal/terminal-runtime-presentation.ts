@@ -58,5 +58,14 @@ export function terminalUnavailablePresentation(
       }
     case 'fork-unavailable':
       return { status: 'Fork unavailable · source conversation data is missing' }
+    case 'persistent-unavailable':
+      return { status: result.message }
+    case 'persistent-loss':
+      return {
+        status:
+          result.status === 'confirmed-exited'
+            ? 'Remote SSH process exited'
+            : 'Remote SSH session is no longer running',
+      }
   }
 }

@@ -11,7 +11,75 @@ import {
   type TerminalAttentionState,
   type TerminalName,
 } from '../../shared'
+import {
+  isValidOwnerLineage,
+  normalizeLoadedPersistentSsh,
+  parseStoredPersistentSsh,
+  type StoredPersistentSshState,
+} from './session-persistence-format'
 import { harnessProvider } from '../harness/harness-provider'
+
+export const TERMINAL_SESSION_FILE_VERSION = 7
+const LEGACY_V6_FILE_VERSION = 6
+const LEGACY_ATTENTION_OR_SKIP_FILE_VERSION = 5
+const LEGACY_PROFILE_FILE_VERSION = 4
+const LEGACY_WORKSPACE_FILE_VERSION = 3
+const LEGACY_PROVIDER_FILE_VERSION = 2
+const LEGACY_ADAPTER_FILE_VERSION = 1
+
+export interface ParsedSessionRegistryFile {
+  readonly sessions: readonly StoredTerminalSession[]
+  readonly ownerLineage?: string
+  readonly migrated: boolean
+  readonly invalidSchema: boolean
+}
+
+export function parseSessionRegistryFile(value: unknown): ParsedSessionRegistryFile {
+  if (
+    !isRecord(value) ||
+    (value['version'] !== TERMINAL_SESSION_FILE_VERSION &&
+      value['version'] !== LEGACY_V6_FILE_VERSION &&
+      value['version'] !== LEGACY_ATTENTION_OR_SKIP_FILE_VERSION &&
+      value['version'] !== LEGACY_PROFILE_FILE_VERSION &&
+      value['version'] !== LEGACY_WORKSPACE_FILE_VERSION &&
+      value['version'] !== LEGACY_PROVIDER_FILE_VERSION &&
+      value['version'] !== LEGACY_ADAPTER_FILE_VERSION)
+  ) {
+    return { sessions: [], migrated: false, invalidSchema: true }
+  }
+  const ownerLineage =
+    value['version'] === TERMINAL_SESSION_FILE_VERSION &&
+    isValidOwnerLineage(value['ownerLineage'])
+      ? value['ownerLineage']
+      : undefined
+  const rawSessions = value['sessions']
+  if (!Array.isArray(rawSessions)) {
+    return { sessions: [], ownerLineage, migrated: false, invalidSchema: true }
+  }
+  const parsed = rawSessions
+    .map((session) =>
+      value['version'] === TERMINAL_SESSION_FILE_VERSION ||
+      value['version'] === LEGACY_V6_FILE_VERSION
+        ? parseStoredSession(session)
+        : value['version'] === LEGACY_ATTENTION_OR_SKIP_FILE_VERSION
+          ? parseAttentionOrSkipStoredSession(session)
+          : value['version'] === LEGACY_PROFILE_FILE_VERSION ||
+              value['version'] === LEGACY_WORKSPACE_FILE_VERSION
+            ? parsePreSkipStoredSession(session)
+            : parseLegacyStoredSession(
+                session,
+                value['version'] === LEGACY_ADAPTER_FILE_VERSION,
+              ),
+    )
+    .filter((session): session is StoredTerminalSession => Boolean(session))
+    .map((session) => normalizeLoadedPersistentSsh(session))
+  return {
+    sessions: parsed,
+    ownerLineage,
+    migrated: value['version'] !== TERMINAL_SESSION_FILE_VERSION,
+    invalidSchema: parsed.length !== rawSessions.length,
+  }
+}
 
 export const TERMINAL_ID = /^[a-zA-Z0-9-]{1,80}$/
 export const MAX_SESSIONS = 500
@@ -32,6 +100,7 @@ export interface StoredTerminalSession extends TerminalName {
   readonly position: number
   readonly active: boolean
   readonly attention?: TerminalAttentionState
+  readonly persistence?: StoredPersistentSshState
   readonly updatedAt: number
 }
 
@@ -54,7 +123,13 @@ export function parseStoredSession(value: unknown): StoredTerminalSession | unde
   const position = value['position']
   const active = value['active']
   const attention = value['attention']
+  const rawPersistence = value['persistence']
   const updatedAt = value['updatedAt']
+  const persistence =
+    rawPersistence === undefined ? undefined : parseStoredPersistentSsh(rawPersistence)
+  if (rawPersistence !== undefined && !persistence) {
+    return undefined
+  }
   if (
     typeof id !== 'string' ||
     !TERMINAL_ID.test(id) ||
@@ -112,6 +187,7 @@ export function parseStoredSession(value: unknown): StoredTerminalSession | unde
     position,
     active,
     attention,
+    ...(persistence ? { persistence } : {}),
     updatedAt,
   }
 }

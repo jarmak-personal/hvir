@@ -1,0 +1,467 @@
+/**
+ * Persistent SSH attachment lifetime and port-level helpers (ADR-097).
+ *
+ * Strictly separates local attachment disposal (`detach()`) from confirmed
+ * remote process exit and explicit remote termination. Imports only leaf
+ * contracts, never `PtySupervisor` or sibling PTY owners.
+ */
+
+import type {
+  HarnessProviderCapabilities,
+  PersistentTerminalDetachedReason,
+} from '../../shared'
+import type {
+  PersistentTerminalAttachResult,
+  PersistentTerminalAttachment,
+  PersistentTerminalCreateSpec,
+  PersistentTerminalDetachReason,
+  PersistentTerminalPort,
+  PersistentTerminalRemoteIdentity,
+  PersistentTerminalTarget,
+  ProjectHost,
+} from '../project-host/project-host'
+import {
+  PtyWriteConfirmedRevokedError,
+  type Disposer,
+  type PtyExit,
+  type PtyWriteData,
+} from '../project-host/project-host'
+import {
+  PtyPersistentUnavailableError,
+  type HarnessSessionIdentityStatus,
+  type PtyPersistentAttachOutcome,
+  type PtyPersistentSpawnCallbacks,
+} from './pty-contract'
+
+export interface PersistentLifetimeHandlers {
+  readonly onRemoteExit: (
+    exit: PtyExit,
+    rawSignal: string | undefined,
+    launchOutput: string,
+  ) => void
+  readonly onDetached: (reason: PersistentTerminalDetachedReason) => void
+  readonly onSessionEnded: () => void
+  readonly afterClose: () => void
+}
+
+/**
+ * Monotonic attachment lifetime for one persistent SSH attachment generation.
+ *
+ * `detach()` revokes local authority, releases child disposers, and closes
+ * ONLY the SSH attachment channel while leaving the remote tmux session alive.
+ */
+export class PtyPersistentLifetime {
+  readonly persistent = true as const
+  private closed = false
+  private launchDiagnostic = ''
+  private readonly disposers: Disposer[] = []
+
+  constructor(
+    private readonly attachment: PersistentTerminalAttachment,
+    readonly target: PersistentTerminalTarget,
+    readonly attachmentGeneration: number,
+  ) {}
+
+  get current(): boolean {
+    return !this.closed
+  }
+
+  get inputClosed(): boolean {
+    return this.closed || this.attachment.pty.inputClosed === true
+  }
+
+  own(dispose: Disposer): void {
+    if (!this.current) void dispose()
+    else this.disposers.push(dispose)
+  }
+
+  recordLaunchOutput(data: string): void {
+    if (this.launchDiagnostic.length < 4_096) {
+      this.launchDiagnostic = `${this.launchDiagnostic}${data}`.slice(0, 4_096)
+    }
+  }
+
+  start(handlers: PersistentLifetimeHandlers): void {
+    this.own(
+      this.attachment.onRemoteExit((event) => {
+        if (!this.current) return
+        this.closed = true
+        const exit: PtyExit = {
+          exitCode: event.exitCode ?? 1,
+          signal: parseSignalCode(event.signal),
+        }
+        try {
+          handlers.onRemoteExit(exit, event.signal, this.launchDiagnostic)
+        } finally {
+          this.releaseChildren()
+          handlers.afterClose()
+        }
+      }),
+    )
+    this.own(
+      this.attachment.onDetached((event) => {
+        if (!this.current) return
+        this.closed = true
+        try {
+          if (event.reason === 'session-ended') {
+            handlers.onSessionEnded()
+          } else {
+            handlers.onDetached(normalizeDetachReason(event.reason))
+          }
+        } finally {
+          this.releaseChildren()
+          handlers.afterClose()
+        }
+      }),
+    )
+  }
+
+  write(data: PtyWriteData): void {
+    if (!this.current) throw new Error('Persistent SSH terminal attachment is detached')
+    this.attachment.pty.write(data)
+  }
+
+  writeConfirmed(data: PtyWriteData): Promise<void> {
+    if (!this.current) {
+      return Promise.reject(
+        new PtyWriteConfirmedRevokedError(
+          'Persistent SSH terminal attachment is detached',
+        ),
+      )
+    }
+    return this.attachment.pty.writeConfirmed(data)
+  }
+
+  resize(cols: number, rows: number): void {
+    if (!this.current) return
+    this.attachment.pty.resize(cols, rows)
+  }
+
+  /** Detaches ONLY this local attachment channel; remote tmux session survives. */
+  detach(): void {
+    if (this.closed) return
+    this.closed = true
+    this.releaseChildren()
+    this.attachment.detach()
+  }
+
+  /** Compatibility alias: local lifetime disposal always detaches persistent SSH. */
+  terminate(): undefined {
+    this.detach()
+    return undefined
+  }
+
+  kill(): void {
+    this.detach()
+  }
+
+  private releaseChildren(): void {
+    for (const dispose of this.disposers.splice(0).reverse()) void dispose()
+  }
+}
+
+export function targetFromRemoteIdentity(
+  identity: PersistentTerminalRemoteIdentity,
+): PersistentTerminalTarget {
+  return {
+    hostId: identity.hostId,
+    ownerLineage: identity.ownerLineage,
+    terminalId: identity.terminalId,
+    incarnation: identity.incarnation,
+    serverPid: identity.serverPid,
+    serverStartTime: identity.serverStartTime,
+    sessionId: identity.sessionId,
+    paneId: identity.paneId,
+  }
+}
+
+export async function createAndAttachPersistentSession(input: {
+  readonly port: PersistentTerminalPort
+  readonly spec: PersistentTerminalCreateSpec
+  readonly callbacks: PtyPersistentSpawnCallbacks
+  readonly signal: AbortSignal
+  readonly beforeDispatch?: () => void | Promise<void>
+  readonly onDispatch?: () => void
+  readonly cols?: number
+  readonly rows?: number
+}): Promise<{
+  readonly target: PersistentTerminalTarget
+  readonly attachment: PersistentTerminalAttachment
+}> {
+  const { port, spec, callbacks, signal, beforeDispatch, onDispatch, cols, rows } = input
+  // Durable reservation MUST succeed on disk before irreversible remote dispatch.
+  await callbacks.reserveBeforeDispatch()
+  let dispatched = false
+  try {
+    if (signal.aborted) {
+      throw new Error(`PTY session '${spec.terminalId}' was cancelled before it started`)
+    }
+    if (beforeDispatch) await beforeDispatch()
+    if (signal.aborted) {
+      throw new Error(`PTY session '${spec.terminalId}' was cancelled before it started`)
+    }
+    dispatched = true
+    onDispatch?.()
+    const created = await port.create(spec, signal)
+    if (created.status === 'unavailable') {
+      await callbacks.cancelBeforeCreate?.().catch(() => undefined)
+      throw new PtyPersistentUnavailableError(
+        created.code,
+        created.message,
+        created.code === 'transport-unavailable',
+        created.detectedVersion,
+      )
+    }
+    if (created.status === 'conflict') {
+      throw new PtyPersistentUnavailableError('launch-uncertain', created.message, true)
+    }
+    if (created.status === 'uncertain') {
+      throw new PtyPersistentUnavailableError('launch-uncertain', created.message, true)
+    }
+
+    const target = targetFromRemoteIdentity(created.identity)
+    let terminationPending = false
+    try {
+      const confirmed = await callbacks.confirmCreated(created.identity)
+      terminationPending = confirmed.terminationPending
+    } catch {
+      // Durable 'launching' record remains on disk for exact @hvir_launch_op reconciliation.
+    }
+    if (terminationPending) {
+      void port.terminateExact(target).catch(() => undefined)
+      throw new PtyPersistentUnavailableError(
+        'termination-pending',
+        'Terminal termination was requested while the SSH session was starting.',
+        false,
+      )
+    }
+    if (signal.aborted) {
+      // Renderer cancellation after remote creation MUST NOT kill the remote tmux session.
+      throw new Error(`PTY session '${spec.terminalId}' was cancelled before it attached`)
+    }
+
+    const attached = await port.attach(target, { cols, rows }, signal)
+    if (attached.status === 'attached') {
+      return { target, attachment: attached.attachment }
+    }
+    if (attached.status === 'exited') {
+      throw new PtyPersistentUnavailableError(
+        'launch-uncertain',
+        'Remote SSH process exited before attachment completed.',
+        false,
+      )
+    }
+    if (attached.status === 'absent') {
+      throw new PtyPersistentUnavailableError(
+        'launch-uncertain',
+        'Remote SSH session ended before attachment completed.',
+        false,
+      )
+    }
+    if (attached.status === 'mismatch') {
+      throw new PtyPersistentUnavailableError(
+        'incarnation-mismatch',
+        attached.message,
+        false,
+      )
+    }
+    if (attached.status === 'unavailable') {
+      throw new PtyPersistentUnavailableError(
+        attached.code,
+        attached.message,
+        attached.code === 'transport-unavailable',
+        attached.detectedVersion,
+      )
+    }
+    throw new PtyPersistentUnavailableError(
+      'transport-unavailable',
+      attached.message,
+      true,
+    )
+  } catch (error) {
+    if (!dispatched) {
+      await callbacks.cancelBeforeCreate?.().catch(() => undefined)
+    }
+    throw error
+  }
+}
+
+export interface PersistentAttachRunResult {
+  readonly status: 'attached'
+  readonly attachment: PersistentTerminalAttachment
+  readonly attachmentGeneration: number
+  readonly prepared?: import('./pty-contract').PtyPreparedTerminal
+}
+
+export class PersistentAttachTracker {
+  private readonly generations = new Map<string, number>()
+  private readonly inflight = new Map<string, AbortController>()
+  private nextGeneration = 0
+
+  allocate(sessionId: string): number {
+    const generation = ++this.nextGeneration
+    this.generations.set(sessionId, generation)
+    return generation
+  }
+
+  abortAll(): void {
+    for (const controller of this.inflight.values()) controller.abort()
+    this.inflight.clear()
+  }
+
+  async attach(
+    port: PersistentTerminalPort,
+    req: import('./pty-contract').PtyPersistentAttachRequest,
+    instanceId: string,
+  ): Promise<
+    | PersistentAttachRunResult
+    | Exclude<PtyPersistentAttachOutcome, { status: 'attached' }>
+  > {
+    const sessionId = req.target.terminalId
+    const attachmentGeneration = this.allocate(sessionId)
+    this.inflight.get(sessionId)?.abort()
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    req.signal?.addEventListener('abort', cancel, { once: true })
+    if (req.signal?.aborted) controller.abort()
+    this.inflight.set(sessionId, controller)
+    let prepared: import('./pty-contract').PtyPreparedTerminal | undefined
+    let columns = req.cols
+    let rows = req.rows
+    try {
+      if (req.prepareTerminal) {
+        prepared = await req.prepareTerminal(
+          {
+            sessionId,
+            instanceId,
+            ownerId: req.ownerId,
+            ownerGeneration: req.ownerGeneration ?? 0,
+            workspaceRoot: req.workspaceRoot,
+          },
+          controller.signal,
+        )
+        columns = prepared.columns
+        rows = prepared.rows
+      }
+      const result = await port.attach(
+        req.target,
+        { cols: columns, rows },
+        controller.signal,
+      )
+      if (result.status !== 'attached') {
+        await prepared?.dispose().catch(() => undefined)
+        return mapPersistentAttachNonAttached(result)
+      }
+      if (
+        controller.signal.aborted ||
+        this.generations.get(sessionId) !== attachmentGeneration
+      ) {
+        result.attachment.detach()
+        await prepared?.dispose().catch(() => undefined)
+        return {
+          status: 'unavailable',
+          reason: 'transport-unavailable',
+          message: 'Persistent SSH attachment was superseded before completing.',
+          retryable: true,
+        }
+      }
+      return {
+        status: 'attached',
+        attachment: result.attachment,
+        attachmentGeneration,
+        prepared,
+      }
+    } catch (error) {
+      await prepared?.dispose().catch(() => undefined)
+      throw error
+    } finally {
+      req.signal?.removeEventListener('abort', cancel)
+      if (this.inflight.get(sessionId) === controller) {
+        this.inflight.delete(sessionId)
+      }
+    }
+  }
+}
+
+export function connectionGenerationForHost(host: ProjectHost): string | undefined {
+  return host.streamLocal?.generation
+}
+
+export function mapPersistentAttachNonAttached(
+  result: Exclude<PersistentTerminalAttachResult, { status: 'attached' }>,
+): Exclude<PtyPersistentAttachOutcome, { status: 'attached' }> {
+  if (result.status === 'exited') {
+    return { status: 'exited', exitCode: result.exitCode, signal: result.signal }
+  }
+  if (result.status === 'absent') {
+    return { status: 'absent' }
+  }
+  if (result.status === 'mismatch') {
+    return {
+      status: 'unavailable',
+      reason: 'incarnation-mismatch',
+      message: result.message,
+      retryable: false,
+    }
+  }
+  if (result.status === 'unavailable') {
+    return {
+      status: 'unavailable',
+      reason: result.code,
+      message: result.message,
+      retryable: result.code === 'transport-unavailable',
+      detectedVersion: result.detectedVersion,
+    }
+  }
+  return {
+    status: 'unavailable',
+    reason: 'transport-unavailable',
+    message: result.message,
+    retryable: true,
+  }
+}
+
+export function parseSignalCode(signal: string | undefined): number | undefined {
+  if (!signal) return undefined
+  const parsed = Number.parseInt(signal, 10)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+export function ptyLifetimeBucket(
+  elapsedMs: number,
+): 'under-30s' | 'under-5m' | '5m-or-more' {
+  if (elapsedMs < 30_000) return 'under-30s'
+  if (elapsedMs < 5 * 60_000) return 'under-5m'
+  return '5m-or-more'
+}
+
+export function isClassifiedEarlyPtyExit(
+  exit: PtyExit,
+  output: string,
+  elapsedMs: number,
+): boolean {
+  if (elapsedMs > 30_000) return false
+  return (
+    exit.exitCode === 126 ||
+    exit.exitCode === 127 ||
+    /unknown option|unrecognized option|unsupported option|unsupported version|requires (?:a )?newer version/i.test(
+      output,
+    )
+  )
+}
+
+export function resolvePtyIdentityStatus(
+  sessionIdentity: HarnessProviderCapabilities['sessionIdentity'],
+  harnessSessionId: string | undefined,
+  discoveryReady: boolean,
+): HarnessSessionIdentityStatus {
+  if (sessionIdentity === 'none') return 'none'
+  if (harnessSessionId) return 'identified'
+  return discoveryReady ? 'discovering' : 'unavailable'
+}
+
+function normalizeDetachReason(
+  reason: Exclude<PersistentTerminalDetachReason, 'session-ended'>,
+): PersistentTerminalDetachedReason {
+  return reason
+}

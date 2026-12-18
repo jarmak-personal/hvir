@@ -16,6 +16,7 @@ export function terminalStartedResponse(
     identityStatus: managed.identityStatus,
     ...(managed.identityDiverged ? { identityDiverged: true as const } : {}),
     capabilities: managed.capabilities,
+    ...(managed.persistent ? { persistence: { state: 'live' as const } } : {}),
     resumed: managed.resumed,
     reattached,
   }

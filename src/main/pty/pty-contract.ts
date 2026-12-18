@@ -7,9 +7,19 @@ import type {
   HarnessProviderCapabilities,
   HostId,
   HostPath,
+  PersistentTerminalDetachedReason,
+  PersistentTerminalFailureReason,
   TerminalIdentityStatus,
 } from '../../shared'
-import type { Disposer, ProjectHost, PtyExit } from '../project-host/project-host'
+import type {
+  Disposer,
+  PersistentTerminalHydration,
+  PersistentTerminalRemoteIdentity,
+  PersistentTerminalSessionMetadata,
+  PersistentTerminalTarget,
+  ProjectHost,
+  PtyExit,
+} from '../project-host/project-host'
 import type {
   HarnessArtifactContext,
   HarnessLaunchSpec,
@@ -97,6 +107,88 @@ export interface PtySpawnRequest {
   readonly rows?: number
   /** Re-probe once when the login-interactive shell reports a missing executable. */
   readonly onClassifiedLaunchFailure?: () => void
+  /** Persistent SSH pre-dispatch reservation and identity callbacks (ADR-097). */
+  readonly persistent?: PtyPersistentSpawnCallbacks
+}
+
+export interface PtyPersistentSpawnCallbacks {
+  readonly ownerLineage: string
+  readonly launchOperationId: string
+  readonly incarnation: string
+  /** Persist durable 'launching' intent before irreversible remote create(). */
+  readonly reserveBeforeDispatch: () => Promise<void>
+  /** Roll back unstarted 'launching' reservation if cancelled or refused before create. */
+  readonly cancelBeforeCreate?: () => Promise<void>
+  /** Bind confirmed remote tmux identity after create() returns created/already-exists. */
+  readonly confirmCreated: (
+    identity: PersistentTerminalRemoteIdentity,
+  ) => Promise<{ readonly terminationPending: boolean }>
+}
+
+export interface PtyPersistentAttachRequest {
+  readonly host: ProjectHost
+  readonly target: PersistentTerminalTarget
+  readonly provider: HarnessProvider
+  readonly effectiveCapabilities?: HarnessProviderCapabilities
+  readonly artifact?: HarnessArtifactContext
+  readonly profileId?: HarnessProfileId
+  readonly launchRevision?: number
+  readonly providerContractVersion?: number
+  readonly composerSubmitMode?: ComposerSubmitMode
+  readonly cwd: HostPath
+  readonly workspaceRoot: HostPath
+  readonly ownerId: number
+  readonly ownerGeneration?: number
+  readonly harnessSessionId?: string
+  readonly cols?: number
+  readonly rows?: number
+  readonly signal?: AbortSignal
+  readonly prepareTerminal?: (
+    reservation: PtyTerminalReservation,
+    signal: AbortSignal,
+  ) => Promise<PtyPreparedTerminal>
+}
+
+export type PtyPersistentAttachOutcome =
+  | {
+      readonly status: 'attached'
+      readonly info: ManagedPty
+      readonly hydration: PersistentTerminalHydration
+      readonly metadata: PersistentTerminalSessionMetadata
+    }
+  | {
+      readonly status: 'exited'
+      readonly exitCode?: number
+      readonly signal?: string
+    }
+  | { readonly status: 'absent' }
+  | {
+      readonly status: 'unavailable'
+      readonly reason: PersistentTerminalFailureReason
+      readonly message: string
+      readonly retryable: boolean
+      readonly detectedVersion?: string
+    }
+
+export interface PtyPersistentLifecycleNotification {
+  readonly kind: 'attached' | 'detached' | 'confirmed-exited' | 'confirmed-absent'
+  readonly info: ManagedPty
+  readonly target: PersistentTerminalTarget
+  readonly reason?: PersistentTerminalDetachedReason
+  readonly exitCode?: number
+  readonly signal?: string
+}
+
+export class PtyPersistentUnavailableError extends Error {
+  constructor(
+    readonly reason: PersistentTerminalFailureReason,
+    message: string,
+    readonly retryable: boolean,
+    readonly detectedVersion?: string,
+  ) {
+    super(message)
+    this.name = 'PtyPersistentUnavailableError'
+  }
 }
 
 /** Immutable, serializable description of a managed PTY session. */
@@ -122,6 +214,12 @@ export interface ManagedPty {
   readonly identityStatus: HarnessSessionIdentityStatus
   /** Sticky once provider-owned observation contradicts the registered identity. */
   readonly identityDiverged?: true
+  /** Present only for persistent SSH tmux-backed attachments (ADR-097). */
+  readonly persistent?: true
+  readonly ownerLineage?: string
+  readonly remoteIncarnation?: string
+  readonly attachmentGeneration?: number
+  readonly connectionGeneration?: string
 }
 
 export interface ObservedManagedPty {
@@ -139,6 +237,7 @@ export type HarnessSessionIdentityStatus = TerminalIdentityStatus
 export interface PtyStreamHandlers {
   onData?: (data: string) => void
   onExit?: (exit: PtyExit) => void
+  onDetached?: (reason: PersistentTerminalDetachedReason) => void
   onTelemetry?: (telemetry: HarnessTelemetry | undefined) => void
 }
 
@@ -164,6 +263,7 @@ export interface PtySupervisorOptions {
     harnessSessionId: string,
   ) => Promise<boolean>
   readonly cancelSessionIdentityRegistration?: (terminalId: string) => void
+  readonly onPersistentLifecycle?: (event: PtyPersistentLifecycleNotification) => void
 }
 
 export type PtyAgentTarget = Pick<
@@ -192,3 +292,8 @@ export type PtyAgentEnvironmentProvider = (
   target: PtyAgentTarget,
   signal: AbortSignal,
 ) => PtyAgentEnvironment | undefined | Promise<PtyAgentEnvironment | undefined>
+
+/** Narrow leaf port for registering agent terminal environment providers without importing PtySupervisor. */
+export interface PtyAgentEnvironmentRegistrar {
+  agentEnvironment(provider: PtyAgentEnvironmentProvider): () => void
+}
