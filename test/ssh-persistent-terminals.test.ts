@@ -224,8 +224,10 @@ describe('SshHost persistentTerminals adapter', () => {
     expect(p2).toEqual(p1)
     expect(probeCount).toBe(1)
 
-    const created = await port.create(baseSpec())
+    const unavailDispatched = vi.fn()
+    const created = await port.create(baseSpec({ onDispatched: unavailDispatched }))
     expect(created).toMatchObject({ status: 'unavailable', code: 'tmux-missing' })
+    expect(unavailDispatched).not.toHaveBeenCalled()
     expect(probeCount).toBe(1)
 
     // Dispose and reconnect: new generation must re-probe cleanly.
@@ -246,6 +248,8 @@ describe('SshHost persistentTerminals adapter', () => {
   it('coalesces concurrent duplicate creates, rejects contradictory creates, and reports uncertain on lost ack without killing', async () => {
     let createCalls = 0
     let killCalls = 0
+    let releaseProbe: (() => void) | undefined
+    let holdFirstProbe = true
     let releaseCreate!: () => void
     let dropNextCreate = false
     const host = createTestSshHost({
@@ -254,7 +258,22 @@ describe('SshHost persistentTerminals adapter', () => {
       clientFactory: () =>
         createFakeClient((cmd, _opts, cb) => {
           if (cmd.includes('inotifywait')) return finishExec(cb, '', 1)
-          if (cmd.includes('HVIR_PROBE_UID')) return finishExec(cb, OK_PROBE_STDOUT)
+          if (cmd.includes('HVIR_PROBE_UID')) {
+            if (holdFirstProbe) {
+              holdFirstProbe = false
+              const ch = createFakeChannel()
+              ch.end = vi.fn(() => {
+                releaseProbe = () => {
+                  ch.emit('data', Buffer.from(OK_PROBE_STDOUT))
+                  ch.emit('exit', 0)
+                  ch.closed = true
+                  ch.emit('close')
+                }
+              })
+              return cb(undefined, ch)
+            }
+            return finishExec(cb, OK_PROBE_STDOUT)
+          }
           if (cmd.includes('kill-session')) {
             killCalls++
             return finishExec(cb, 'HVIR_TERMINATED\n')
@@ -297,10 +316,28 @@ describe('SshHost persistentTerminals adapter', () => {
     await host.connect()
     const port = persistentPort(host)
 
-    // Pre-dispatch abort never sends remote create.
+    // Pre-dispatch abort never sends remote create and never fires onDispatched.
     const preAborted = new AbortController()
     preAborted.abort()
-    await expect(port.create(baseSpec(), preAborted.signal)).rejects.toThrow(/aborted/i)
+    const preDispatchSpy = vi.fn()
+    await expect(
+      port.create(baseSpec({ onDispatched: preDispatchSpy }), preAborted.signal),
+    ).rejects.toThrow(/aborted/i)
+    expect(createCalls).toBe(0)
+    expect(preDispatchSpy).not.toHaveBeenCalled()
+
+    // Abort between probe resolution and dispatchCreate also never fires onDispatched.
+    const midAbort = new AbortController()
+    const midDispatchSpy = vi.fn()
+    const midPending = port.create(
+      baseSpec({ launchOperationId: 'op-mid', onDispatched: midDispatchSpy }),
+      midAbort.signal,
+    )
+    await vi.waitFor(() => expect(releaseProbe).toBeDefined())
+    releaseProbe!()
+    midAbort.abort()
+    await expect(midPending).rejects.toThrow(/aborted/i)
+    expect(midDispatchSpy).not.toHaveBeenCalled()
     expect(createCalls).toBe(0)
 
     // Host mismatch rejects synchronously.
@@ -308,9 +345,14 @@ describe('SshHost persistentTerminals adapter', () => {
       /belongs to host/,
     )
 
-    // Two concurrent identical creates coalesce to ONE remote dispatch.
-    const first = port.create(baseSpec())
-    const second = port.create(baseSpec())
+    // Two concurrent identical creates coalesce to ONE remote dispatch; both observe onDispatched.
+    const dispatchOrder: string[] = []
+    const first = port.create(
+      baseSpec({ onDispatched: () => dispatchOrder.push(`first:${createCalls}`) }),
+    )
+    const second = port.create(
+      baseSpec({ onDispatched: () => dispatchOrder.push(`second:${createCalls}`) }),
+    )
     // A contradictory create for the same launchOperationId fails closed.
     const conflict = await port.create(
       baseSpec({ terminalId: 'term-different', incarnation: 'inc-different' }),
@@ -318,13 +360,19 @@ describe('SshHost persistentTerminals adapter', () => {
     expect(conflict).toMatchObject({ status: 'conflict' })
 
     await vi.waitFor(() => expect(createCalls).toBe(1))
+    // Joining an already-dispatched in-flight create also fires onDispatched immediately.
+    const thirdDispatched = vi.fn()
+    const third = port.create(baseSpec({ onDispatched: thirdDispatched }))
+    expect(thirdDispatched).toHaveBeenCalledOnce()
+    expect(dispatchOrder).toEqual(['first:0', 'second:0'])
     releaseCreate()
-    const [r1, r2] = await Promise.all([first, second])
+    const [r1, r2, r3] = await Promise.all([first, second, third])
     expect(r1).toMatchObject({
       status: 'created',
       identity: { sessionId: '$0', paneId: '%0' },
     })
     expect(r2).toEqual(r1)
+    expect(r3).toEqual(r1)
     expect(createCalls).toBe(1)
 
     // Lost ack after dispatch returns uncertain and never kills remote session.

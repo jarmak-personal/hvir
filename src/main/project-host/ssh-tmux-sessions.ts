@@ -100,7 +100,9 @@ interface InflightCreate {
   readonly generation: number
   readonly terminalId: string
   readonly incarnation: string
-  readonly promise: Promise<PersistentTerminalCreateResult>
+  dispatched: boolean
+  readonly dispatchListeners: Set<() => void>
+  promise: Promise<PersistentTerminalCreateResult>
 }
 
 export class SshTmuxSessions implements PersistentTerminalPort {
@@ -169,6 +171,15 @@ export class SshTmuxSessions implements PersistentTerminalPort {
             'A different persistent terminal create is already in progress for this launch operation.',
         }
       }
+      let listener: (() => void) | undefined
+      if (spec.onDispatched) {
+        if (existing.dispatched) {
+          spec.onDispatched()
+        } else {
+          listener = spec.onDispatched
+          existing.dispatchListeners.add(listener)
+        }
+      }
       try {
         const result = await withAbort(existing.promise, signal)
         if (!this.isGenerationCurrent(opGen, genSignal)) {
@@ -190,16 +201,23 @@ export class SshTmuxSessions implements PersistentTerminalPort {
           status: 'uncertain',
           message: errorMessage(reason, 'Remote create outcome is uncertain.'),
         }
+      } finally {
+        if (listener) existing.dispatchListeners.delete(listener)
       }
     }
 
-    const run = this.executeCreate(spec, dims, opGen, genSignal, signal)
+    const dispatchListeners = new Set<() => void>()
+    if (spec.onDispatched) dispatchListeners.add(spec.onDispatched)
     const entry: InflightCreate = {
       generation: opGen,
       terminalId: spec.terminalId,
       incarnation: spec.incarnation,
-      promise: run,
+      dispatched: false,
+      dispatchListeners,
+      promise: Promise.resolve({ status: 'uncertain', message: '' }),
     }
+    const run = this.executeCreate(spec, dims, opGen, genSignal, entry, signal)
+    entry.promise = run
     this.inflightCreates.set(opKey, entry)
     try {
       return await run
@@ -215,6 +233,7 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     dims: { readonly cols: number; readonly rows: number },
     opGen: number,
     genSignal: AbortSignal,
+    entry: InflightCreate,
     signal?: AbortSignal,
   ): Promise<PersistentTerminalCreateResult> {
     const probe = await this.resolveProbe(opGen, genSignal, signal)
@@ -244,6 +263,9 @@ export class SshTmuxSessions implements PersistentTerminalPort {
       }
     }
     const script = buildCreateScript(probe.endpoint, spec, dims)
+    entry.dispatched = true
+    for (const notify of [...entry.dispatchListeners]) notify()
+    entry.dispatchListeners.clear()
     return this.dispatchCreate(script, spec, opGen, genSignal, signal)
   }
 
