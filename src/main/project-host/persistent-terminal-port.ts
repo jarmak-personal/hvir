@@ -155,8 +155,6 @@ export type PersistentTerminalQueryResult =
 export interface PersistentTerminalAttachOptions {
   readonly cols?: number
   readonly rows?: number
-  /** Invoked immediately before remote create dispatch; never called on pre-dispatch abort or unavailability. */
-  readonly onDispatched?: () => void
 }
 
 export interface PersistentTerminalHydration {
