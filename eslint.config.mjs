@@ -140,8 +140,8 @@ function dependencyDirectionRules(
 }
 
 const PTY_PREPARATION_DIRECTIONS = dependencyDirectionRules(
-  '(^|/)terminal/native-terminal[^/]*(\\.[cm]?[jt]sx?)?$',
-  'The PTY supervisor consumes neutral preparation contracts, never concrete native terminal owners.',
+  '(^|/)terminal/native-terminal[^/]*(\\.[cm]?[jt]sx?)?$|(^|/)(?<!shared/)agent(/|$)',
+  'The PTY supervisor consumes neutral preparation contracts, never concrete native terminal or agent-access owners.',
 )
 
 export default tseslint.config(
@@ -318,8 +318,8 @@ export default tseslint.config(
     ignores: ['src/main/pty/pty-supervisor.ts'],
     rules: dependencyDirectionRules(
       HARNESS_IMPLEMENTATION_IMPORT_BAN +
-        '|(^|/)pty-supervisor(\\.[cm]?[jt]sx?)?$|(^|/)pty-(launch-admission|session-lifetime|session-observation|stream-attachment)(\\.[cm]?[jt]sx?)?$',
-      'PTY internal owners import leaf contracts, never the supervisor, sibling owners, or concrete harness implementations.',
+        '|(^|/)pty-supervisor(\\.[cm]?[jt]sx?)?$|(^|/)pty-(launch-admission|session-lifetime|session-observation|stream-attachment)(\\.[cm]?[jt]sx?)?$|(^|/)(?<!shared/)agent(/|$)',
+      'PTY internal owners import leaf contracts, never the supervisor, sibling owners, concrete harness implementations, or agent-access owners.',
     ),
   },
 
@@ -389,6 +389,19 @@ export default tseslint.config(
     rules: dependencyDirectionRules(
       '(^|/)(terminal-lifecycle-publication|pty-supervisor|session-registry|session-persistence-store|persistent-ssh-lifecycle)(\\.[cm]?[jt]sx?)?$|(^|/)project-host/ssh-|(^|/)ssh-(host|tmux|transport|client|file|watch|pty|stream|auth|config|command|abort|buffered|exclusive|identity|sftp|text)',
       'Agent-access and bridge subscribers consume leaf contracts (terminal-lifecycle-contract, pty-contract, project-host), never concrete publishers, PtySupervisor, TerminalSessionRegistry, or SSH implementations.',
+    ),
+  },
+  // Terminal registry and lifecycle publication never import agent-access or bridge owners.
+  {
+    files: [
+      'src/main/terminal/terminal-lifecycle-publication.ts',
+      'src/main/terminal/session-registry.ts',
+      'src/main/terminal/session-persistence-store.ts',
+      'src/main/terminal/persistent-ssh-lifecycle.ts',
+    ],
+    rules: dependencyDirectionRules(
+      '(^|/)(?<!shared/)agent(/|$)',
+      'Terminal supervisor, registry, and lifecycle publication cannot import agent-access or bridge policy owners (runtime or type-only); composition wiring connects leaf ports.',
     ),
   },
   // Concrete catalogs implement host capabilities without project persistence/workflows.

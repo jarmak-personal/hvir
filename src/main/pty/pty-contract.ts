@@ -291,7 +291,12 @@ export interface PtySupervisorOptions {
 export type PtyAgentTarget = Pick<
   ManagedPty,
   'instanceId' | 'ownerId' | 'ownerGeneration' | 'workspaceRoot'
->
+> & {
+  readonly sessionId?: string
+  readonly persistent?: true
+  readonly ownerLineage?: string
+  readonly remoteIncarnation?: string
+}
 
 export type PtyStartUnavailableReason = 'identity-baseline-unavailable'
 

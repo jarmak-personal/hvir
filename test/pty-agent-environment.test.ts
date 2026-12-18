@@ -1,6 +1,9 @@
 import { expect, it, vi } from 'vitest'
 import { asHostId, LOCAL_HOST_ID, joinHostPath } from '../src/shared/host-path'
-import type { PtyAgentEnvironment } from '../src/main/pty/pty-contract'
+import type {
+  PtyAgentEnvironment,
+  PtyAgentEnvironmentProvider,
+} from '../src/main/pty/pty-contract'
 import { plainShellProvider } from '../src/main/harness/harness-provider'
 import {
   createPtySupervisorFixture,
@@ -16,7 +19,7 @@ it.each([LOCAL_HOST_ID, asHostId('ssh')])(
     const pending = new Promise<PtyAgentEnvironment>((done) => {
       resolve = done
     })
-    const provider = vi.fn(() => pending),
+    const provider = vi.fn<PtyAgentEnvironmentProvider>(() => pending),
       prefix = joinHostPath(f.root, '.agent')
     f.supervisor.agentEnvironment(provider)
     try {
@@ -40,12 +43,14 @@ it.each([LOCAL_HOST_ID, asHostId('ssh')])(
       expect(options?.unsetEnv).toEqual(
         expect.arrayContaining([
           'HVIR_AGENT_ENDPOINT',
+          'HVIR_AGENT_DISCOVERY',
           'HVIR_AGENT_WORKSPACE',
           'HVIR_AGENT_SESSION',
           'HVIR_AGENT_CLIENT',
           'HVIR_AGENT_UNAVAILABLE',
         ]),
       )
+      expect(provider.mock.calls[0]?.[0]?.persistent).toBeUndefined()
     } finally {
       f.dispose()
     }

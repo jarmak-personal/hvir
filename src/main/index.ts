@@ -400,7 +400,7 @@ function createWorkbenchEntry(): void {
       }),
       (router) => router.dispose(),
     )
-    void surfaces.start(sessionsPorts.context, hostCatalog, ptySupervisor)
+    void surfaces.start(sessionsPorts.context, hostCatalog, terminals)
     createWindow() // Paint before background watch and Git discovery touches a slow directory.
     if (projectRegistry.active.host.connectionState === 'connected') {
       void workspaceCoordinator

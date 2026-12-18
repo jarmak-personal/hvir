@@ -68,3 +68,52 @@ it('framing rate limits apply across local and forwarded commands', () => {
   expect(streams.at(-1)?.destroyed).toBe(true)
   admission.dispose()
 })
+
+it('returns a bounded incompatible-client error for mismatched contract versions without dispatching', async () => {
+  const dispatch = vi.fn(() => Promise.resolve(agentOutput({}))),
+    admission = new AgentStreamAdmission(dispatch)
+  for (const [frame, expectedCode, expectedExit] of [
+    [
+      JSON.stringify({ contract: '0.9', argv: ['workspaces'], defaults: {}, stdin: '' }),
+      'incompatible-client',
+      69,
+    ],
+    [
+      JSON.stringify({ contract: '2.0', argv: ['workspaces'], defaults: {}, stdin: '' }),
+      'incompatible-client',
+      69,
+    ],
+    ['{not-json', 'invalid-request', 64],
+  ] as const) {
+    const stream = new PassThrough()
+    let output = ''
+    stream.on('data', (chunk: Buffer) => {
+      output += chunk.toString('utf8')
+    })
+    admission.accept(stream, {
+      origin: 'ssh-forward',
+      host: asHostId('ssh'),
+      generation: 'object:1',
+      current: () => undefined,
+    })
+    stream.write(`${frame}\n`)
+    await new Promise<void>((done) => setImmediate(done))
+    const lines = output.trim().split('\n')
+    const response = JSON.parse(lines.at(-1)!) as {
+      contract: string
+      exitStatus: number
+      stdout: string
+    }
+    expect(response.contract).toBe('1.0')
+    expect(response.exitStatus).toBe(expectedExit)
+    const body = JSON.parse(response.stdout) as {
+      ok: boolean
+      error: { code: string; message: string }
+    }
+    expect(body.ok).toBe(false)
+    expect(body.error.code).toBe(expectedCode)
+    expect(body.error.message).toContain('1.0')
+  }
+  expect(dispatch).not.toHaveBeenCalled()
+  admission.dispose()
+})

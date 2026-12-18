@@ -12,6 +12,7 @@ import type {
   PtyAgentEnvironment,
   PtyAgentEnvironmentProvider,
 } from '../pty/pty-contract'
+import type { TerminalLifecycleSource } from '../terminal/terminal-lifecycle-contract'
 import { plannedAgentEndpoint } from '../project-host/local-agent-endpoint'
 import { AgentReportOwner } from '../viewer/agent-report-owner'
 import { LocalAgentAccessOwner } from './access-owner'
@@ -64,6 +65,7 @@ export class AgentApplicationRuntime {
           joinHostPath(this.userData, 'agent-access.json'),
           JSON.stringify(settings),
         )
+        if (settings.enabled && !this.stopped) this.remote?.onAccessEnabled()
       },
       {
         allowed: () => this.extensions.activations?.agentAccess() ?? [],
@@ -79,8 +81,10 @@ export class AgentApplicationRuntime {
   start(
     host: ProjectHost,
     sources: LiveSessionMetadataSources,
-    hosts: Pick<ProjectHostCatalog, 'hostById'>,
+    hosts: Pick<ProjectHostCatalog, 'hostById'> &
+      Partial<Pick<ProjectHostCatalog, 'connectedHosts' | 'onHostStateChange'>>,
     ptys: PtyAgentEnvironmentRegistrar,
+    lifecycle?: TerminalLifecycleSource,
   ): Promise<void> {
     if (!this.disposeEnvironment) {
       this.access.endpoint = plannedAgentEndpoint(this.access.instance)
@@ -88,7 +92,7 @@ export class AgentApplicationRuntime {
         this.terminalEnvironment(target, signal),
       )
     }
-    return (this.starting ??= this.initialize(host, sources, hosts).catch(
+    return (this.starting ??= this.initialize(host, sources, hosts, lifecycle).catch(
       (reason: unknown) => {
         this.access.explanation = `Agent access could not start: ${reason instanceof Error ? reason.message.slice(0, 160) : 'endpoint unavailable'}`
         this.access.dispose()
@@ -100,7 +104,9 @@ export class AgentApplicationRuntime {
   private async initialize(
     host: ProjectHost,
     sources: LiveSessionMetadataSources,
-    hosts: Pick<ProjectHostCatalog, 'hostById'>,
+    hosts: Pick<ProjectHostCatalog, 'hostById'> &
+      Partial<Pick<ProjectHostCatalog, 'connectedHosts' | 'onHostStateChange'>>,
+    lifecycle?: TerminalLifecycleSource,
   ): Promise<void> {
     this.host = host
     this.hosts = hosts
@@ -158,6 +164,8 @@ export class AgentApplicationRuntime {
       admission: this.admission,
       scopes: this.forwardScopes,
       changed: () => this.publishAccess(),
+      lifecycle,
+      hostById: (id) => hosts.hostById(id),
     })
     await this.reconcileEndpoint()
     if (this.stopped) return
@@ -176,7 +184,27 @@ export class AgentApplicationRuntime {
     }
     const disposeExtensions = this.extensions.observeState(() => this.publishAccess())
     const disposeProjects = sources.observeProjects(retainReports)
+    let disposeHosts: (() => void | Promise<void>) | undefined
+    if (hosts.onHostStateChange && hosts.connectedHosts) {
+      const knownConnected = new Set<string>()
+      const syncHosts = (): void => {
+        const currentConnected = new Set<string>()
+        for (const candidate of hosts.connectedHosts?.() ?? []) {
+          currentConnected.add(candidate.hostId)
+          if (!knownConnected.has(candidate.hostId)) {
+            knownConnected.add(candidate.hostId)
+            this.remote?.onHostConnected(candidate)
+          }
+        }
+        for (const id of [...knownConnected]) {
+          if (!currentConnected.has(id)) knownConnected.delete(id)
+        }
+      }
+      disposeHosts = hosts.onHostStateChange(syncHosts)
+      syncHosts()
+    }
     this.disposeProjects = () => {
+      void disposeHosts?.()
       disposeExtensions()
       disposeProjects()
     }
@@ -260,7 +288,18 @@ export class AgentApplicationRuntime {
       const host = this.hosts?.hostById(target.workspaceRoot.hostId)
       if (!host || !this.remote || this.stopped)
         return { env: { HVIR_AGENT_UNAVAILABLE: 'SSH agent access is unavailable' } }
-      const remote = await this.remote.environment(host, signal)
+      const persistent =
+        target.persistent &&
+        target.ownerLineage &&
+        target.sessionId &&
+        target.remoteIncarnation
+          ? {
+              ownerLineage: target.ownerLineage,
+              terminalId: target.sessionId,
+              remoteIncarnation: target.remoteIncarnation,
+            }
+          : undefined
+      const remote = await this.remote.environment(host, signal, persistent)
       return { ...remote, env: { ...remote.env, ...defaults } }
     })()
   }

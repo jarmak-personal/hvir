@@ -4,7 +4,9 @@ import type { ProjectHost } from '../project-host/project-host'
 import {
   identity,
   control,
+  listPrivateEntries,
   DETECT,
+  DETECT_PERSISTENT,
   PRIVATE_DIRECTORY,
   VERIFY_PRIVATE_DIRECTORY,
   CREATE_REVISION,
@@ -21,6 +23,11 @@ import {
   REMOVE_EXACT_FILE,
   RETIRE,
 } from './remote-client-cache-control'
+import {
+  sessionLeaseFileName,
+  validateSessionLeaseContent,
+  type RemoteSessionLeaseIdentity,
+} from './remote-agent-discovery'
 
 export const REMOTE_CLIENT_CACHE_LIMITS = {
   revisions: 3,
@@ -35,6 +42,8 @@ export interface RemoteClientAsset {
 }
 export interface CachedRemoteClient {
   readonly client: HostPath
+  readonly clientIdentity?: string
+  readonly hash?: string
   readonly directory: HostPath
   readonly socket: HostPath
   recordSocket(signal: AbortSignal): Promise<void>
@@ -57,18 +66,16 @@ interface Marker {
 /** Private client files and exact-object retention. All effects stay behind ProjectHost. */
 export class RemoteClientCache {
   private readonly acquisitions = new Map<string, Promise<void>>()
-  acquire(
+  private enqueue<T>(
     host: ProjectHost,
     base: HostPath,
-    asset: RemoteClientAsset,
-    instance: string,
-    generation: string,
     signal: AbortSignal,
-  ): Promise<CachedRemoteClient> {
+    task: () => Promise<T>,
+  ): Promise<T> {
     const key = JSON.stringify([host.hostId, base.path])
     const work = (this.acquisitions.get(key) ?? Promise.resolve()).then(() => {
       signal.throwIfAborted()
-      return this.prepare(host, base, asset, instance, generation, signal)
+      return task()
     })
     // The actual physical operation owns this queue slot until settlement, even after caller timeout.
     const settled = work.then(
@@ -81,11 +88,122 @@ export class RemoteClientCache {
     })
     return work
   }
+  acquire(
+    host: ProjectHost,
+    base: HostPath,
+    asset: RemoteClientAsset,
+    instance: string,
+    generation: string,
+    signal: AbortSignal,
+  ): Promise<CachedRemoteClient> {
+    return this.enqueue(host, base, signal, () =>
+      this.prepare(host, base, asset, instance, generation, signal),
+    )
+  }
+  recordSessionLease(
+    host: ProjectHost,
+    base: HostPath,
+    revisionDirectory: HostPath,
+    session: RemoteSessionLeaseIdentity,
+    signal: AbortSignal,
+  ): Promise<void> {
+    return this.enqueue(host, base, signal, async () => {
+      const marker = await this.marker(host, revisionDirectory, signal)
+      if (marker.pending) {
+        throw new Error('hvir-agent revision is incomplete; session lease refused')
+      }
+      const leaseName = sessionLeaseFileName(session)
+      const leaseFile = joinHostPath(revisionDirectory, leaseName)
+      const entries = await listPrivateEntries(host, revisionDirectory, signal)
+      if (entries.some((entry) => entry.name === leaseName)) {
+        await control(host, CHECK_LEASE, [leaseFile.path], signal)
+        const read = await host.readTextFilePrefix(leaseFile, 4096, { signal })
+        if (!read.complete || read.validUtf8 === false)
+          throw new Error('hvir-agent session lease is invalid')
+        validateSessionLeaseContent(read.content, leaseName)
+        return
+      }
+      if (entries.length >= REMOTE_CLIENT_CACHE_LIMITS.entries) {
+        throw new Error(
+          'hvir-agent cache lease capacity is full; existing clients are preserved',
+        )
+      }
+      await control(host, CREATE_LEASE, [leaseFile.path, JSON.stringify(session)], signal)
+    })
+  }
+  releaseSessionLease(
+    host: ProjectHost,
+    base: HostPath,
+    session: RemoteSessionLeaseIdentity,
+    signal: AbortSignal,
+  ): Promise<void> {
+    return this.enqueue(host, base, signal, async () => {
+      const root = joinHostPath(base, 'agent-client')
+      let entries
+      try {
+        entries = await listPrivateEntries(host, root, signal)
+      } catch {
+        return
+      }
+      if (entries.length > REMOTE_CLIENT_CACHE_LIMITS.entries) return
+      const leaseName = sessionLeaseFileName(session)
+      for (const entry of entries) {
+        signal.throwIfAborted()
+        if (!/^c\.[a-f0-9]{64}\.[a-f0-9-]{36}$/.test(entry.name) || entry.type !== 'dir')
+          continue
+        const revPath = joinHostPath(root, entry.name)
+        let marker: Marker
+        try {
+          marker = await this.marker(host, revPath, signal)
+        } catch {
+          continue
+        }
+        if (marker.pending) continue
+        const revEntries = await listPrivateEntries(host, revPath, signal)
+        const target = revEntries.find((item) => item.name === leaseName)
+        if (target && target.type === 'file') {
+          const leaseFile = joinHostPath(revPath, leaseName)
+          try {
+            await control(host, CHECK_LEASE, [leaseFile.path], signal)
+            const read = await host.readTextFilePrefix(leaseFile, 4096, { signal })
+            if (read.complete && read.validUtf8 !== false) {
+              const parsed = validateSessionLeaseContent(read.content, leaseName)
+              if (
+                parsed.ownerLineage === session.ownerLineage &&
+                parsed.terminalId === session.terminalId &&
+                parsed.remoteIncarnation === session.remoteIncarnation
+              ) {
+                const leaseId = await identity(host, leaseFile, signal)
+                await control(host, REMOVE_EXACT_FILE, [leaseFile.path, leaseId], signal)
+              }
+            }
+          } catch {
+            signal.throwIfAborted()
+            continue
+          }
+        }
+        try {
+          const stillLeased = await this.leased(host, revPath, signal)
+          if (!stillLeased) {
+            await this.retire(host, root, revPath, marker, signal)
+          }
+        } catch {
+          signal.throwIfAborted()
+        }
+      }
+    })
+  }
   async detect(
     host: ProjectHost,
     signal: AbortSignal,
+    options?: { readonly persistent?: boolean },
   ): Promise<{ target: string; base: HostPath }> {
-    const value = await control(host, DETECT, [], signal),
+    const value = await control(
+        host,
+        options?.persistent ? DETECT_PERSISTENT : DETECT,
+        [],
+        signal,
+      ),
       lines = value.split('\n')
     const [os, cpu, path] = lines
     const platform = os === 'Linux' ? 'linux' : os === 'Darwin' ? 'macos' : undefined
@@ -115,7 +233,7 @@ export class RemoteClientCache {
       throw new Error('Bundled hvir-agent integrity failed')
     const root = joinHostPath(base, 'agent-client')
     await control(host, PRIVATE_DIRECTORY, [root.path], signal)
-    const entries = await host.readdir(root)
+    const entries = await listPrivateEntries(host, root, signal)
     if (entries.length > REMOTE_CLIENT_CACHE_LIMITS.entries)
       throw new Error('hvir-agent cache contains too many entries')
     const retained: { path: HostPath; marker?: Marker; leased: boolean }[] = []
@@ -288,13 +406,19 @@ export class RemoteClientCache {
       )
     if (Buffer.byteLength(socket.path) >= 104)
       throw new Error('hvir-agent socket namespace is too long for this host')
-    if ((await host.readdir(cached.path)).length >= REMOTE_CLIENT_CACHE_LIMITS.entries)
+    if (
+      (await listPrivateEntries(host, cached.path, signal)).length >=
+      REMOTE_CLIENT_CACHE_LIMITS.entries
+    )
       throw new Error(
         'hvir-agent cache lease capacity is full; existing clients are preserved',
       )
     const socketParent = joinHostPath(socket, '..')
     await control(host, PRIVATE_DIRECTORY, [socketParent.path], signal)
-    if ((await host.readdir(socketParent)).length >= REMOTE_CLIENT_CACHE_LIMITS.entries)
+    if (
+      (await listPrivateEntries(host, socketParent, signal)).length >=
+      REMOTE_CLIENT_CACHE_LIMITS.entries
+    )
       throw new Error(
         'hvir-agent socket namespace capacity is full; existing objects are preserved',
       )
@@ -309,6 +433,8 @@ export class RemoteClientCache {
     let socketIdentity: string | undefined
     return {
       client,
+      clientIdentity: cached.marker!.client,
+      hash: asset.sha256,
       directory: cached.path,
       socket,
       recordSocket: async (lifetime) => {
@@ -416,24 +542,35 @@ export class RemoteClientCache {
     path: HostPath,
     signal: AbortSignal,
   ): Promise<boolean> {
-    const entries = await host.readdir(path)
+    const entries = await listPrivateEntries(host, path, signal)
     if (
       entries.length > REMOTE_CLIENT_CACHE_LIMITS.entries ||
       entries.some(
         (entry) =>
           !['hvir-agent', 'owned.json'].includes(entry.name) &&
-          !/^lease\.[a-f0-9-]{36}$/.test(entry.name),
+          !/^lease\.[a-f0-9-]{36}$/.test(entry.name) &&
+          !/^slease\.[a-f0-9]{32}$/.test(entry.name),
       )
     )
       throw new Error(
         'hvir-agent cache contains unknown or interrupted files; they have been preserved',
       )
+    let hasSessionLease = false
+    for (const entry of entries.filter((entry) => entry.name.startsWith('slease.'))) {
+      if (entry.type !== 'file') throw new Error('hvir-agent session lease is unsafe')
+      const file = joinHostPath(path, entry.name)
+      await control(host, CHECK_LEASE, [file.path], signal)
+      const read = await host.readTextFilePrefix(file, 4096, { signal })
+      if (!read.complete || read.validUtf8 === false)
+        throw new Error('hvir-agent session lease is invalid')
+      validateSessionLeaseContent(read.content, entry.name)
+      hasSessionLease = true
+    }
+    let hasForwardLease = false
     for (const entry of entries.filter((entry) => entry.name.startsWith('lease.'))) {
       if (entry.type !== 'file') throw new Error('hvir-agent lease is unsafe')
       const file = joinHostPath(path, entry.name),
         stat = await host.stat(file)
-      // Fresh lease markers protect preparation before its socket starts. Older live sockets stay protected.
-      if (Date.now() - stat.mtimeMs < 24 * 60 * 60 * 1000) return true
       await control(host, CHECK_LEASE, [file.path], signal)
       const read = await host.readTextFilePrefix(file, 4096, { signal })
       if (!read.complete || read.validUtf8 === false)
@@ -448,6 +585,12 @@ export class RemoteClientCache {
         (lease.identity !== undefined && !/^\d+:\d+:\d+$/.test(lease.identity))
       )
         throw new Error('hvir-agent lease ownership is invalid; preserved')
+      // Fresh unreceipted lease markers protect preparation before its socket starts.
+      // Receipted sockets and older leases are probed directly so disconnect leftovers reconcile promptly.
+      if (!lease.identity && Date.now() - stat.mtimeMs < 24 * 60 * 60 * 1000) {
+        hasForwardLease = true
+        continue
+      }
       const probe = await host.exec(
         joinHostPath(path, 'hvir-agent').path,
         ['--hvir-client-probe-socket', lease.socket],
@@ -455,7 +598,10 @@ export class RemoteClientCache {
       )
       if (probe.code !== 0 || !['live', 'stale'].includes(probe.stdout.trim()))
         throw new Error('hvir-agent cache lease liveness is uncertain; client preserved')
-      if (probe.stdout.trim() === 'live') return true
+      if (probe.stdout.trim() === 'live') {
+        hasForwardLease = true
+        continue
+      }
       if (lease.identity)
         await control(host, REMOVE_EXACT_SOCKET, [lease.socket, lease.identity], signal)
       // A never-receipted stale socket is uncertain: preserve its leaf, retire only the owned lease.
@@ -466,7 +612,7 @@ export class RemoteClientCache {
         signal,
       )
     }
-    return false
+    return hasSessionLease || hasForwardLease
   }
   private async retire(
     host: ProjectHost,

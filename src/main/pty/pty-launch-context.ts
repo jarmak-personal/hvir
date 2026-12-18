@@ -26,10 +26,32 @@ import type {
   HarnessSessionIdentityStatus,
   ManagedPty,
   PtyAgentEnvironment,
+  PtyAgentTarget,
   PtyPersistentSpawnCallbacks,
   PtyPreparedTerminal,
   PtySpawnRequest,
 } from './pty-contract'
+
+export function buildPtyAgentTarget(
+  req: PtySpawnRequest,
+  sessionId: string,
+  instanceId: string,
+): PtyAgentTarget {
+  return {
+    instanceId,
+    ownerId: req.ownerId,
+    ownerGeneration: req.ownerGeneration ?? 0,
+    workspaceRoot: req.workspaceRoot ?? req.cwd,
+    sessionId,
+    ...(req.persistent
+      ? {
+          persistent: true as const,
+          ownerLineage: req.persistent.ownerLineage,
+          remoteIncarnation: req.persistent.incarnation,
+        }
+      : {}),
+  }
+}
 
 export interface InstallPtyEntryInput {
   readonly sessionId: string
