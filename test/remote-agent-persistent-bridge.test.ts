@@ -1,5 +1,7 @@
 import {
+  chmod,
   lstat,
+  mkdir,
   readdir,
   readFile,
   readlink,
@@ -550,5 +552,107 @@ describe('persistent SSH hvir-agent bridge (ADR-099)', () => {
     })
     await h.owner.settle()
     expect(h.forwardCallCount).toBe(forwardsBeforeDispose)
+  }, 25_000)
+
+  it('supplies stable HVIR_AGENT_DISCOVERY and pathPrefix even when lineage directory setup fails at launch, enabling later recovery without restart', async () => {
+    const h = await createBridgeHarness({ enabled: true, assetVersion: 'v1' })
+    cleanups.push(h.cleanup)
+
+    // Pre-create <rootDir>/a with unsafe 0755 mode so ensurePersistentLineageDirs fails closed at launch.
+    const aDir = join(h.rootDir, 'a')
+    await mkdir(aDir, { mode: 0o755 })
+    await chmod(aDir, 0o755)
+
+    const target = {
+      ownerLineage: h.ownerLineage,
+      terminalId: 'term-dirfail',
+      remoteIncarnation: 'inc-dirfail',
+    }
+    const ptyInfo = h.registerAttachedPty(target.terminalId, target.remoteIncarnation)
+    const defaults = h.contexts.launchTarget(ptyInfo)!
+    const launched = await h.owner.environment(
+      h.host,
+      new AbortController().signal,
+      target,
+    )
+    const originalEnv: Readonly<Record<string, string>> = Object.freeze({
+      ...launched.env,
+      HVIR_AGENT_WORKSPACE: defaults.workspace,
+      HVIR_AGENT_SESSION: defaults.session,
+    })
+
+    // Even though directory preparation failed, stable HVIR_AGENT_DISCOVERY and pathPrefix are preserved!
+    expect(originalEnv.HVIR_AGENT_UNAVAILABLE).toBeDefined()
+    expect(originalEnv.HVIR_AGENT_DISCOVERY).toMatch(/\/d\/term-dirfail$/)
+    expect(launched.pathPrefix?.path).toMatch(/\/bin$/)
+    expect(h.forwardCallCount).toBe(0)
+
+    // Once directory permissions are repaired and session attaches, the original immutable env works without restart.
+    await chmod(aDir, 0o700)
+    h.lifecycle.emit({
+      hostId: h.sshHostId,
+      terminalId: target.terminalId,
+      ownerLineage: target.ownerLineage,
+      remoteIncarnation: target.remoteIncarnation,
+      workspaceRoot: h.workspaceRoot,
+      attachmentGeneration: 1,
+      phase: 'attached',
+      occurredAt: Date.now(),
+    })
+    await h.owner.settle()
+
+    const res = await h.callViaDiscovery(originalEnv, ['workspaces'])
+    expect(res.exitStatus).toBe(0)
+    expect(res.body.ok).toBe(true)
+  }, 25_000)
+
+  it('requeues a transient session-lease release failure while still connected and reclaims it on subsequent reconciliation', async () => {
+    const h = await createBridgeHarness({ enabled: true, assetVersion: 'v1' })
+    cleanups.push(h.cleanup)
+
+    const target = {
+      ownerLineage: h.ownerLineage,
+      terminalId: 'term-transient-rel',
+      remoteIncarnation: 'inc-transient-rel',
+    }
+    await h.owner.environment(h.host, new AbortController().signal, target)
+    h.lifecycle.emit({
+      hostId: h.sshHostId,
+      terminalId: target.terminalId,
+      ownerLineage: target.ownerLineage,
+      remoteIncarnation: target.remoteIncarnation,
+      workspaceRoot: h.workspaceRoot,
+      attachmentGeneration: 1,
+      phase: 'attached',
+      occurredAt: Date.now(),
+    })
+    await h.owner.settle()
+    expect(await readdir(join(h.rootDir, 'agent-client'))).toHaveLength(1)
+
+    // Inject one transient error during releaseSessionLease while host remains connected.
+    const releaseSpy = vi
+      .spyOn(h.cache, 'releaseSessionLease')
+      .mockRejectedValueOnce(new Error('transient control timeout'))
+
+    h.lifecycle.emit({
+      hostId: h.sshHostId,
+      terminalId: target.terminalId,
+      ownerLineage: target.ownerLineage,
+      remoteIncarnation: target.remoteIncarnation,
+      workspaceRoot: h.workspaceRoot,
+      phase: 'terminated',
+      occurredAt: Date.now(),
+    })
+    await h.owner.settle()
+
+    // Failed release while connected was requeued (not silently dropped); revision still present.
+    expect(releaseSpy).toHaveBeenCalledTimes(1)
+    expect(await readdir(join(h.rootDir, 'agent-client'))).toHaveLength(1)
+
+    // Subsequent bounded reconciliation drains the requeued lease release and reclaims the obsolete revision.
+    h.owner.reconcilePendingReleases(h.host)
+    await h.owner.settle()
+    expect(releaseSpy).toHaveBeenCalledTimes(2)
+    expect(await readdir(join(h.rootDir, 'agent-client'))).toEqual([])
   }, 25_000)
 })

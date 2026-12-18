@@ -21,10 +21,12 @@ import {
 } from './remote-client-cache'
 import { identity as remoteFileIdentity } from './remote-client-cache-control'
 import {
+  buildLineagePaths,
   ensurePersistentLineageDirs,
   invalidateDiscoveryPointer,
   publishClientSymlink,
   publishDiscoveryPointer,
+  resolvePersistentBase,
   type PersistentLineagePaths,
   type PublishedDiscoveryPointer,
   type RemoteSessionLeaseIdentity,
@@ -60,6 +62,7 @@ interface Entry {
 export class RemoteAgentClientOwner {
   private readonly entries = new Map<string, Entry>()
   private readonly demand = new RemoteSessionDemand()
+  private readonly persistentBaseByHost = new Map<string, HostPath>()
   private readonly preparations = new Set<Promise<PtyAgentEnvironment>>()
   private readonly backgroundWork = new Set<Promise<void>>()
   private readonly disposeLifecycle?: () => void | Promise<void>
@@ -132,14 +135,19 @@ export class RemoteAgentClientOwner {
 
   onHostConnected(host: ProjectHost): void {
     if (this.stopped || host.connectionState !== 'connected') return
-    const pendingReleases = this.demand.takePendingLeaseReleases(host.hostId)
-    if (pendingReleases.length) {
-      this.trackBackground(this.flushPendingReleases(host, pendingReleases))
-    }
+    this.reconcilePendingReleases(host)
     if (!this.ports.enabled() || !host.streamLocal) return
     const attached = this.demand.attachedForHost(host.hostId)
     for (const session of attached) {
       this.trackBackground(this.prepareForAttachedSession(host, session))
+    }
+  }
+
+  reconcilePendingReleases(host: ProjectHost): void {
+    if (this.stopped || host.connectionState !== 'connected') return
+    const pendingReleases = this.demand.takePendingLeaseReleases(host.hostId)
+    if (pendingReleases.length) {
+      this.trackBackground(this.flushPendingReleases(host, pendingReleases))
     }
   }
 
@@ -155,15 +163,23 @@ export class RemoteAgentClientOwner {
     target: PersistentAgentLaunchTarget,
   ): Promise<PtyAgentEnvironment> {
     if (launch.aborted) return unavailable('SSH agent setup was cancelled')
-    let paths: PersistentLineagePaths | undefined
-    if (host.connectionState === 'connected') {
+    const dirSignal = AbortSignal.any([launch, AbortSignal.timeout(8_000)])
+    let base: HostPath | undefined =
+      this.ports.persistentBase?.(host) ?? this.persistentBaseByHost.get(host.hostId)
+    if (!base && host.connectionState === 'connected') {
       try {
-        paths = await ensurePersistentLineageDirs(
-          host,
-          target.ownerLineage,
-          AbortSignal.any([launch, AbortSignal.timeout(8_000)]),
-          this.ports.persistentBase?.(host),
-        )
+        base = await resolvePersistentBase(host, dirSignal)
+        this.persistentBaseByHost.set(host.hostId, base)
+      } catch {
+        base = undefined
+      }
+    }
+    let paths: PersistentLineagePaths | undefined
+    let discoveryPath: string | undefined
+    if (base) {
+      try {
+        paths = buildLineagePaths(base, target.ownerLineage)
+        discoveryPath = paths.discoveryFile(target.terminalId).path
       } catch (reason) {
         return unavailable(
           reason instanceof Error
@@ -172,15 +188,31 @@ export class RemoteAgentClientOwner {
         )
       }
     }
-    const baseEnv: Readonly<Record<string, string>> = paths
-      ? {
-          HVIR_AGENT_DISCOVERY: paths.discoveryFile(target.terminalId).path,
-        }
+    const baseEnv: Readonly<Record<string, string>> = discoveryPath
+      ? { HVIR_AGENT_DISCOVERY: discoveryPath }
       : {}
     const withPaths = (env: Readonly<Record<string, string>>): PtyAgentEnvironment => ({
       env: { ...baseEnv, ...env },
       ...(paths ? { pathPrefix: paths.binDir } : {}),
     })
+    if (host.connectionState === 'connected') {
+      try {
+        paths = await ensurePersistentLineageDirs(
+          host,
+          target.ownerLineage,
+          dirSignal,
+          base,
+        )
+        this.persistentBaseByHost.set(host.hostId, paths.base)
+      } catch (reason) {
+        return withPaths({
+          HVIR_AGENT_UNAVAILABLE:
+            reason instanceof Error
+              ? reason.message.slice(0, 240)
+              : 'hvir-agent persistent namespace is unavailable',
+        })
+      }
+    }
     if (this.stopped || !this.ports.enabled()) {
       return withPaths({
         HVIR_AGENT_UNAVAILABLE: 'Agent access is off; enable it in Settings > Extensions',
@@ -363,6 +395,14 @@ export class RemoteAgentClientOwner {
       (entry.persistent ? this.ports.persistentBase?.(entry.host) : undefined) ??
       detected.base
     entry.base = base
+    if (entry.persistent) {
+      this.persistentBaseByHost.set(entry.host.hostId, base)
+      const pending = this.demand.takePendingLeaseReleases(entry.host.hostId)
+      if (pending.length) {
+        await this.flushPendingReleases(entry.host, pending)
+        current()
+      }
+    }
     const asset = await this.ports.assets(detected.target)
     current()
     entry.cached = await this.cache.acquire(
@@ -590,10 +630,12 @@ export class RemoteAgentClientOwner {
     try {
       const base =
         this.ports.persistentBase?.(host) ??
+        this.persistentBaseByHost.get(host.hostId) ??
         (await this.cache.detect(host, signal, { persistent: true })).base
+      this.persistentBaseByHost.set(host.hostId, base)
       await this.cache.releaseSessionLease(host, base, session, signal)
     } catch {
-      if (!this.stopped && host.connectionState !== 'connected') {
+      if (!this.stopped) {
         this.demand.enqueueLeaseRelease(host.hostId, session)
       }
     }
@@ -670,6 +712,7 @@ export class RemoteAgentClientOwner {
     await this.disposeLifecycle?.()
     await this.revoke()
     await this.settle()
+    this.persistentBaseByHost.clear()
     this.demand.clear()
   }
 }

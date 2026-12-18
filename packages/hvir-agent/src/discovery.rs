@@ -84,7 +84,7 @@ pub fn read_discovery_endpoint(path_str: &str) -> Result<String, ClientError> {
     if parent_meta.file_type().is_symlink()
         || !parent_meta.is_dir()
         || parent_meta.uid() != euid
-        || (parent_meta.mode() & 0o777) != 0o700
+        || (parent_meta.mode() & 0o7777) != 0o700
     {
         return Err(ClientError::Unavailable(
             "SSH agent discovery directory failed ownership or 0700 permission verification".into(),
@@ -100,7 +100,7 @@ pub fn read_discovery_endpoint(path_str: &str) -> Result<String, ClientError> {
     if lmeta.file_type().is_symlink()
         || !lmeta.is_file()
         || lmeta.uid() != euid
-        || (lmeta.mode() & 0o777) != 0o600
+        || (lmeta.mode() & 0o7777) != 0o600
         || lmeta.len() > MAX_DISCOVERY_BYTES as u64
     {
         return Err(ClientError::Unavailable(
@@ -120,7 +120,7 @@ pub fn read_discovery_endpoint(path_str: &str) -> Result<String, ClientError> {
         || fmeta.dev() != lmeta.dev()
         || fmeta.ino() != lmeta.ino()
         || fmeta.uid() != euid
-        || (fmeta.mode() & 0o777) != 0o600
+        || (fmeta.mode() & 0o7777) != 0o600
         || fmeta.len() > MAX_DISCOVERY_BYTES as u64
     {
         return Err(ClientError::Unavailable(
@@ -323,8 +323,37 @@ mod tests {
             Err(ClientError::Unavailable(_))
         ));
 
+        // Special permission bits on discovery file (sticky 0o1600 / setgid 0o2600) fail closed
+        for special_mode in [0o1600, 0o2600] {
+            let special = dir.join(format!("special-{special_mode:o}"));
+            write_private(
+                &special,
+                r#"{"contract":"1.0","ownerLineage":"lin-1","sessionId":"s","generation":"g","endpoint":"/tmp/a.sock"}"#,
+                special_mode,
+            );
+            assert!(matches!(
+                read_discovery_endpoint(&special.to_string_lossy()),
+                Err(ClientError::Unavailable(_))
+            ));
+        }
+
+        // Special permission bits on parent directory (0o1700) fail closed
+        let sticky_dir = temp_private_dir();
+        let sticky_file = sticky_dir.join("s");
+        write_private(
+            &sticky_file,
+            r#"{"contract":"1.0","ownerLineage":"lin-1","sessionId":"s","generation":"g","endpoint":"/tmp/a.sock"}"#,
+            0o600,
+        );
+        fs::set_permissions(&sticky_dir, fs::Permissions::from_mode(0o1700)).unwrap();
+        assert!(matches!(
+            read_discovery_endpoint(&sticky_file.to_string_lossy()),
+            Err(ClientError::Unavailable(_))
+        ));
+
         fs::remove_dir_all(&dir).unwrap();
         fs::remove_dir_all(&bad_dir).unwrap();
+        fs::remove_dir_all(&sticky_dir).unwrap();
     }
 
     #[test]

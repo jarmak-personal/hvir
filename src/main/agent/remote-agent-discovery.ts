@@ -120,6 +120,12 @@ export function buildLineagePaths(
   }
 }
 
+const RESOLVE_PERSISTENT_BASE = `
+uid=$(id -u)
+case "$uid" in ""|*[!0-9]*) exit 70 ;; esac
+printf '/tmp/hvir-%s\\n' "$uid"
+`
+
 const ENSURE_LINEAGE_DIRS = `${STAT}
 ensure() { if [ ! -e "$1" ] && [ ! -L "$1" ]; then mkdir "$1" 2>/dev/null || true; fi; private "$1"; }
 if [ -n "$2" ]; then
@@ -179,6 +185,19 @@ mv -f "$tmp" "$dest"
 [ -f "$dest" ] && [ ! -L "$dest" ] && [ "$(owner "$dest")" = "$(id -u)" ] && [ "$(mode "$dest")" = 600 ] || exit 71
 key "$dest"
 `
+
+export async function resolvePersistentBase(
+  host: ProjectHost,
+  signal: AbortSignal,
+  explicitBase?: HostPath,
+): Promise<HostPath> {
+  if (explicitBase) return explicitBase
+  const resolvedBase = await control(host, RESOLVE_PERSISTENT_BASE, [], signal)
+  if (!resolvedBase || !/^\/[A-Za-z0-9_./-]+$/.test(resolvedBase)) {
+    throw new Error('hvir-agent persistent namespace base is unsafe')
+  }
+  return hostPath(host.hostId, resolvedBase)
+}
 
 export async function ensurePersistentLineageDirs(
   host: ProjectHost,

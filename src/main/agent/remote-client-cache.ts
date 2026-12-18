@@ -142,11 +142,24 @@ export class RemoteClientCache {
       let entries
       try {
         entries = await listPrivateEntries(host, root, signal)
-      } catch {
-        return
+      } catch (reason) {
+        signal.throwIfAborted()
+        try {
+          await host.stat(root)
+        } catch (statError) {
+          if (isMissingPathError(statError)) return
+        }
+        throw reason
       }
       if (entries.length > REMOTE_CLIENT_CACHE_LIMITS.entries) return
       const leaseName = sessionLeaseFileName(session)
+      let firstError: Error | undefined
+      const recordError = (reason: unknown): void => {
+        firstError ??=
+          reason instanceof Error
+            ? reason
+            : new Error('hvir-agent session lease release failed')
+      }
       for (const entry of entries) {
         signal.throwIfAborted()
         if (!/^c\.[a-f0-9]{64}\.[a-f0-9-]{36}$/.test(entry.name) || entry.type !== 'dir')
@@ -156,10 +169,18 @@ export class RemoteClientCache {
         try {
           marker = await this.marker(host, revPath, signal)
         } catch {
+          signal.throwIfAborted()
           continue
         }
         if (marker.pending) continue
-        const revEntries = await listPrivateEntries(host, revPath, signal)
+        let revEntries
+        try {
+          revEntries = await listPrivateEntries(host, revPath, signal)
+        } catch (reason) {
+          signal.throwIfAborted()
+          recordError(reason)
+          continue
+        }
         const target = revEntries.find((item) => item.name === leaseName)
         if (target && target.type === 'file') {
           const leaseFile = joinHostPath(revPath, leaseName)
@@ -177,8 +198,9 @@ export class RemoteClientCache {
                 await control(host, REMOVE_EXACT_FILE, [leaseFile.path, leaseId], signal)
               }
             }
-          } catch {
+          } catch (reason) {
             signal.throwIfAborted()
+            recordError(reason)
             continue
           }
         }
@@ -187,10 +209,12 @@ export class RemoteClientCache {
           if (!stillLeased) {
             await this.retire(host, root, revPath, marker, signal)
           }
-        } catch {
+        } catch (reason) {
           signal.throwIfAborted()
+          recordError(reason)
         }
       }
+      if (firstError !== undefined) throw firstError
     })
   }
   async detect(
@@ -639,6 +663,10 @@ export class RemoteClientCache {
       signal,
     )
   }
+}
+function isMissingPathError(reason: unknown): boolean {
+  if (!reason || typeof reason !== 'object' || !('code' in reason)) return false
+  return ['ENOENT', '2'].includes(String(reason.code))
 }
 async function* chunks(bytes: Uint8Array): AsyncIterable<Uint8Array> {
   for (let offset = 0; offset < bytes.length; offset += 65536)
