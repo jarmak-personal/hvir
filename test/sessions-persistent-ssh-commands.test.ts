@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { waitForHostConnectionState } from '../src/renderer/src/terminal/host-connection-waiter'
 import { SessionsTerminalCommandCoordinator } from '../src/renderer/src/terminal/sessions-terminal-command-coordinator'
 import type { TerminalWorkspaceController } from '../src/renderer/src/terminal/terminal-workspace-command-port'
 import {
@@ -200,7 +201,8 @@ describe('SessionsTerminalCommandCoordinator persistent SSH commands', () => {
     connectGate.resolve()
     reattachGate.resolve({ outcome: 'attached', instanceId: 'pty-1' })
 
-    await expect(second).resolves.toMatchObject({
+    const attachedResult = await second
+    expect(attachedResult).toMatchObject({
       outcome: 'attached',
       handle: fx.row.handle,
       workspaceRuntimeId: 'ws-1',
@@ -214,9 +216,121 @@ describe('SessionsTerminalCommandCoordinator persistent SSH commands', () => {
     expect(fx.controller.demandPersistentSession).toHaveBeenCalledTimes(1)
     expect(fx.controller.demandPersistentSession).toHaveBeenCalledWith(fx.row.handle)
     expect(fx.controller.launchSession).not.toHaveBeenCalled()
-    // Because caller 2 requested 'interact', persistent demand stays retained for detail borrow!
+    // Demand stays held only while caller 2's revocable Interact lease is active.
     expect(fx.controller.releasePersistentDemand).not.toHaveBeenCalled()
     expect(release).toHaveBeenCalledWith('ws-1')
+
+    // Releasing caller 2's view-owned Interact lease releases persistentDemanded immediately.
+    if (attachedResult.outcome !== 'attached') throw new Error('expected attached')
+    attachedResult.releaseDemand?.()
+    expect(fx.controller.releasePersistentDemand).toHaveBeenCalledTimes(1)
+    expect(fx.controller.releasePersistentDemand).toHaveBeenCalledWith(fx.row.handle)
+  })
+
+  it('binds late-coalescing Interact demand after demandPersistentSession and releases it on lease drop', async () => {
+    const fx = makeFixture('connected', 'unknown')
+    const reattachGate = deferred<{ outcome: 'attached'; instanceId: string }>()
+    const coordinator = new SessionsTerminalCommandCoordinator({
+      api: {
+        invoke: vi.fn(() =>
+          Promise.resolve({
+            outcome: 'resolved' as const,
+            handle: fx.row.handle,
+            workspaceQualifier: fx.row.workspace.qualifier,
+            workspaceRuntimeId: asSessionsWorkspaceRuntimeId('ws-1'),
+            hostId: fx.hostId,
+            persistence: { state: 'unknown' as const },
+          }),
+        ),
+      } as Pick<HvirApi, 'invoke'>,
+      state: fx.getState,
+      snapshot: fx.getSnapshot,
+      accept: fx.setState,
+      connectHost: vi.fn(() => Promise.resolve()),
+      prepare: vi.fn(() => Promise.resolve()),
+      release: vi.fn(),
+      waitForSession: vi.fn(() => Promise.resolve()),
+      reattachSession: vi.fn(() => reattachGate.promise),
+      controller: () => fx.controller,
+      complete: vi.fn(),
+    })
+
+    const ac1 = new AbortController()
+    const ac2 = new AbortController()
+    const reconnect = coordinator.reconnectPersistent(
+      fx.row,
+      fx.getSnapshot(),
+      ac1.signal,
+    )
+    await vi.waitFor(() =>
+      expect(fx.controller.demandPersistentSession).toHaveBeenCalledTimes(1),
+    )
+
+    // Interact joins AFTER demandPersistentSession already ran.
+    const interact = coordinator.interactPersistent(fx.row, fx.getSnapshot(), ac2.signal)
+    reattachGate.resolve({ outcome: 'attached', instanceId: 'pty-late' })
+
+    await reconnect
+    const interactResult = await interact
+    expect(interactResult.outcome).toBe('attached')
+    expect(fx.controller.releasePersistentDemand).not.toHaveBeenCalled()
+
+    if (interactResult.outcome !== 'attached') throw new Error('expected attached')
+    interactResult.releaseDemand?.()
+    expect(fx.controller.releasePersistentDemand).toHaveBeenCalledTimes(1)
+    expect(fx.controller.releasePersistentDemand).toHaveBeenCalledWith(fx.row.handle)
+  })
+
+  it('releases persistentDemanded when a coalesced Interact caller aborts before attach settles', async () => {
+    const fx = makeFixture('disconnected', 'unknown')
+    const reattachGate = deferred<{ outcome: 'attached'; instanceId: string }>()
+    const coordinator = new SessionsTerminalCommandCoordinator({
+      api: {
+        invoke: vi.fn(() =>
+          Promise.resolve({
+            outcome: 'resolved' as const,
+            handle: fx.row.handle,
+            workspaceQualifier: fx.row.workspace.qualifier,
+            workspaceRuntimeId: asSessionsWorkspaceRuntimeId('ws-1'),
+            hostId: fx.hostId,
+            persistence: { state: 'unknown' as const },
+          }),
+        ),
+      } as Pick<HvirApi, 'invoke'>,
+      state: fx.getState,
+      snapshot: fx.getSnapshot,
+      accept: fx.setState,
+      connectHost: vi.fn(() => Promise.resolve()),
+      prepare: vi.fn(() => Promise.resolve()),
+      release: vi.fn(),
+      waitForSession: vi.fn(() => Promise.resolve()),
+      reattachSession: vi.fn(() => reattachGate.promise),
+      controller: () => fx.controller,
+      complete: vi.fn(),
+    })
+
+    const reconnectAc = new AbortController()
+    const interactAc = new AbortController()
+    const reconnectPromise = coordinator.reconnectPersistent(
+      fx.row,
+      fx.getSnapshot(),
+      reconnectAc.signal,
+    )
+    const interactPromise = coordinator.interactPersistent(
+      fx.row,
+      fx.getSnapshot(),
+      interactAc.signal,
+    )
+
+    // Interact caller aborts while reconnect caller remains active.
+    interactAc.abort(new Error('interact-view-departed'))
+    await expect(interactPromise).rejects.toThrow('interact-view-departed')
+
+    reattachGate.resolve({ outcome: 'attached', instanceId: 'pty-1' })
+    await expect(reconnectPromise).resolves.toMatchObject({ outcome: 'attached' })
+
+    // Because no active Interact demand lease remains, persistentDemanded MUST be released!
+    expect(fx.controller.releasePersistentDemand).toHaveBeenCalledWith(fx.row.handle)
   })
 
   it('revokes demand and cleans up on cancellation at each async boundary without touching remote process', async () => {
@@ -394,5 +508,160 @@ describe('SessionsTerminalCommandCoordinator persistent SSH commands', () => {
       ),
     ).resolves.toEqual({ outcome: 'terminated' })
     expect(invoke2).not.toHaveBeenCalled()
+  })
+
+  it('waits for asynchronous projection refresh after connectHost and retries once on stale-projection', async () => {
+    const fx = makeFixture('disconnected', 'termination-pending')
+    const listeners = new Set<() => void>()
+    const subscribeSnapshot = (listener: () => void) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    }
+    const publishSnapshot = (next: SessionsProjectionSnapshot) => {
+      fx.setSnapshot(next)
+      for (const listener of [...listeners]) listener()
+    }
+
+    const invoke = vi.fn((_channel: string, req?: { sourceRevision?: number }) => {
+      // Simulate one more concurrent revision bump on revision 9, succeeding on revision 10.
+      if (req?.sourceRevision === 9) {
+        setTimeout(() => {
+          publishSnapshot({
+            ...fx.getSnapshot(),
+            revision: 10,
+            sourceRevision: 10,
+          })
+        }, 5)
+        return Promise.resolve({
+          outcome: 'unavailable' as const,
+          reason: 'stale-projection' as const,
+        })
+      }
+      return Promise.resolve({ outcome: 'terminated' as const })
+    })
+
+    // connectHost resolves BEFORE the refreshed Sessions projection arrives asynchronously!
+    const connectHost = vi.fn(() => {
+      setTimeout(() => {
+        publishSnapshot({
+          ...fx.getSnapshot(),
+          revision: 9,
+          sourceRevision: 9,
+          rows: fx.getSnapshot().rows.map((candidate) => ({
+            ...candidate,
+            connectionState: 'connected',
+          })),
+        })
+      }, 10)
+      return Promise.resolve()
+    })
+
+    const coordinator = new SessionsTerminalCommandCoordinator({
+      api: { invoke } as Pick<HvirApi, 'invoke'>,
+      state: fx.getState,
+      snapshot: fx.getSnapshot,
+      subscribeSnapshot,
+      accept: fx.setState,
+      connectHost,
+      prepare: vi.fn(() => Promise.resolve()),
+      release: vi.fn(),
+      controller: () => fx.controller,
+      complete: vi.fn(),
+    })
+
+    const result = await coordinator.resolvePersistentTermination(
+      fx.row,
+      fx.getSnapshot(),
+      'retry',
+      new AbortController().signal,
+    )
+    expect(result).toEqual({ outcome: 'terminated' })
+    expect(invoke).toHaveBeenNthCalledWith(
+      1,
+      'sessions:persistent-action',
+      expect.objectContaining({ sourceRevision: 9, action: 'terminate' }),
+    )
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      'sessions:persistent-action',
+      expect.objectContaining({ sourceRevision: 10, action: 'terminate' }),
+    )
+  })
+
+  it('rejects waitForHostConnectionState on timeout instead of treating timeout as connected, and surfaces retryable unavailable', async () => {
+    vi.useFakeTimers()
+    try {
+      const fx = makeFixture('disconnected', 'unknown')
+      const waiters = new Set<() => void>()
+
+      // Timeout when host stays disconnected must REJECT, never resolve as connected.
+      const timedOut = waitForHostConnectionState({
+        hostId: fx.hostId,
+        getState: fx.getState,
+        waiters,
+        timeoutMs: 100,
+      })
+      const assertion = expect(timedOut).rejects.toThrow('Timed out waiting')
+      await vi.advanceTimersByTimeAsync(100)
+      await assertion
+      expect(waiters.size).toBe(0)
+
+      // Abort rejects immediately and cleans up listeners.
+      const ac = new AbortController()
+      const aborted = waitForHostConnectionState({
+        hostId: fx.hostId,
+        getState: fx.getState,
+        waiters,
+        signal: ac.signal,
+        timeoutMs: 1000,
+      })
+      ac.abort(new Error('view-left'))
+      await expect(aborted).rejects.toThrow('view-left')
+      expect(waiters.size).toBe(0)
+
+      // Coordinator maps host connect timeout to a retryable unavailable result.
+      const coordinator = new SessionsTerminalCommandCoordinator({
+        api: {
+          invoke: vi.fn(() =>
+            Promise.resolve({
+              outcome: 'resolved' as const,
+              handle: fx.row.handle,
+              workspaceQualifier: fx.row.workspace.qualifier,
+              workspaceRuntimeId: asSessionsWorkspaceRuntimeId('ws-1'),
+              hostId: fx.hostId,
+              persistence: { state: 'unknown' as const },
+            }),
+          ),
+        } as Pick<HvirApi, 'invoke'>,
+        state: fx.getState,
+        snapshot: fx.getSnapshot,
+        accept: fx.setState,
+        connectHost: vi.fn(() =>
+          Promise.reject(new Error('Timed out waiting for SSH host connection')),
+        ),
+        prepare: vi.fn(() => Promise.resolve()),
+        release: vi.fn(),
+        reattachSession: vi.fn(() =>
+          Promise.resolve({ outcome: 'attached' as const, instanceId: 'pty-1' }),
+        ),
+        controller: () => fx.controller,
+        complete: vi.fn(),
+      })
+      await expect(
+        coordinator.reconnectPersistent(
+          fx.row,
+          fx.getSnapshot(),
+          new AbortController().signal,
+        ),
+      ).resolves.toEqual({
+        outcome: 'unavailable',
+        message: 'Timed out waiting for SSH host connection',
+        retryable: true,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

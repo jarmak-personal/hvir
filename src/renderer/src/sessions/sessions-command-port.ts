@@ -34,6 +34,7 @@ export type SessionsPersistentCommandResult =
       readonly workspaceQualifier: SessionsWorkspaceQualifier
       readonly workspaceRuntimeId: SessionsWorkspaceRuntimeId
       readonly livePty?: SessionsLivePtyQualifier
+      readonly releaseDemand?: () => void
     }
   | { readonly outcome: 'terminated' | 'already-absent' | 'abandoned' }
   | { readonly outcome: 'termination-pending'; readonly message: string }

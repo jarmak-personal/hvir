@@ -15,8 +15,27 @@ import {
 import {
   isAttachablePersistentSshState,
   isConfirmedPersistentLossState,
+  persistentSshAllowsInput,
   persistentSshStatusLabel,
 } from './persistent-ssh-policy'
+import type { TerminalPane } from './terminal-pane'
+
+export function synchronizePersistentPaneInputGate(
+  pane: TerminalPane | undefined,
+  input: {
+    readonly persistence?: TerminalPersistenceSummary
+    readonly attached: boolean
+    readonly attaching: boolean
+    readonly connectionState: HostConnectionState
+  },
+): void {
+  if (!pane?.setInputAllowed) return
+  if (!input.persistence) {
+    pane.setInputAllowed(true)
+    return
+  }
+  pane.setInputAllowed(persistentSshAllowsInput(input))
+}
 
 export function assertCompatibleRuntimeOptions(
   current: TerminalRuntimeOptions,

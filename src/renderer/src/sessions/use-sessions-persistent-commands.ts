@@ -31,14 +31,22 @@ export function useSessionsPersistentCommands({
   const [confirmAbandonHandle, setConfirmAbandonHandle] =
     useState<SessionsTerminalHandle>()
   const controllerRef = useRef<AbortController | undefined>(undefined)
+  const interactDemandRef = useRef<(() => void) | undefined>(undefined)
+
+  const releaseInteractDemand = useCallback((): void => {
+    const release = interactDemandRef.current
+    interactDemandRef.current = undefined
+    release?.()
+  }, [])
 
   const cancel = useCallback((): void => {
     controllerRef.current?.abort()
     controllerRef.current = undefined
+    releaseInteractDemand()
     setPendingHandle(undefined)
     setPendingAction(undefined)
     setConfirmAbandonHandle(undefined)
-  }, [])
+  }, [releaseInteractDemand])
 
   useEffect(() => {
     if (!foreground) cancel()
@@ -54,6 +62,7 @@ export function useSessionsPersistentCommands({
     ): Promise<void> => {
       if (!foreground) return
       controllerRef.current?.abort()
+      if (action === 'interact') releaseInteractDemand()
       const controller = new AbortController()
       controllerRef.current = controller
       setPendingHandle(handle)
@@ -62,10 +71,19 @@ export function useSessionsPersistentCommands({
       onFeedback(undefined)
       try {
         const result = await run(controller.signal)
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted) {
+          if (result.outcome === 'attached') result.releaseDemand?.()
+          return
+        }
         if (result.outcome === 'attached') {
-          if (action === 'interact') onAttachedForInteract(result.handle)
-          else onFeedback('Reattached to remote SSH session.')
+          if (action === 'interact') {
+            releaseInteractDemand()
+            interactDemandRef.current = result.releaseDemand
+            onAttachedForInteract(result.handle)
+          } else {
+            result.releaseDemand?.()
+            onFeedback('Reattached to remote SSH session.')
+          }
         } else if (result.outcome === 'terminated') {
           onFeedback('Remote SSH session terminated.')
         } else if (result.outcome === 'already-absent') {
@@ -99,7 +117,7 @@ export function useSessionsPersistentCommands({
         }
       }
     },
-    [foreground, onAttachedForInteract, onFeedback],
+    [foreground, onAttachedForInteract, onFeedback, releaseInteractDemand],
   )
 
   const reconnect = useCallback(
@@ -138,6 +156,7 @@ export function useSessionsPersistentCommands({
     confirmAbandonHandle,
     requestAbandon: setConfirmAbandonHandle,
     cancelAbandon: () => setConfirmAbandonHandle(undefined),
+    releaseInteractDemand,
     reconnect,
     interact,
     resolveTermination,

@@ -372,6 +372,47 @@ describe('TerminalRuntime persistent SSH lifecycle, visibility, and input gating
     registry.dispose()
     container.remove()
   })
+
+  it('keeps pane input disallowed while terminal:reattach-persistent is pending and enables it only after bind completes', async () => {
+    let resolveReattach!: (value: ReturnType<typeof startedPersistentResponse>) => void
+    const reattachPromise = new Promise<ReturnType<typeof startedPersistentResponse>>(
+      (resolve) => {
+        resolveReattach = resolve
+      },
+    )
+    installHvirMock((channel) => {
+      if (channel === 'terminal:reattach-persistent') return reattachPromise
+      return Promise.resolve({ ok: true })
+    })
+
+    const registry = new TerminalRuntimeRegistry()
+    const opts = runtimeOptions('ssh-attaching', {
+      connectionState: 'connected',
+      persistence: { state: 'unknown' },
+      presentation: 'visible',
+    })
+    const runtime = registry.acquire(opts)
+    const container = sizedContainer()
+    runtime.attach(container)
+
+    await waitUntil(() => paneState.instances.length === 1)
+    const pane = paneState.instances[0]!
+    // While terminal:reattach-persistent is unresolved, pane input MUST be disallowed.
+    expect(pane.setInputAllowed).toHaveBeenCalledWith(false)
+    expect(pane.setInputAllowed).not.toHaveBeenCalledWith(true)
+
+    resolveReattach(startedPersistentResponse('ssh-attaching', 'pty-attached-1'))
+    await waitUntil(() => runtime.live)
+    // Only after attachment & pane.bind complete is input allowed.
+    expect(pane.setInputAllowed).toHaveBeenLastCalledWith(true)
+
+    // Subsequent React prop updates carrying pre-attach 'unknown' persistence must not re-lock an attached live pane.
+    runtime.update({ ...opts, persistence: { state: 'unknown' } })
+    expect(pane.setInputAllowed).toHaveBeenLastCalledWith(true)
+
+    registry.dispose()
+    container.remove()
+  })
 })
 
 describe('useTerminalSessionCommands mixed local and persistent SSH close semantics', () => {

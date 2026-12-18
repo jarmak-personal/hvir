@@ -116,7 +116,15 @@ export function SessionsOverview({
     onAttachedForInteract: setStartedHandle,
     onFeedback: setFeedback,
   })
+  const { releaseInteractDemand } = persistent
   const detailOrigin = useRef<ReturnType<typeof sessionsTerminalOverlayOrigin>>(undefined)
+  useEffect(() => {
+    const activeDetail =
+      detailState.status === 'resolving' || detailState.status === 'ready'
+    if (!activeDetail && !startedHandle) {
+      releaseInteractDemand()
+    }
+  }, [detailState.status, releaseInteractDemand, startedHandle])
   const [pageIndex, setPageIndex] = useState(0)
   const previousOrder = useRef<readonly SessionsTerminalHandle[]>([])
   const pendingFocus = useRef<SessionsTerminalHandle | undefined>(undefined)
@@ -254,6 +262,7 @@ export function SessionsOverview({
   const openDetailWorkspace = useCallback((): void => {
     const handle = detail.selectedHandle()
     if (handle) pendingFocus.current = handle
+    releaseInteractDemand()
     detail.close()
     detailOrigin.current = undefined
     if (!handle) {
@@ -266,7 +275,7 @@ export function SessionsOverview({
       return
     }
     void open(row)
-  }, [detail, open, source])
+  }, [detail, open, releaseInteractDemand, source])
 
   const moveFocus = (
     event: ReactKeyboardEvent<HTMLElement>,
@@ -637,6 +646,7 @@ export function SessionsOverview({
           origin={detailOrigin.current}
           onBack={() => {
             pendingFocus.current = detail.selectedHandle()
+            releaseInteractDemand()
             detail.close()
             detailOrigin.current = undefined
           }}

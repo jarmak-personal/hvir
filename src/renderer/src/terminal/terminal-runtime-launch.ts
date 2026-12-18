@@ -18,10 +18,12 @@ import {
   handlePersistentNonStartedOutcome,
   persistentDetachedEventSnapshot,
   persistentStartErrorOutcome,
+  synchronizePersistentPaneInputGate,
 } from './terminal-runtime-persistent'
 import {
   exitedTerminalRuntimeSnapshot,
   pendingForkExitStatus,
+  startedTerminalRuntimeSnapshot,
   terminalUnavailablePresentation,
   type TerminalReattachOutcome,
   type TerminalRuntimeSnapshot,
@@ -225,8 +227,12 @@ export async function runTerminalStartOrReattach(context: {
   readonly commitStarted: (
     pane: TerminalPane,
     result: Extract<StartPtyResponse, { outcome: 'started' }>,
-    status: string,
   ) => Promise<boolean>
+  readonly onCommitted: (
+    pane: TerminalPane,
+    result: Extract<StartPtyResponse, { outcome: 'started' }>,
+    status: string,
+  ) => void
   readonly releaseSurface: (kill: boolean) => void
   readonly failStart: (
     status: string,
@@ -319,8 +325,23 @@ export async function runTerminalStartOrReattach(context: {
       manualRestart,
       reconnect,
     })
-    const bound = await context.commitStarted(pane, result, status)
+    const bound = await context.commitStarted(pane, result)
     if (!bound) return CANCELLED
+    synchronizePersistentPaneInputGate(pane, {
+      persistence: result.persistence ?? options().persistence,
+      attached: true,
+      attaching: false,
+      connectionState: options().connectionState,
+    })
+    context.updateSnapshot(
+      startedTerminalRuntimeSnapshot(
+        snapshot(),
+        status,
+        result.persistence?.state ?? options().persistence?.state,
+      ),
+    )
+    publishTerminalStarted(options(), result, status, Boolean(replacement))
+    context.onCommitted(pane, result, status)
     return { outcome: 'attached', instanceId: result.instanceId }
   } catch (error) {
     const status = error instanceof Error ? error.message : String(error)
@@ -397,6 +418,12 @@ export function bindTerminalRuntimePaneAndPtyEvents(input: {
       ),
   })
   surface.installRoute(eventRoute)
+  synchronizePersistentPaneInputGate(pane, {
+    persistence: options().persistence,
+    attached: input.isStarted(),
+    attaching: !input.isStarted(),
+    connectionState: options().connectionState,
+  })
   surface.synchronize(options().presentation)
   return { paneDisposers, eventRoute }
 }

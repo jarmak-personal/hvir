@@ -8,7 +8,6 @@ import {
 import {
   initialTerminalRuntimeSnapshot,
   resetTerminalRuntimeSnapshot,
-  startedTerminalRuntimeSnapshot,
   startingTerminalRuntimeSnapshot,
   terminalRuntimeSnapshotEquals,
   terminalStartFailureSnapshot,
@@ -22,6 +21,7 @@ import {
   persistentPersistenceUpdateSnapshot,
   persistentReattachImmediateOutcome,
   persistentShouldAutoAttach,
+  synchronizePersistentPaneInputGate,
 } from './terminal-runtime-persistent'
 import type { TerminalRuntimeOptions } from './terminal-runtime-options'
 import { TerminalRuntimeInteractions } from './terminal-runtime-interactions'
@@ -33,7 +33,6 @@ import type {
 import { TerminalSessionsSurfaceOwner } from './terminal-sessions-surface-owner'
 import {
   bindTerminalRuntimePaneAndPtyEvents,
-  publishTerminalStarted,
   runTerminalStartOrReattach,
   shouldReattachPersistentSession,
 } from './terminal-runtime-launch'
@@ -138,7 +137,9 @@ export class TerminalRuntime {
       this.awaitingVisibleReattach = false
       this.releaseSurface(false, 'terminal-unavailable')
       this.updateSnapshot(persistentUpdate)
+      return
     }
+    this.syncPaneInputGate()
   }
 
   synchronizeLifecycle(): void {
@@ -397,7 +398,7 @@ export class TerminalRuntime {
           this.paneDisposers = bound.paneDisposers
           this.eventRoute = bound.eventRoute
         },
-        commitStarted: async (pane, result, status) => {
+        commitStarted: async (pane, result) => {
           this.started = true
           this.hasStarted = true
           this.boundPtyId = result.id
@@ -411,20 +412,15 @@ export class TerminalRuntime {
             return false
           }
           this.interactions.bind(pane, result.id)
-          this.updateSnapshot(
-            startedTerminalRuntimeSnapshot(
-              this.currentSnapshot,
-              status,
-              result.persistence?.state ?? this.options.persistence?.state,
-            ),
-          )
+          this.starting = false
           if (replacement) {
             this.pendingReplacementId = undefined
             this.replaceSessionId(replacement.replacesSessionId, result.id, this)
           }
-          publishTerminalStarted(this.options, result, status, Boolean(replacement))
-          if (this.options.active) this.focus()
           return true
+        },
+        onCommitted: () => {
+          if (this.options.active) this.focus()
         },
         releaseSurface: (kill) => this.releaseSurface(kill, 'terminal-unavailable'),
         failStart: (status, recoveryFailure) => this.failStart(status, recoveryFailure),
@@ -487,6 +483,19 @@ export class TerminalRuntime {
     this.currentSnapshot = snapshot
     this.options.onStatus(snapshot.status)
     for (const listener of this.listeners) listener()
+  }
+
+  private syncPaneInputGate(): void {
+    const state = this.currentSnapshot.persistenceState
+    const persistence = state
+      ? { ...this.options.persistence, state }
+      : this.options.persistence
+    synchronizePersistentPaneInputGate(this.pane, {
+      persistence,
+      attached: this.started && Boolean(this.boundPtyId) && !this.starting,
+      attaching: this.starting,
+      connectionState: this.options.connectionState,
+    })
   }
 
   private isCurrent(generation: number): boolean {

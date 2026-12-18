@@ -13,6 +13,7 @@ import {
   type HarnessProviderDescriptor,
   type TerminalRecoverySession,
 } from '../src/shared'
+import { NativeTerminalPane } from '../src/renderer/src/terminal/native-terminal-pane'
 import {
   persistentSshAllowsInput,
   persistentSshRailAllowsWorking,
@@ -382,5 +383,86 @@ describe('persistent SSH attention pause and resume (ADR-098)', () => {
       vi.advanceTimersByTime(500)
     })
     expect(session.attention).toBe('idle')
+  })
+})
+
+describe('NativeTerminalPane persistent SSH input gating during reattach', () => {
+  it('drops keystrokes and paste typed while attaching and delivers zero queued bytes after bind completes', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 640, 400),
+    )
+    const inputCalls: unknown[] = []
+    const clipboardCalls: unknown[] = []
+    const api: ConstructorParameters<typeof NativeTerminalPane>[0] = {
+      mount: vi.fn(),
+      unmount: vi.fn(),
+      setEligible: vi.fn(),
+      onStatus: vi.fn(() => vi.fn()),
+    }
+    const update = vi.fn(() => Promise.resolve())
+    const port: ConstructorParameters<typeof NativeTerminalPane>[1] = {
+      appearance: vi.fn(() => Promise.resolve(true)),
+      attach: vi.fn(() =>
+        Promise.resolve({ viewId: 'native-ssh-view', instanceId: 'pty-ssh-1' }),
+      ),
+      update,
+      demand: vi.fn(() => Promise.resolve()),
+      detach: vi.fn(() => Promise.resolve()),
+      input: vi.fn((req: unknown) => {
+        inputCalls.push(req)
+        return Promise.resolve({ requestedMutation: inputCalls.length })
+      }),
+      clipboardPaste: vi.fn((sessionId: string, fallback: string) => {
+        clipboardCalls.push({ sessionId, fallback })
+      }),
+      selection: vi.fn(() =>
+        Promise.resolve({ hasSelection: false, selectionSerial: 0 }),
+      ),
+      readSelection: vi.fn(() =>
+        Promise.resolve({ hasSelection: false, selectionSerial: 0 }),
+      ),
+      link: vi.fn(() => Promise.resolve({ pending: false })),
+      readLink: vi.fn(() => Promise.resolve(undefined)),
+      cancelSelection: vi.fn(),
+    }
+
+    const pane = new NativeTerminalPane(api, port)
+    activeContainer = document.createElement('div')
+    document.body.append(activeContainer)
+    pane.mount(activeContainer)
+    // Simulates TerminalRuntime mounting the pane while terminal:reattach-persistent is unresolved.
+    pane.setInputAllowed(false)
+    pane.setPresentation('visible')
+
+    const host = activeContainer.querySelector<HTMLElement>('.native-terminal-pane')!
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true }),
+    )
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }),
+    )
+    pane.paste('rm -rf /\n')
+
+    expect(inputCalls).toHaveLength(0)
+    expect(clipboardCalls).toHaveLength(0)
+
+    // Attachment resolves: bind completes, geometry settles, and runtime unlocks input.
+    await pane.bind('ssh-1')
+    await vi.waitFor(() => expect(update).toHaveBeenCalled())
+    pane.setInputAllowed(true)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Zero keystrokes or paste buffered during reattach may be delivered after attach completes.
+    expect(inputCalls).toHaveLength(0)
+    expect(clipboardCalls).toHaveLength(0)
+
+    // Fresh input typed AFTER attachment completes IS delivered.
+    host.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', bubbles: true }),
+    )
+    await vi.waitFor(() => expect(inputCalls.length).toBeGreaterThan(0))
+
+    pane.dispose()
   })
 })

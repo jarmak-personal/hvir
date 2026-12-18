@@ -9,6 +9,7 @@ import {
   SessionsProjectionCoordinator,
   createSessionsMainObservationPort,
 } from '../sessions/sessions-projection-coordinator'
+import { waitForHostConnectionState } from './host-connection-waiter'
 import { TerminalWorkspaceRuntimeOwner } from './terminal-workspace-runtime-owner'
 import { SessionsTerminalCommandCoordinator } from './sessions-terminal-command-coordinator'
 import { terminalMoveTargets } from './terminal-move-targets'
@@ -69,41 +70,25 @@ export function useTerminalWorkspaceRuntime({
   useEffect(() => {
     for (const notify of [...hostStateWaiters]) notify()
   }, [hostStateWaiters, projectState])
-  const waitForHostConnected = (hostId: string): Promise<void> => {
-    const isConnected = (): boolean => {
-      const projects = commandContext.current.projectState?.projects.filter(
-        (project) => project.registeredRoot.hostId === hostId,
-      )
-      if (!projects || projects.length === 0) return true
-      return projects.every((project) => project.connectionState === 'connected')
-    }
-    if (isConnected()) return Promise.resolve()
-    return new Promise<void>((resolve) => {
-      let settled = false
-      const done = (): void => {
-        if (settled) return
-        settled = true
-        hostStateWaiters.delete(check)
-        window.clearTimeout(timer)
-        resolve()
-      }
-      const check = (): void => {
-        if (isConnected()) done()
-      }
-      const timer = window.setTimeout(done, 1500)
-      hostStateWaiters.add(check)
-    })
-  }
-  const inflightHostConnects = useRef(new Map<string, Promise<void>>()).current
-  const coalescedConnectHost = (hostId: string, signal?: AbortSignal): Promise<void> => {
+  const inflightHostConnects = useRef(new Map<string, Promise<boolean>>()).current
+  const coalescedConnectHost = async (
+    hostId: string,
+    signal?: AbortSignal,
+  ): Promise<void> => {
     const connector = commandContext.current.connectHost
     if (!connector) {
-      return Promise.reject(new Error('Host connection is unavailable.'))
+      throw new Error('Host connection is unavailable.')
     }
     let shared = inflightHostConnects.get(hostId)
     if (!shared) {
-      const pending = Promise.resolve(connector(hostId)).then(() =>
-        waitForHostConnected(hostId),
+      const pending = Promise.resolve(connector(hostId)).then((result) =>
+        Boolean(
+          result &&
+          typeof result === 'object' &&
+          'host' in result &&
+          (result as { host?: { connectionState?: unknown } }).host?.connectionState ===
+            'connected',
+        ),
       )
       shared = pending.finally(() => {
         if (inflightHostConnects.get(hostId) === shared) {
@@ -112,28 +97,41 @@ export function useTerminalWorkspaceRuntime({
       })
       inflightHostConnects.set(hostId, shared)
     }
-    if (!signal) return shared
-    if (signal.aborted) {
-      return Promise.reject(
-        signal.reason instanceof Error ? signal.reason : new Error('Connect cancelled'),
-      )
-    }
-    return new Promise<void>((resolve, reject) => {
-      const onAbort = (): void =>
-        reject(
-          signal.reason instanceof Error ? signal.reason : new Error('Connect cancelled'),
-        )
-      signal.addEventListener('abort', onAbort, { once: true })
-      shared.then(
-        () => {
-          signal.removeEventListener('abort', onAbort)
-          resolve()
-        },
-        (error: unknown) => {
-          signal.removeEventListener('abort', onAbort)
-          reject(error instanceof Error ? error : new Error(String(error)))
-        },
-      )
+    const sharedConnect = shared
+    const connectorConfirmedConnected = signal
+      ? await (async () => {
+          if (signal.aborted) {
+            throw signal.reason instanceof Error
+              ? signal.reason
+              : new Error('Connect cancelled')
+          }
+          return new Promise<boolean>((resolve, reject) => {
+            const onAbort = (): void =>
+              reject(
+                signal.reason instanceof Error
+                  ? signal.reason
+                  : new Error('Connect cancelled'),
+              )
+            signal.addEventListener('abort', onAbort, { once: true })
+            sharedConnect.then(
+              (confirmed) => {
+                signal.removeEventListener('abort', onAbort)
+                resolve(confirmed)
+              },
+              (error: unknown) => {
+                signal.removeEventListener('abort', onAbort)
+                reject(error instanceof Error ? error : new Error(String(error)))
+              },
+            )
+          })
+        })()
+      : await sharedConnect
+    await waitForHostConnectionState({
+      hostId,
+      getState: () => commandContext.current.projectState,
+      waiters: hostStateWaiters,
+      connectorConfirmedConnected,
+      signal,
     })
   }
   const sessionsCommands = useRef<SessionsTerminalCommandCoordinator | undefined>(
@@ -143,6 +141,7 @@ export function useTerminalWorkspaceRuntime({
     api: window.hvir,
     state: () => commandContext.current.projectState,
     snapshot: sessionsProjection.snapshot,
+    subscribeSnapshot: sessionsProjection.subscribe,
     accept: (state) => {
       commandContext.current.projectState = state
       commandContext.current.acceptProjectState(state)

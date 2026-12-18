@@ -17,6 +17,7 @@ import {
   asHarnessProfileId,
   asHarnessProviderId,
   asHostId,
+  asSessionsWorkspaceRuntimeId,
   hostPath,
   type IpcInvokeChannel,
   type ProjectState,
@@ -540,6 +541,132 @@ describe('Sessions persistent SSH projection, opaque IPC resolution, and DOM pri
       root?.unmount()
       root = undefined
     })
+    projection.dispose()
+    await scopes.dispose()
+  })
+
+  it('releases the view-owned Interact demand lease when Sessions blurs, closes detail, or unmounts', async () => {
+    const openRecord = makeRecord('ssh-open-1', {
+      workspaceRoot: SSH_ROOT,
+      cwd: SSH_ROOT,
+      persistence: { state: 'unknown' },
+    })
+    const { scopes, invoke } = buildMainFixture([openRecord], 'disconnected')
+    const observed = (await invoke('sessions:observe', {
+      demandGeneration: 1,
+    })) as SessionsObservationSnapshot
+    const firstWs = observed.workspaces.find(
+      (w) => w.workspaceId === observed.sessions[0]!.workspaceId,
+    )!
+    const projection = new SessionsProjectionCoordinator(
+      {
+        observe: vi.fn((demandGeneration: number) =>
+          Promise.resolve({ ...observed, demandGeneration }),
+        ),
+        snapshot: vi.fn((demandGeneration: number) =>
+          Promise.resolve({ ...observed, demandGeneration }),
+        ),
+        release: vi.fn(() => Promise.resolve()),
+        subscribe: () => () => undefined,
+      },
+      {
+        snapshot: () => [],
+        subscribe: () => () => undefined,
+      },
+    )
+
+    const releaseFirst = vi.fn()
+    const releaseSecond = vi.fn()
+    const interactPersistent = vi
+      .fn<NonNullable<SessionsCommandPort['interactPersistent']>>()
+      .mockResolvedValueOnce({
+        outcome: 'attached',
+        handle: observed.sessions[0]!.handle,
+        workspaceQualifier: firstWs.qualifier,
+        workspaceRuntimeId: asSessionsWorkspaceRuntimeId('ws-open'),
+        releaseDemand: releaseFirst,
+      })
+      .mockResolvedValueOnce({
+        outcome: 'attached',
+        handle: observed.sessions[0]!.handle,
+        workspaceQualifier: firstWs.qualifier,
+        workspaceRuntimeId: asSessionsWorkspaceRuntimeId('ws-open'),
+        releaseDemand: releaseSecond,
+      })
+    const commands: SessionsCommandPort = {
+      launchChoices: vi.fn(),
+      moveChoices: vi.fn(() => []),
+      planMove: vi.fn(),
+      move: vi.fn(),
+      interactPersistent,
+    }
+    const surface: SessionsTerminalSurfacePort = {
+      acquire: vi.fn(() => ({
+        outcome: 'unavailable' as const,
+        reason: 'runtime-not-ready' as const,
+      })),
+    }
+
+    hostEl = document.createElement('div')
+    document.body.append(hostEl)
+    root = createRoot(hostEl)
+
+    await act(async () => {
+      root?.render(
+        <SessionsOverview
+          commands={commands}
+          projection={projection}
+          surface={surface}
+          onOpened={vi.fn()}
+          onFocusOpened={vi.fn(() => Promise.resolve(true))}
+          onOpenFailed={vi.fn()}
+        />,
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 1. Click Interact -> demand lease is held until window departs foreground (blur).
+    const interactBtn = [...hostEl.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Interact',
+    )!
+    await act(async () => {
+      interactBtn.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(releaseFirst).not.toHaveBeenCalled()
+
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'))
+      await Promise.resolve()
+    })
+    expect(releaseFirst).toHaveBeenCalledTimes(1)
+
+    // 2. Return focus, click Interact again, then unmount SessionsOverview -> second lease released.
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const interactBtn2 = [...hostEl.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Interact',
+    )!
+    await act(async () => {
+      interactBtn2.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(releaseSecond).not.toHaveBeenCalled()
+
+    act(() => {
+      root?.unmount()
+      root = undefined
+    })
+    expect(releaseSecond).toHaveBeenCalledTimes(1)
+
     projection.dispose()
     await scopes.dispose()
   })
