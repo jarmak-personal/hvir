@@ -7,8 +7,6 @@ import {
   type ReactElement,
 } from 'react'
 import {
-  asSessionsTerminalHandle,
-  sessionsProjectionDisplayTitle,
   type HostConnectionState,
   type HostPath,
   type MoveTerminalResponse,
@@ -30,7 +28,6 @@ import {
 } from './terminal-split-persistence'
 import {
   initialTerminalWorkspaceModel,
-  settledTerminalSessions,
   terminalPaneActiveId,
   terminalWorkspaceReducer,
   terminalWorkspaceActionAffectsSessionsProjection,
@@ -38,6 +35,7 @@ import {
   type TerminalSession,
   type TerminalWorkspaceAction,
 } from './terminal-workspace-model'
+import { terminalWorkspaceSessionsSnapshot } from './terminal-workspace-sessions-source'
 import {
   useTerminalAttentionController,
   useTerminalAttentionRollup,
@@ -95,6 +93,7 @@ interface TerminalWorkspaceProps {
     response: MoveTerminalResponse,
   ) => void
   readonly onAcknowledgeMoveTargets: (workspaceIds: readonly string[]) => Promise<void>
+  readonly onConnectHost?: (hostId: string) => Promise<void>
   readonly onError: (message: string) => void
 }
 
@@ -131,6 +130,7 @@ export function TerminalWorkspace({
   onReleaseMoveTarget,
   onTerminalMoved,
   onAcknowledgeMoveTargets,
+  onConnectHost,
   onError,
 }: TerminalWorkspaceProps): ReactElement {
   const workspaceRootRef = useRef(cwd)
@@ -170,31 +170,14 @@ export function TerminalWorkspace({
   modelRef.current = model
   useEffect(() => {
     onSessionsSource(workspaceId, () =>
-      settledTerminalSessions(modelRef.current.sessions).map((session) => {
-        const runtime = runtimes.sessionSnapshot(session.id)
-        const handle = asSessionsTerminalHandle(session.id)
-        const providerName =
-          providers.find((provider) => provider.id === session.providerId)?.displayName ??
-          String(session.providerId)
-        return {
-          handle,
-          workspaceQualifier: sessionsWorkspaceQualifier,
-          providerId: session.providerId,
-          profileId: session.profileId,
-          profileDisplayName: profiles.find((profile) => profile.id === session.profileId)
-            ?.displayName,
-          title: sessionsProjectionDisplayTitle(
-            session.title,
-            handle,
-            `${providerName} · ${label}`,
-            [workspaceRoot.path, session.cwd.path, session.harnessSessionId ?? ''],
-          ),
-          dormant: session.dormant === true,
-          resumeOnStart: session.resumeOnStart,
-          exited: runtime?.exited === true,
-          recoveryUnavailable: runtime?.recoveryFailure !== undefined,
-          attention: session.attention,
-        }
+      terminalWorkspaceSessionsSnapshot({
+        sessions: modelRef.current.sessions,
+        runtimes,
+        providers,
+        profiles,
+        qualifier: sessionsWorkspaceQualifier,
+        workspaceRoot,
+        label,
       }),
     )
     return () => onSessionsSource(workspaceId, undefined)
@@ -206,7 +189,7 @@ export function TerminalWorkspace({
     runtimes,
     sessionsWorkspaceQualifier,
     workspaceId,
-    workspaceRoot.path,
+    workspaceRoot,
   ])
   const { sessions, activeId } = model
   useEffect(() => {
@@ -225,6 +208,8 @@ export function TerminalWorkspace({
     reset: resetAttention,
     focusSession: focusAttentionSession,
     forgetSession: forgetAttentionSession,
+    pauseDetachedSession,
+    resumeReattachedSession,
     raiseAttention,
     recordInput,
     recordOutput,
@@ -235,6 +220,7 @@ export function TerminalWorkspace({
   useTerminalAttentionRollup({ workspaceId, sessions, onRollup })
   const recovery = useTerminalRecovery({
     root: workspaceRoot,
+    connectionState,
     available,
     visible,
     mode: preferences.terminalRecoveryMode,
@@ -254,6 +240,7 @@ export function TerminalWorkspace({
   useTerminalPersistence({ root: workspaceRoot, model, ready: recoveryReady })
   const commands = useTerminalSessionCommands({
     available,
+    connectionState,
     workspaceRoot,
     profiles,
     providers,
@@ -266,6 +253,7 @@ export function TerminalWorkspace({
     focusAttention: focusAttentionSession,
     forgetAttention: forgetAttentionSession,
     runtimes,
+    onConnectHost,
     onError,
   })
   const moving = useTerminalWorkspaceMove({
@@ -335,6 +323,11 @@ export function TerminalWorkspace({
         onForkIdentity={commands.acceptForkIdentity}
         onForkStartFailed={commands.failForkStart}
         onExit={commands.handleExit}
+        onDetached={pauseDetachedSession}
+        onReattached={resumeReattachedSession}
+        onReconnectSession={(id) => void commands.reconnectSession(id)}
+        onRetryTermination={(id) => void commands.retryTermination(id)}
+        onAbandonSession={(id) => void commands.abandonSession(id)}
         onInput={recordInput}
         onOutput={recordOutput}
         onBell={(id) => raiseAttention(id, 'bell')}

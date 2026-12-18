@@ -30,11 +30,12 @@ describe('TerminalEventRouter', () => {
     expect(api.subscriptionCounts()).toEqual({
       'pty:data': 1,
       'pty:exit': 1,
+      'pty:detached': 1,
       'pty:telemetry': 1,
       'pty:identity': 1,
     })
     expect(router.snapshot()).toMatchObject({
-      nativeSubscriptions: 4,
+      nativeSubscriptions: 5,
       registeredSessions: 12,
     })
 

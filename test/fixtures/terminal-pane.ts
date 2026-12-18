@@ -40,6 +40,7 @@ export function terminalPane(overrides: Partial<TerminalPane> = {}) {
       pane.focusCalls++
       element?.focus()
     },
+    setInputAllowed: vi.fn(),
     setReadonly: vi.fn(),
     paste: vi.fn(),
     setPresentation(value) {

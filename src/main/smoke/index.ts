@@ -26,7 +26,6 @@ import {
 } from './document-review-fixture'
 import { createViewerFixtures } from './viewer-fixtures'
 import { createSmokeProjectState } from './project-state-fixture'
-import { createSessionsProjectState } from './sessions-project-fixture'
 import type { BrowserWindow } from 'electron'
 import { dispatchWorkerHostCall } from '../git/worker-host-broker'
 import { createFilenameSearchCoordinator } from '../filename-search'
@@ -67,7 +66,7 @@ import { verifyFocusedViewer } from './viewer-position'
 import { verifyViewerContent } from './viewer-content'
 import { verifyWorkbenchHealthScenario } from './workbench-health-scenario'
 import { verifyRendererRecoveryScenario } from './renderer-recovery-scenario'
-import { verifySessionsProjectionScenario } from './sessions-projection-scenario'
+import { createSessionsProjectionSmokeFixture } from './sessions-projection-scenario'
 import { sessionsPresentationSmokeProvider } from './sessions-presentation-provider'
 import { createTerminalMoveSmokeHarness } from './terminal-move'
 import { createSmokeTerminalSessionStore } from './terminal-session-store'
@@ -274,7 +273,24 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       },
     )
     cleanup.defer('document review', () => documentReview.dispose())
-    const smokeHostOptions = smokeProjectHostOptions(host, smokeRemoteHost)
+    const sessionsProjectionSmoke = createSessionsProjectionSmokeFixture(
+      mode === 'sessions-projection',
+      {
+        baseHost: smokeRemoteHost,
+        remoteRoot: smokeRemoteRoot,
+        localHost: host,
+        smokeRoot,
+        localRoots: [smokeWebSwitchRoot, smokeCloseableRoot],
+        projectFixture,
+        sessionHarness: smokeTerminalSessionHarness,
+        providerId: defaultHarnessProviderId,
+        supervisor,
+        emit,
+      },
+      cleanup,
+    )
+    const activeSmokeRemoteHost = sessionsProjectionSmoke.remoteHost
+    const smokeHostOptions = smokeProjectHostOptions(host, activeSmokeRemoteHost)
     const sshChooser = await createSshHostChooserSmoke(
       host,
       smokeRoot,
@@ -322,7 +338,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       { state: () => projectFixture.get() },
       {
         hostById: (hostId) =>
-          hostId === smokeRemoteHost.hostId ? smokeRemoteHost : host,
+          hostId === activeSmokeRemoteHost.hostId ? activeSmokeRemoteHost : host,
       },
       rendererResources,
       externalMoveSmoke.picker,
@@ -336,7 +352,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     } = createProjectFixtureCommands({
       sshChooser,
       host,
-      smokeRemoteHost,
+      smokeRemoteHost: activeSmokeRemoteHost,
       smokeRoot,
       smokeRemoteRoot,
       smokeCloseableRoot,
@@ -351,7 +367,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     const projectFolderPicker = new ProjectFolderPickerCoordinator(
       {
         hostById: (hostId) =>
-          hostId === smokeRemoteHost.hostId ? smokeRemoteHost : host,
+          hostId === activeSmokeRemoteHost.hostId ? activeSmokeRemoteHost : host,
       },
       { browseHost },
       rendererResources,
@@ -368,6 +384,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       documentReview: documentReview.coordinator,
       documentReviewDelivery: documentReview.delivery,
       ...projectCommands,
+      ...sessionsProjectionSmoke.ipcOverrides(projectCommands),
       rendererResources,
       rendererReady: (owner, reportedGeneration) => {
         const accepted = dependencies.rendererReady(owner, reportedGeneration)
@@ -467,33 +484,16 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       console.log('HVIR_SMOKE_OK')
       return 0
     }
-    if (mode === 'sessions-projection') {
-      const result = await verifySessionsProjectionScenario({
+    if (
+      await sessionsProjectionSmoke.run({
         native: native.ipc.nativeTerminals,
         win,
         initialOwner: rendererResources.currentOwner(win.webContents.id),
         resources: rendererResources,
         readiness,
-        state: createSessionsProjectState(
-          host,
-          smokeRoot,
-          smokeWebSwitchRoot,
-          smokeCloseableRoot,
-          smokeRemoteRoot,
-          smokeProjectState,
-        ),
-        publishState: (state) => emit('project:state', setSmokeProjectState(state)),
-        providerId: defaultHarnessProviderId,
-        roots: [smokeWebSwitchRoot, smokeCloseableRoot, smokeRemoteRoot],
-        addRetained: smokeTerminalSessionHarness.add,
-        supervisor,
-        host,
-        provider: sessionsPresentationSmokeProvider,
       })
-      console.log(`[smoke] Sessions projection OK (${result})`)
-      console.log('HVIR_SMOKE_OK')
+    )
       return 0
-    }
     if (await verifyDiagnosticRestart(win, dependencies.runtimeDiagnostics)) return 0
     if (mode === 'platform-contracts') {
       const result = await verifyPlatformContracts({ htmlPreviews, supervisor, win })

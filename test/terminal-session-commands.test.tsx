@@ -46,11 +46,14 @@ beforeEach(() => {
     configurable: true,
     value: {
       invoke,
-      on: vi.fn((_channel: string, listener: (name: TerminalNameChanged) => void) => {
-        nameListeners.add(listener)
-        return () => {
-          nameListeners.delete(listener)
+      on: vi.fn((channel: string, listener: (name: TerminalNameChanged) => void) => {
+        if (channel === 'terminal:name-changed') {
+          nameListeners.add(listener)
+          return () => {
+            nameListeners.delete(listener)
+          }
         }
+        return () => undefined
       }),
       send: vi.fn(),
     },

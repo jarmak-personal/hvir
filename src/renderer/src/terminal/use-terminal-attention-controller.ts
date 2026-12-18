@@ -27,6 +27,7 @@ export function useTerminalAttentionController({
   const focusedTerminal = useRef<string | undefined>(undefined)
   const idleTimers = useRef(new Map<string, number>())
   const idleStates = useRef(new Map<string, TerminalIdleAttentionState>())
+  const pausedDetached = useRef(new Set<string>())
   updateRef.current = onUpdateSession
   idleThresholdRef.current = idleThresholdMs
 
@@ -40,6 +41,7 @@ export function useTerminalAttentionController({
     for (const timer of idleTimers.current.values()) window.clearTimeout(timer)
     idleTimers.current.clear()
     idleStates.current.clear()
+    pausedDetached.current.clear()
     focusedTerminal.current = undefined
   }, [])
 
@@ -87,6 +89,7 @@ export function useTerminalAttentionController({
   const focusSession = useCallback(
     (id: string): void => {
       clearTimer(id)
+      pausedDetached.current.delete(id)
       focusedTerminal.current = id
     },
     [clearTimer],
@@ -96,6 +99,7 @@ export function useTerminalAttentionController({
     (id: string): void => {
       clearTimer(id)
       idleStates.current.delete(id)
+      pausedDetached.current.delete(id)
       if (focusedTerminal.current === id) focusedTerminal.current = undefined
     },
     [clearTimer],
@@ -116,16 +120,9 @@ export function useTerminalAttentionController({
     idleStates.current.set(id, terminalIdleAttentionAfterInput(current, data))
   }, [])
 
-  const recordOutput = useCallback(
+  const scheduleIdleTimer = useCallback(
     (id: string): void => {
-      const focused = focusedTerminal.current === id && appFocused.current
       clearTimer(id)
-      const decision = terminalOutputAttentionDecision(
-        idleStates.current.get(id) ?? 'initial',
-      )
-      if (!decision.notify || focused) return
-      raiseAttention(id, 'working')
-      if (!decision.scheduleIdle) return
       idleTimers.current.set(
         id,
         window.setTimeout(() => {
@@ -140,10 +137,59 @@ export function useTerminalAttentionController({
     [clearTimer, raiseAttention],
   )
 
+  /**
+   * ADR-098: pause detached transport silence so offline silence neither fires
+   * Ready while disconnected nor claims live Working progress.
+   */
+  const pauseDetachedSession = useCallback(
+    (id: string): void => {
+      clearTimer(id)
+      if (idleStates.current.get(id) === 'armed') {
+        pausedDetached.current.add(id)
+      }
+      updateRef.current(id, (session) =>
+        session.attention === 'working' ? { ...session, attention: undefined } : session,
+      )
+    },
+    [clearTimer],
+  )
+
+  /**
+   * ADR-098: resume live idle observation on same-app reattach so a turn that
+   * became quiet during the outage raises Ready once.
+   */
+  const resumeReattachedSession = useCallback(
+    (id: string): void => {
+      if (!pausedDetached.current.delete(id)) return
+      if (idleStates.current.get(id) !== 'armed') return
+      if (focusedTerminal.current === id && appFocused.current) return
+      scheduleIdleTimer(id)
+    },
+    [scheduleIdleTimer],
+  )
+
+  const recordOutput = useCallback(
+    (id: string): void => {
+      const focused = focusedTerminal.current === id && appFocused.current
+      clearTimer(id)
+      pausedDetached.current.delete(id)
+      const decision = terminalOutputAttentionDecision(
+        idleStates.current.get(id) ?? 'initial',
+      )
+      if (!decision.notify || focused) return
+      raiseAttention(id, 'working')
+      if (!decision.scheduleIdle) return
+      scheduleIdleTimer(id)
+    },
+    [clearTimer, raiseAttention, scheduleIdleTimer],
+  )
+
   return {
     reset,
     focusSession,
     forgetSession,
+    pauseDetachedSession,
+    resumeReattachedSession,
     raiseAttention,
     recordInput,
     recordOutput,

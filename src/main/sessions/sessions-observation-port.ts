@@ -33,7 +33,9 @@ import {
 } from './sessions-projection-identities'
 import {
   resolveSessionsOpen,
+  resolveSessionsPersistentAction,
   type SessionsResolvedOpen,
+  type SessionsResolvedPersistentAction,
 } from './sessions-open-resolution'
 import { sessionsTelemetryFacts } from './sessions-telemetry-projection'
 
@@ -57,7 +59,10 @@ interface DemandLease {
   readonly demandGeneration: number
 }
 
-export type { SessionsResolvedOpen } from './sessions-open-resolution'
+export type {
+  SessionsResolvedOpen,
+  SessionsResolvedPersistentAction,
+} from './sessions-open-resolution'
 
 type ObservationBase = Omit<SessionsObservationSnapshot, 'demandGeneration' | 'revision'>
 
@@ -127,6 +132,21 @@ export class SessionsObservationPort {
     const lease = this.leases.get(ownerKey(owner))
     return resolveSessionsOpen({
       owner,
+      request,
+      activeDemandGeneration: lease?.demandGeneration,
+      sourceRevision: this.revision,
+      observation: this.current,
+      identities: this.identities,
+      projectState: this.options.projectState(),
+    })
+  }
+
+  resolvePersistentAction(
+    owner: RendererOwner,
+    request: import('../../shared').SessionsPersistentActionRequest,
+  ): SessionsResolvedPersistentAction {
+    const lease = this.leases.get(ownerKey(owner))
+    return resolveSessionsPersistentAction({
       request,
       activeDemandGeneration: lease?.demandGeneration,
       sourceRevision: this.revision,
@@ -356,7 +376,17 @@ export function assembleSessionsObservation({
       ),
       lifecycle: pty ? 'live' : 'retained',
       ...(retained.persistence
-        ? { persistence: { state: retained.persistence.state } }
+        ? {
+            persistence: {
+              state: retained.persistence.state,
+              ...(retained.persistence.exitCode !== undefined
+                ? { exitCode: retained.persistence.exitCode }
+                : {}),
+              ...(retained.persistence.signal !== undefined
+                ? { signal: retained.persistence.signal }
+                : {}),
+            },
+          }
         : {}),
       livePty: pty
         ? {

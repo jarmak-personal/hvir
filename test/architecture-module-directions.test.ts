@@ -708,6 +708,42 @@ describe('resolved adapter for existing dependency direction policy', () => {
     ).toEqual([])
   })
 
+  it('keeps sessions-command-port strictly inward with only shared contract imports', async () => {
+    const owner = 'src/renderer/src/sessions/sessions-command-port.ts'
+    for (const [target, specifier] of [
+      [
+        'src/renderer/src/terminal/persistent-ssh-policy.ts',
+        '../terminal/persistent-ssh-policy',
+      ],
+      ['src/renderer/src/terminal/terminal-runtime.ts', '../terminal/terminal-runtime'],
+      [
+        'src/renderer/src/sessions/use-sessions-persistent-commands.ts',
+        './use-sessions-persistent-commands',
+      ],
+      [undefined, 'react'],
+    ] as const) {
+      for (const source of [
+        `import { x } from '${specifier}'`,
+        `import type { X } from '${specifier}'`,
+        `type X = import('${specifier}').X`,
+        `void import('${specifier}')`,
+      ]) {
+        const violations = await checkModuleDirections(graph(owner, target, source), root)
+        expect(violations.length).toBeGreaterThan(0)
+      }
+    }
+    expect(
+      await checkModuleDirections(
+        graph(
+          owner,
+          'src/shared/index.ts',
+          "import type { SessionsProjectionRow } from '../../../shared'",
+        ),
+        root,
+      ),
+    ).toEqual([])
+  })
+
   it('rejects reverse imports from terminal supervisor, registry, and lifecycle publication to agent owners', async () => {
     for (const owner of [
       'src/main/pty/pty-supervisor.ts',

@@ -34,6 +34,7 @@ import {
   type SessionsTerminalSurfacePort,
 } from './sessions-terminal-surface'
 import { useSessionsForeground } from './use-sessions-foreground'
+import { useSessionsPersistentCommands } from './use-sessions-persistent-commands'
 import { useSessionsTerminalDetail } from './use-sessions-terminal-detail'
 import {
   DEFAULT_SESSIONS_OVERVIEW_POLICY,
@@ -45,6 +46,7 @@ import {
   sessionsOverviewPolicyLabel,
   sessionsOverviewRows,
   sessionsOverviewWorkspaces,
+  sessionsPersistentCardActions,
   type SessionsOverviewPolicy,
 } from './sessions-overview-model'
 
@@ -107,7 +109,22 @@ export function SessionsOverview({
   const [selected, setSelected] = useState<SessionsTerminalHandle>()
   const [feedback, setFeedback] = useState<string>()
   const [opening, setOpening] = useState<SessionsTerminalHandle>()
+  const persistent = useSessionsPersistentCommands({
+    commands,
+    snapshot,
+    foreground,
+    onAttachedForInteract: setStartedHandle,
+    onFeedback: setFeedback,
+  })
+  const { releaseInteractDemand } = persistent
   const detailOrigin = useRef<ReturnType<typeof sessionsTerminalOverlayOrigin>>(undefined)
+  useEffect(() => {
+    const activeDetail =
+      detailState.status === 'resolving' || detailState.status === 'ready'
+    if (!activeDetail && !startedHandle) {
+      releaseInteractDemand()
+    }
+  }, [detailState.status, releaseInteractDemand, startedHandle])
   const [pageIndex, setPageIndex] = useState(0)
   const previousOrder = useRef<readonly SessionsTerminalHandle[]>([])
   const pendingFocus = useRef<SessionsTerminalHandle | undefined>(undefined)
@@ -245,6 +262,7 @@ export function SessionsOverview({
   const openDetailWorkspace = useCallback((): void => {
     const handle = detail.selectedHandle()
     if (handle) pendingFocus.current = handle
+    releaseInteractDemand()
     detail.close()
     detailOrigin.current = undefined
     if (!handle) {
@@ -257,7 +275,7 @@ export function SessionsOverview({
       return
     }
     void open(row)
-  }, [detail, open, source])
+  }, [detail, open, releaseInteractDemand, source])
 
   const moveFocus = (
     event: ReactKeyboardEvent<HTMLElement>,
@@ -482,6 +500,7 @@ export function SessionsOverview({
                           {section.rows.map((row) => {
                             const isSelected = selected === row.handle
                             const liveTerminal = sessionsTerminalSurfaceEligible(row)
+                            const persistentActions = sessionsPersistentCardActions(row)
                             const cardIdentity = sessionsOverviewCardIdentity(
                               row,
                               policy.group,
@@ -501,6 +520,7 @@ export function SessionsOverview({
                                   role="listitem"
                                   aria-current={isSelected ? 'true' : undefined}
                                   aria-label={cardIdentity.accessibleName}
+                                  data-persistent-state={row.persistence?.state}
                                   data-hvir-smoke-session={
                                     typeof __HVIR_SMOKE_BUILD__ !== 'undefined' &&
                                     __HVIR_SMOKE_BUILD__
@@ -531,6 +551,14 @@ export function SessionsOverview({
                                     row={row}
                                     group={policy.group}
                                     opening={opening === row.handle}
+                                    pendingAction={
+                                      persistent.pendingHandle === row.handle
+                                        ? persistent.pendingAction
+                                        : undefined
+                                    }
+                                    confirmAbandon={
+                                      persistent.confirmAbandonHandle === row.handle
+                                    }
                                     onOpen={
                                       liveTerminal ? () => void open(row) : undefined
                                     }
@@ -547,8 +575,51 @@ export function SessionsOverview({
                                               foreground,
                                             )
                                           }
+                                        : persistentActions.canInteractPersistent &&
+                                            commands?.interactPersistent
+                                          ? () => {
+                                              detailOrigin.current =
+                                                sessionsTerminalOverlayOrigin(
+                                                  rowElements.current.get(row.handle),
+                                                )
+                                              persistent.interact(row)
+                                            }
+                                          : undefined
+                                    }
+                                    onReconnect={
+                                      persistentActions.canReconnect &&
+                                      commands?.reconnectPersistent
+                                        ? () => persistent.reconnect(row)
                                         : undefined
                                     }
+                                    onRetryTermination={
+                                      persistentActions.canRetryTermination &&
+                                      commands?.resolvePersistentTermination
+                                        ? () =>
+                                            persistent.resolveTermination(row, 'retry')
+                                        : undefined
+                                    }
+                                    onTerminateRemote={
+                                      persistentActions.canTerminateRemote &&
+                                      commands?.resolvePersistentTermination
+                                        ? () =>
+                                            persistent.resolveTermination(row, 'retry')
+                                        : undefined
+                                    }
+                                    onRequestAbandon={
+                                      persistentActions.canAbandon &&
+                                      commands?.resolvePersistentTermination
+                                        ? () => persistent.requestAbandon(row.handle)
+                                        : undefined
+                                    }
+                                    onConfirmAbandon={
+                                      persistentActions.canAbandon &&
+                                      commands?.resolvePersistentTermination
+                                        ? () =>
+                                            persistent.resolveTermination(row, 'abandon')
+                                        : undefined
+                                    }
+                                    onCancelAbandon={persistent.cancelAbandon}
                                   />
                                 </article>
                               </SessionRenameTarget>
@@ -575,10 +646,20 @@ export function SessionsOverview({
           origin={detailOrigin.current}
           onBack={() => {
             pendingFocus.current = detail.selectedHandle()
+            releaseInteractDemand()
             detail.close()
             detailOrigin.current = undefined
           }}
           onOpenWorkspace={openDetailWorkspace}
+          onReconnect={
+            commands?.interactPersistent
+              ? (targetRow) => persistent.interact(targetRow)
+              : undefined
+          }
+          reconnecting={
+            persistent.pendingHandle !== undefined &&
+            persistent.pendingHandle === detail.selectedHandle()
+          }
         />
       ) : null}
       {launch.menu ? (

@@ -189,6 +189,7 @@ export interface TerminalPane {
     appearance?: import('../../../shared/native-terminal-appearance').NativeTerminalAppearance
   }
   bind(sessionId: string): Promise<void>
+  setInputAllowed?(allowed: boolean): void
   setReadonly(): void
   onInput(listener: (text: string) => void): Disposer
   onLink?(listener: (link: TerminalLinkActivation) => void): Disposer
