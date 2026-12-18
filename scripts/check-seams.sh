@@ -36,10 +36,14 @@ hits=$(grep -rnE "from ['\"](node:)?(fs|fs/promises|child_process)['\"]|from ['\
   | grep -vE '^src/main/project-host/(local-host|local-extension-storage)\.ts:' || true)
 report "host primitives imported only in local-host.ts" "$hits"
 
-# 3. PTY spawning (host.spawnPty call sites) only in the supervisor.
+# 3. PTY spawning and persistent SSH terminal lifecycle access only in the supervisor.
 hits=$(grep -rnE '\.spawnPty\(' "$SRC" --include='*.ts' --include='*.tsx' --include='*.mts' \
   | grep -v '^src/main/pty/pty-supervisor.ts' || true)
 report "host.spawnPty() called only in pty-supervisor.ts" "$hits"
+
+hits=$(grep -rnE '\.persistentTerminals\b' "$SRC" --include='*.ts' --include='*.tsx' --include='*.mts' \
+  | grep -v '^src/main/pty/pty-supervisor.ts' || true)
+report "host.persistentTerminals accessed only in pty-supervisor.ts" "$hits"
 
 # 4. Bundled harness identities stay inside provider-owned main modules. Shared
 # IPC, persistence, and renderer code treat provider ids as opaque catalog data.
@@ -70,18 +74,18 @@ report "IPC features use central owner/path authority" "$hits"
 # consumers continue to depend on ProjectHost and host-qualified paths only.
 hits=$(grep -rnE "from ['\"]ssh2['\"]|import\(['\"]ssh2['\"]\)" \
   "$SRC" --include='*.ts' --include='*.tsx' --include='*.mts' \
-  | grep -vE '^src/main/project-host/ssh-(client-lifecycle|host|host-options|file-access|exclusive-create|project-file-transfer|abort|transport-pool|stream-local|watch-service|buffered-exec|pty-process)\.ts' || true)
+  | grep -vE '^src/main/project-host/ssh-(client-lifecycle|host|host-options|file-access|exclusive-create|project-file-transfer|abort|transport-pool|stream-local|watch-service|buffered-exec|pty-process|tmux-sessions|tmux-attachment)\.ts' || true)
 report "ssh2 details stay inside the SshHost adapter" "$hits"
 
 # 9. Host-local collaborators share SshHost's authentication lifecycle. They
 # receive authenticated clients through narrow ports and never construct one.
 hits=$(grep -rnE '\bnew Client\(|clientFactory' \
-  src/main/project-host/ssh-{client-lifecycle,file-access,exclusive-create,project-file-transfer,transport-pool,watch-service,buffered-exec,pty-process}.ts || true)
+  src/main/project-host/ssh-{client-lifecycle,file-access,exclusive-create,project-file-transfer,transport-pool,watch-service,buffered-exec,pty-process,tmux-sessions,tmux-attachment,tmux-commands,tmux-parsers}.ts || true)
 report "SSH collaborators do not create independent clients" "$hits"
 
 # 10. The collaborators are private composition details, not parallel
 # ProjectHost façades exposed to consumers through the package barrel.
-hits=$(grep -nE 'Ssh(FileAccess|TransportPool|WatchService|AuthenticationLifecycle|PtyProcess)|createSshPtyProcess|startSshAuthentication|startBufferedSshExec|remoteCommand|quoteSshArgument' \
+hits=$(grep -nE 'Ssh(FileAccess|TransportPool|WatchService|AuthenticationLifecycle|PtyProcess|TmuxSessions|TmuxAttachmentChannel)|createSshPtyProcess|startSshAuthentication|startBufferedSshExec|remoteCommand|quoteSshArgument' \
   src/main/project-host/index.ts || true)
 report "only SshHost is exported as the remote host façade" "$hits"
 

@@ -69,10 +69,14 @@ const NATIVE_EXTENSION_IMPORT_BAN = {
 const SPAWN_PTY_BAN = {
   selector:
     "MemberExpression[property.name='spawnPty'], " +
-    "MemberExpression[computed=true][property.value='spawnPty']",
+    "MemberExpression[computed=true][property.value='spawnPty'], " +
+    "MemberExpression[property.name='persistentTerminals'], " +
+    "MemberExpression[computed=true][property.value='persistentTerminals'], " +
+    "ObjectPattern > Property[key.name='persistentTerminals'], " +
+    "ObjectPattern > Property[computed=true][key.value='persistentTerminals']",
   message:
-    'Every PTY must be spawned through the PTY supervisor (ADR-006). Do not access ' +
-    'host.spawnPty outside src/main/pty/pty-supervisor.ts.',
+    'Every PTY and persistent SSH terminal lifecycle operation must go through the PTY supervisor (ADR-006, ADR-097). ' +
+    'Do not access host.spawnPty or host.persistentTerminals outside src/main/pty/pty-supervisor.ts.',
 }
 
 // Both erased and runtime contract dependencies point inward. The two barrels
@@ -325,6 +329,7 @@ export default tseslint.config(
       'src/main/project-registry.ts',
       'src/main/project-coordinator.ts',
       'src/main/project-host/project-host.ts',
+      'src/main/project-host/persistent-terminal-port.ts',
     ],
     rules: {
       'no-restricted-imports': [
@@ -361,6 +366,14 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  // Persistent terminal port stays strictly inward across runtime and type-only references.
+  {
+    files: ['src/main/project-host/persistent-terminal-port.ts'],
+    rules: dependencyDirectionRules(
+      '^electron$|^ssh2$|^node-pty$|(^|/)(preload|renderer|workers)(/|$)|(^|/)(pty|harness|terminal)(/|$)|(^|/)(ssh-|local-host|project-host-catalog|renderer-ssh-prompter|project-host(\\.[cm]?[jt]sx?)?$)',
+      'PersistentTerminalPort is a leaf host contract and cannot import concrete SSH, local, provider, supervisor, or renderer implementations.',
+    ),
   },
   // Concrete catalogs implement host capabilities without project persistence/workflows.
   // The ProjectHost contract cannot depend on any concrete owner it describes.
