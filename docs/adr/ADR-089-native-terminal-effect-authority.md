@@ -1,6 +1,7 @@
 # ADR-089: Native terminal effect authority
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-098](ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Liveness-only gating of transient native effects only during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes and BEL/OSC 9 attention while permitting latest title metadata retention before live attachment output begins.
 
 ## Context
 

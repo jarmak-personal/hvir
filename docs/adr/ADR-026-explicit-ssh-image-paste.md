@@ -3,6 +3,7 @@
 > Lifecycle: Partially superseded
 > Supersedes: [ADR-017](ADR-017-defer-direct-diagnostic-report-delivery.md) | partial | Remote image staging and PTY injection prohibition only for explicit image paste in an exact supported focused terminal.
 > Superseded by: [ADR-086](ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane ownership of clipboard-paste gesture recognition and exact fallback-byte emission.
+> Superseded by: [ADR-098](ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Renderer-scoped workspace lease removing already-inserted SSH staged images on renderer revocation, disconnect cleanup, or application shutdown only for surviving persistent SSH sessions; explicit gesture, RemoteImagePasteCoordinator ownership, private storage, 24-hour and per-host 16-image/64-MiB caps, eventual-cleanup limitation, and local fallback remain unchanged.
 
 ## Context
 

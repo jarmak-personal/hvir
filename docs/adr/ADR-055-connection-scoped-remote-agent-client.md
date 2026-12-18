@@ -1,8 +1,9 @@
 # ADR-055: Connection-scoped remote agent client
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-010](ADR-010-project-host-remote-boundary.md) | partial | Prohibition on cached remote helper files, only for the bundled connection-scoped hvir-agent client; no remote service or daemon is authorized.
 > Supersedes: [ADR-053](ADR-053-local-agent-workbench-access.md) | partial | Application-local transport and client-only reference response ownership, only for SSH-forwarded requests and live remote reference commands, plus protected client-path/unavailable metadata and transport-owned PATH setup.
+> Superseded by: [ADR-099](ADR-099-surviving-ssh-agent-bridge-discovery-and-leases.md) | partial | Connection-scoped immutable launch endpoint metadata, launch-only bridge preparation trigger, and forward-only client file leases only for surviving persistent SSH terminals; connection-scoped socket admission and grants, remote-account trust, transport-only Rust client, cache bounds, no daemon, and no request replay remain unchanged.
 
 ## Context
 

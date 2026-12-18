@@ -4,6 +4,7 @@
 > Supersedes: [ADR-012](ADR-012-harness-providers-launch-profiles.md) | partial | Bare Shell defaults implicitly launching a session in an empty workspace.
 > Supersedes: [ADR-008](ADR-008-project-worktree-workspaces.md) | partial | Registration or discovery implying renderer terminal runtime materialization.
 > Superseded by: [ADR-086](ADR-086-native-terminal-state-and-presentation.md) | partial | Renderer-side ownership of materialized terminal runtime and presentation behind TerminalPane.
+> Superseded by: [ADR-097](ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Persistent SSH session-versus-attachment lifecycle vocabulary, demand-driven automatic exact reattachment on host return, and explicit single-target materialization from Sessions without launching a fresh process; local demand-driven lifecycle and passive observation rules remain unchanged.
 
 ## Context
 
