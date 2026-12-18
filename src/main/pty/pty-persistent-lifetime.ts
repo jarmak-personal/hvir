@@ -283,6 +283,11 @@ export async function createAndAttachPersistentSession(input: {
   // Durable reservation MUST succeed on disk before irreversible remote dispatch.
   await callbacks.reserveBeforeDispatch()
   let dispatched = false
+  const markDispatched = (): void => {
+    if (dispatched) return
+    dispatched = true
+    onDispatch?.()
+  }
   try {
     if (signal.aborted) {
       throw new Error(`PTY session '${spec.terminalId}' was cancelled before it started`)
@@ -291,11 +296,17 @@ export async function createAndAttachPersistentSession(input: {
     if (signal.aborted) {
       throw new Error(`PTY session '${spec.terminalId}' was cancelled before it started`)
     }
-    dispatched = true
-    onDispatch?.()
-    const created = await port.create(spec, signal)
+    const created = await port.create(
+      {
+        ...spec,
+        onDispatched: () => {
+          spec.onDispatched?.()
+          markDispatched()
+        },
+      },
+      signal,
+    )
     if (created.status === 'unavailable') {
-      await callbacks.cancelBeforeCreate?.().catch(() => undefined)
       throw new PtyPersistentUnavailableError(
         created.code,
         created.message,
@@ -306,6 +317,7 @@ export async function createAndAttachPersistentSession(input: {
     if (created.status === 'conflict') {
       throw new PtyPersistentUnavailableError('launch-uncertain', created.message, true)
     }
+    markDispatched()
     if (created.status === 'uncertain') {
       throw new PtyPersistentUnavailableError('launch-uncertain', created.message, true)
     }

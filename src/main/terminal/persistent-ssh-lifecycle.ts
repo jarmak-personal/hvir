@@ -72,6 +72,7 @@ interface ActiveReconcile {
   connectionGeneration: string | undefined
   host: ProjectHost
   rerunRequested: boolean
+  readonly controller: AbortController
   done: Promise<void>
 }
 
@@ -190,7 +191,11 @@ export class PersistentSshLifecycleCoordinator {
   async terminate(
     id: string,
     expectedWorkspaceRoot?: HostPath,
+    signal?: AbortSignal,
   ): Promise<TerminatePersistentTerminalResponse> {
+    if (this.disposed || signal?.aborted) {
+      return { outcome: 'termination-pending' }
+    }
     const record = this.deps.sessions.getPersistentSession(id)
     if (!record) return { outcome: 'already-absent' }
     if (
@@ -203,6 +208,9 @@ export class PersistentSshLifecycleCoordinator {
       id,
       record.persistence.stopOperationId ?? randomUUID(),
     )
+    if (this.disposed || signal?.aborted) {
+      return { outcome: 'termination-pending' }
+    }
     if (!pending) return { outcome: 'already-absent' }
     this.emitPersistenceChanged(pending)
 
@@ -227,16 +235,26 @@ export class PersistentSshLifecycleCoordinator {
 
     let target = pending.target
     if (!target) {
-      const reconciled = await this.deps.ptySupervisor.reconcilePersistentLaunch(host, {
-        hostId: host.hostId,
-        ownerLineage: pending.persistence.ownerLineage,
-        launchOperationId: pending.persistence.launchOperationId,
-      })
+      const reconciled = await this.deps.ptySupervisor.reconcilePersistentLaunch(
+        host,
+        {
+          hostId: host.hostId,
+          ownerLineage: pending.persistence.ownerLineage,
+          launchOperationId: pending.persistence.launchOperationId,
+        },
+        signal,
+      )
+      if (this.disposed || signal?.aborted) {
+        return { outcome: 'termination-pending' }
+      }
       if (reconciled.status === 'absent') {
         await this.deps.sessions.completePersistentSshTermination(
           id,
           pending.persistence.incarnation,
         )
+        if (this.disposed || signal?.aborted) {
+          return { outcome: 'termination-pending' }
+        }
         this.publishRemovedTermination(pending, 'confirmed-absent')
         return { outcome: 'already-absent' }
       }
@@ -254,16 +272,25 @@ export class PersistentSshLifecycleCoordinator {
           panePid: reconciled.identity.panePid,
         },
       )
+      if (this.disposed || signal?.aborted) {
+        return { outcome: 'termination-pending' }
+      }
       target = bound?.target
       if (!target) return { outcome: 'termination-pending' }
     }
 
-    const result = await this.deps.ptySupervisor.terminatePersistent(host, target)
+    const result = await this.deps.ptySupervisor.terminatePersistent(host, target, signal)
+    if (this.disposed || signal?.aborted) {
+      return { outcome: 'termination-pending' }
+    }
     if (result.status === 'terminated' || result.status === 'already-absent') {
       await this.deps.sessions.completePersistentSshTermination(
         id,
         pending.persistence.incarnation,
       )
+      if (this.disposed || signal?.aborted) {
+        return { outcome: 'termination-pending' }
+      }
       this.publishRemovedTermination(
         pending,
         result.status === 'terminated' ? 'terminated' : 'confirmed-absent',
@@ -351,6 +378,7 @@ export class PersistentSshLifecycleCoordinator {
     void this.stopSupervisorSubscription()
     for (const active of this.inflightReattaches.values()) active.controller.abort()
     this.inflightReattaches.clear()
+    for (const active of this.inflightReconciles.values()) active.controller.abort()
     this.inflightReconciles.clear()
   }
 
@@ -535,6 +563,7 @@ export class PersistentSshLifecycleCoordinator {
   }
 
   private reconcileSingle(host: ProjectHost, id: string): Promise<void> {
+    if (this.disposed) return Promise.resolve()
     const connectionGeneration = host.streamLocal?.generation
     const existing = this.inflightReconciles.get(id)
     if (existing) {
@@ -548,25 +577,28 @@ export class PersistentSshLifecycleCoordinator {
       }
       return existing.done
     }
+    const controller = new AbortController()
     const state: ActiveReconcile = {
       connectionGeneration,
       host,
       rerunRequested: false,
+      controller,
       done: Promise.resolve(),
     }
     this.inflightReconciles.set(id, state)
     state.done = (async () => {
       try {
-        while (!this.disposed) {
+        while (!this.disposed && !controller.signal.aborted) {
           const targetHost = state.host
           state.rerunRequested = false
           if (targetHost.connectionState !== 'connected') break
           try {
-            await this.runReconcileSingle(targetHost, id)
+            await this.runReconcileSingle(targetHost, id, controller.signal)
           } catch (error) {
+            if (this.disposed || controller.signal.aborted) break
             if (!state.rerunRequested) throw error
           }
-          if (!state.rerunRequested) break
+          if (!state.rerunRequested || this.disposed || controller.signal.aborted) break
         }
       } finally {
         if (this.inflightReconciles.get(id) === state) {
@@ -577,20 +609,31 @@ export class PersistentSshLifecycleCoordinator {
     return state.done
   }
 
-  private async runReconcileSingle(host: ProjectHost, id: string): Promise<void> {
+  private async runReconcileSingle(
+    host: ProjectHost,
+    id: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const stopped = (): boolean => this.disposed || signal.aborted
+    if (stopped()) return
     const record = this.deps.sessions.getPersistentSession(id)
     if (!record || record.session.hostId !== String(host.hostId)) return
     const { persistence } = record
     if (persistence.state === 'termination-pending') {
-      await this.terminate(id)
+      await this.terminate(id, undefined, signal)
       return
     }
     if (persistence.state === 'launching') {
-      const result = await this.deps.ptySupervisor.reconcilePersistentLaunch(host, {
-        hostId: host.hostId,
-        ownerLineage: persistence.ownerLineage,
-        launchOperationId: persistence.launchOperationId,
-      })
+      const result = await this.deps.ptySupervisor.reconcilePersistentLaunch(
+        host,
+        {
+          hostId: host.hostId,
+          ownerLineage: persistence.ownerLineage,
+          launchOperationId: persistence.launchOperationId,
+        },
+        signal,
+      )
+      if (stopped()) return
       if (result.status === 'found') {
         const bound = await this.deps.sessions.confirmPersistentSshCreated(
           id,
@@ -603,7 +646,7 @@ export class PersistentSshLifecycleCoordinator {
             panePid: result.identity.panePid,
           },
         )
-        if (!bound) return
+        if (stopped() || !bound) return
         const current = this.deps.sessions.getPersistentSession(id)
         if (
           !current ||
@@ -622,7 +665,7 @@ export class PersistentSshLifecycleCoordinator {
           return
         }
         if (current.persistence.state === 'termination-pending') {
-          await this.terminate(id)
+          await this.terminate(id, undefined, signal)
           return
         }
         const live = this.deps.ptySupervisor.get(id)
@@ -663,7 +706,12 @@ export class PersistentSshLifecycleCoordinator {
       (persistence.state === 'unknown' || persistence.state === 'live') &&
       record.target
     ) {
-      const result = await this.deps.ptySupervisor.queryPersistent(host, record.target)
+      const result = await this.deps.ptySupervisor.queryPersistent(
+        host,
+        record.target,
+        signal,
+      )
+      if (stopped()) return
       if (result.status === 'live') {
         const updated = await this.deps.sessions
           .markPersistentSshLive(
@@ -677,6 +725,7 @@ export class PersistentSshLifecycleCoordinator {
             record.target.incarnation,
           )
           .catch(() => undefined)
+        if (stopped()) return
         if (updated) this.emitPersistenceChanged(updated)
       } else if (result.status === 'exited') {
         this.detachLocalAttachmentIfSameIncarnation(id, persistence.incarnation)
@@ -766,11 +815,13 @@ export class PersistentSshLifecycleCoordinator {
         }
       | { readonly status: 'confirmed-absent' },
   ): Promise<void> {
+    if (this.disposed) return
     const transition = await this.deps.sessions.markPersistentSshConfirmedLoss(
       record.session.id,
       outcome,
       record.persistence.incarnation,
     )
+    if (this.disposed) return
     if (transition === 'removed') {
       this.publishRemovedTermination(record, outcome.status)
     } else if (transition === 'updated') {
