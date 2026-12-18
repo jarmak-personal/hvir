@@ -110,7 +110,7 @@ export async function verifyNativeTerminalFailureLifetimes(
   if (!oldState?.readonly || ptys.list().length !== 0)
     throw new Error('native-lifecycle-restart-not-readonly')
   await evaluate(
-    `const restart=document.querySelector('.terminal-surface.active .terminal-restart');if(!(restart instanceof HTMLButtonElement)||restart.textContent?.trim()!=='Restart')throw new Error('native-lifecycle-restart-control');restart.click();return true;`,
+    `const restart=document.querySelector('.workbench:not([hidden]) .terminal-surface.active .terminal-restart');if(!(restart instanceof HTMLButtonElement)||restart.textContent?.trim()!=='Restart')throw new Error('native-lifecycle-restart-control');restart.click();return true;`,
   )
   await wait(() => ptys.list().length === 1, 'explicit-restart')
   let managed = ptys.list()[0]!
