@@ -301,6 +301,7 @@ export async function createNativeTerminalSshLifecycleFixture(
         let viewId: string | undefined
         let nativeHandle: string | undefined
         let observingStatus = false
+        let restoredInitial = false
         try {
           await evaluate(`
           const key='__hvirNativeSshStatusFixture';
@@ -575,6 +576,15 @@ export async function createNativeTerminalSshLifecycleFixture(
             ptys.list().length !== baselinePtys
           )
             throw new Error('native-ssh-resource-quiescence')
+          restoredInitial = true
+          project.publish(initial)
+          await wait(
+            () =>
+              evaluate<boolean>(
+                `const workbenches=[...document.querySelectorAll('.workbench')];if(workbenches.length!==1||workbenches[0]?.hasAttribute('hidden'))return false;const restart=workbenches[0].querySelector('.terminal-surface.active .terminal-restart');return restart instanceof HTMLButtonElement&&restart.textContent?.trim()==='Restart';`,
+              ),
+            'restore-initial-workbench',
+          )
           return {
             ordinaryTerminalUi: true,
             realSsh2Transport: true,
@@ -724,7 +734,7 @@ export async function createNativeTerminalSshLifecycleFixture(
               ptys.disposeSession(remote.id, remote.ownerId, remote.ownerGeneration)
               await native.remove(remote.id, remote.instanceId)
             }
-            project.publish(initial)
+            if (!restoredInitial) project.publish(initial)
             await dispose()
           }
         }
