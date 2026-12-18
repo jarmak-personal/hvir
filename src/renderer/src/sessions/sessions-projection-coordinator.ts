@@ -352,8 +352,9 @@ function projectRow(
   main: SessionsObservedSession | undefined,
   renderer: SessionsRendererSession | undefined,
 ): SessionsProjectionRow {
+  const persistence = main?.persistence ?? renderer?.persistence
   const lifecycle = lifecycleProjection(workspace, main, renderer)
-  const attention = attentionProjection(renderer)
+  const attention = attentionProjection(renderer, main, workspace)
   const telemetry =
     main?.telemetry ?? rendererOnlyTelemetry(provider?.telemetrySupported === true)
   const handle = main?.handle ?? renderer!.handle
@@ -396,6 +397,7 @@ function projectRow(
     automaticTitle,
     title: terminalTitle(automaticTitle, main?.customName),
     ...lifecycle,
+    ...(persistence ? { persistence } : {}),
     connectionState: workspace.host.connectionState,
     attention: attention.attention,
     working: attention.working,
@@ -422,6 +424,29 @@ function lifecycleProjection(
   renderer: SessionsRendererSession | undefined,
 ): Pick<SessionsProjectionRow, 'lifecycle' | 'lifecycleReason'> {
   if (main?.lifecycle === 'live') return { lifecycle: 'live' }
+  const persistence = main?.persistence ?? renderer?.persistence
+  if (persistence) {
+    if (persistence.state === 'termination-pending') {
+      return { lifecycle: 'unavailable', lifecycleReason: 'termination-pending' }
+    }
+    if (
+      persistence.state === 'confirmed-exited' ||
+      persistence.state === 'confirmed-absent'
+    ) {
+      return { lifecycle: 'stopped', lifecycleReason: 'confirmed-loss' }
+    }
+    if (workspace.closed || workspace.missing) {
+      return { lifecycle: 'unavailable', lifecycleReason: 'workspace-unavailable' }
+    }
+    if (
+      renderer?.attaching ||
+      workspace.host.connectionState === 'connecting' ||
+      workspace.host.connectionState === 'reconnecting'
+    ) {
+      return { lifecycle: 'resuming', lifecycleReason: 'attaching' }
+    }
+    return { lifecycle: 'retained', lifecycleReason: 'remote-state-unknown' }
+  }
   if (renderer?.exited) {
     return {
       lifecycle: 'stopped',
@@ -438,10 +463,33 @@ function lifecycleProjection(
   return { lifecycle: renderer.resumeOnStart ? 'resuming' : 'starting' }
 }
 
-function attentionProjection(renderer: SessionsRendererSession | undefined): {
+function attentionProjection(
+  renderer: SessionsRendererSession | undefined,
+  main: SessionsObservedSession | undefined,
+  workspace: SessionsWorkspaceProjection,
+): {
   readonly attention: SessionsProjectionRow['attention']
   readonly working: SessionsProjectionRow['working']
 } {
+  const persistence = main?.persistence ?? renderer?.persistence
+  if (persistence && main?.lifecycle !== 'live') {
+    const reason =
+      workspace.host.connectionState !== 'connected'
+        ? ('connection-unavailable' as const)
+        : ('not-live' as const)
+    const actionableAttention =
+      renderer?.attention === 'idle'
+        ? ('ready' as const)
+        : renderer?.attention === 'bell'
+          ? ('bell' as const)
+          : undefined
+    return {
+      attention: actionableAttention
+        ? { status: 'available', value: actionableAttention }
+        : { status: 'unavailable', reason },
+      working: { status: 'unavailable', reason },
+    }
+  }
   if (!renderer) {
     return {
       attention: { status: 'unavailable', reason: 'not-materialized' },

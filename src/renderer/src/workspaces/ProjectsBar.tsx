@@ -588,6 +588,7 @@ function CloseProjectDialog({
   readonly onCancel: () => void
   readonly onConfirm: () => void
 }): ReactElement {
+  const remote = project.registeredRoot.hostId !== 'local'
   return (
     <ConfirmationDialog
       labelledBy="close-project-title"
@@ -604,13 +605,15 @@ function CloseProjectDialog({
     >
       <h2 id="close-project-title">Close {project.displayName}?</h2>
       <p>
-        This removes the project from hvir and closes its live terminals. Files, Git
-        branches, and worktrees are not changed.
+        {remote
+          ? 'This removes the project from hvir and detaches its local terminal views. Surviving or unresolved remote SSH sessions remain running on the remote host and stay reachable in Sessions until explicitly terminated or abandoned. Files, Git branches, and worktrees are not changed.'
+          : 'This removes the project from hvir and closes its live terminals. Files, Git branches, and worktrees are not changed.'}
       </p>
       <code>{displayHostPath(project.registeredRoot)}</code>
       <p className="dialog-note">
-        Terminal recovery metadata is retained, so re-registering this project can restore
-        its sessions.
+        {remote
+          ? 'Re-registering this project restores access to its workspaces, and unresolved SSH sessions remain manageable from Sessions.'
+          : 'Terminal recovery metadata is retained, so re-registering this project can restore its sessions.'}
       </p>
     </ConfirmationDialog>
   )

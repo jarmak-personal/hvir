@@ -4,6 +4,8 @@ import {
   type SessionsOpenRequest,
   type SessionsOpenResponse,
   type SessionsObservationSnapshot,
+  type SessionsPersistentActionRequest,
+  type SessionsPersistentActionResponse,
   type SessionsProjectionChange,
   type SessionsTerminalResolutionResponse,
 } from '../sessions-projection'
@@ -17,6 +19,10 @@ export const sessionsIpc = {
     'sessions:resolve-terminal': invoke<
       SessionsOpenRequest,
       SessionsTerminalResolutionResponse
+    >(),
+    'sessions:persistent-action': invoke<
+      SessionsPersistentActionRequest,
+      SessionsPersistentActionResponse
     >(),
   },
   send: {},

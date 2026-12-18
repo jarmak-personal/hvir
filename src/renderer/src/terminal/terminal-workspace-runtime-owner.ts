@@ -27,6 +27,14 @@ export class TerminalWorkspaceRuntimeOwner {
   private readonly transferWorkspaceIds = new Set<string>()
   private readonly controllers = new Map<string, TerminalWorkspaceController>()
   private readonly controllerWaiters = new Map<string, Set<ControllerWaiter>>()
+  private readonly sessionWaiters = new Map<
+    string,
+    Set<{
+      readonly sessionId: string
+      readonly resolve: () => void
+      readonly reject: (reason: Error) => void
+    }>
+  >()
   private readonly listeners = new Set<() => void>()
   private readonly sessionsSources = new Map<
     string,
@@ -89,6 +97,7 @@ export class TerminalWorkspaceRuntimeOwner {
   }
 
   sessionsChanged = (workspaceId: string): void => {
+    this.resolveSessionWaiters(workspaceId)
     const source = this.sessionsSources.get(workspaceId)
     if (!source || this.sessionsListeners.size === 0) return
     this.sessionsSourceSnapshots.set(workspaceId, source())
@@ -166,6 +175,7 @@ export class TerminalWorkspaceRuntimeOwner {
       return
     }
     this.controllers.set(workspaceId, controller)
+    this.resolveSessionWaiters(workspaceId)
     const waiters = this.controllerWaiters.get(workspaceId)
     if (!waiters) return
     for (const waiter of waiters) {
@@ -178,6 +188,48 @@ export class TerminalWorkspaceRuntimeOwner {
 
   controller(workspaceId: string): TerminalWorkspaceController | undefined {
     return this.controllers.get(workspaceId)
+  }
+
+  waitForSession(
+    workspaceId: string,
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.disposed) {
+      return Promise.reject(new Error('Terminal workspace runtime owner is disposed'))
+    }
+    if (this.controllers.get(workspaceId)?.hasSession(sessionId)) {
+      return Promise.resolve()
+    }
+    const cancellationReason = (): Error =>
+      signal?.reason instanceof Error
+        ? signal.reason
+        : new Error('Terminal session wait was cancelled')
+    if (signal?.aborted) return Promise.reject(cancellationReason())
+    return new Promise<void>((resolve, reject) => {
+      const waiters = this.sessionWaiters.get(workspaceId) ?? new Set()
+      const cleanup = (): void => signal?.removeEventListener('abort', onAbort)
+      const waiter = {
+        sessionId,
+        resolve: () => {
+          cleanup()
+          resolve()
+        },
+        reject: (reason: Error) => {
+          cleanup()
+          reject(reason)
+        },
+      }
+      const onAbort = (): void => {
+        waiters.delete(waiter)
+        if (waiters.size === 0) this.sessionWaiters.delete(workspaceId)
+        cleanup()
+        reject(cancellationReason())
+      }
+      waiters.add(waiter)
+      this.sessionWaiters.set(workspaceId, waiters)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   prepareTransferTarget(
@@ -240,6 +292,10 @@ export class TerminalWorkspaceRuntimeOwner {
         workspaceId,
         new Error(`Terminal workspace '${workspaceId}' is no longer available`),
       )
+      this.rejectSessionWaiters(
+        workspaceId,
+        new Error(`Terminal workspace '${workspaceId}' is no longer available`),
+      )
     }
     this.publishMaterialized()
   }
@@ -262,6 +318,12 @@ export class TerminalWorkspaceRuntimeOwner {
         new Error('Terminal workspace runtime owner was disposed'),
       )
     }
+    for (const workspaceId of this.sessionWaiters.keys()) {
+      this.rejectSessionWaiters(
+        workspaceId,
+        new Error('Terminal workspace runtime owner was disposed'),
+      )
+    }
     this.controllers.clear()
     this.sessionsSources.clear()
     this.clearSessionsMaterialization()
@@ -278,6 +340,25 @@ export class TerminalWorkspaceRuntimeOwner {
     const waiters = this.controllerWaiters.get(workspaceId)
     if (!waiters) return
     this.controllerWaiters.delete(workspaceId)
+    for (const waiter of waiters) waiter.reject(reason)
+  }
+
+  private resolveSessionWaiters(workspaceId: string): void {
+    const controller = this.controllers.get(workspaceId)
+    const waiters = this.sessionWaiters.get(workspaceId)
+    if (!controller || !waiters) return
+    for (const waiter of waiters) {
+      if (!controller.hasSession(waiter.sessionId)) continue
+      waiters.delete(waiter)
+      waiter.resolve()
+    }
+    if (waiters.size === 0) this.sessionWaiters.delete(workspaceId)
+  }
+
+  private rejectSessionWaiters(workspaceId: string, reason: Error): void {
+    const waiters = this.sessionWaiters.get(workspaceId)
+    if (!waiters) return
+    this.sessionWaiters.delete(workspaceId)
     for (const waiter of waiters) waiter.reject(reason)
   }
 

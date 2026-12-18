@@ -1,20 +1,28 @@
-import { paneListeners, terminalRuntimeEffectListener } from './terminal-runtime-effects'
 import { hostPathEquals, type HostConnectionState, type HostPath } from '../../../shared'
 import type { TerminalEventRouter } from './terminal-event-router'
 import type { TerminalPane } from './terminal-pane'
-import { createTerminalRuntimePane } from './terminal-pane-factory'
 import {
   applyLivePaneOptions,
   runtimeCanInteract,
-  synchronizePanePresentationOptions,
 } from './terminal-runtime-live-settings'
 import {
-  pendingForkExitStatus,
+  initialTerminalRuntimeSnapshot,
+  resetTerminalRuntimeSnapshot,
+  startedTerminalRuntimeSnapshot,
+  startingTerminalRuntimeSnapshot,
   terminalRuntimeSnapshotEquals,
   terminalStartFailureSnapshot,
-  terminalUnavailablePresentation,
+  type TerminalReattachOutcome,
   type TerminalRuntimeSnapshot,
 } from './terminal-runtime-presentation'
+import { isAttachablePersistentSshState } from './persistent-ssh-policy'
+import {
+  applyPersistentRuntimeConnectionChange,
+  assertCompatibleRuntimeOptions,
+  persistentPersistenceUpdateSnapshot,
+  persistentReattachImmediateOutcome,
+  persistentShouldAutoAttach,
+} from './terminal-runtime-persistent'
 import type { TerminalRuntimeOptions } from './terminal-runtime-options'
 import { TerminalRuntimeInteractions } from './terminal-runtime-interactions'
 import { TerminalSurfaceAttachment } from './terminal-surface-attachment'
@@ -24,10 +32,10 @@ import type {
 } from '../sessions/sessions-terminal-surface'
 import { TerminalSessionsSurfaceOwner } from './terminal-sessions-surface-owner'
 import {
-  publishTerminalIdentity,
+  bindTerminalRuntimePaneAndPtyEvents,
   publishTerminalStarted,
-  terminalStartedStatus,
-  terminalStartRequest,
+  runTerminalStartOrReattach,
+  shouldReattachPersistentSession,
 } from './terminal-runtime-launch'
 
 export class TerminalRuntime {
@@ -50,6 +58,9 @@ export class TerminalRuntime {
   private activePtyInstanceId?: string
   private readonly sessionsSurface: TerminalSessionsSurfaceOwner
   private startController?: AbortController
+  private inflightStart?: Promise<TerminalReattachOutcome>
+  private awaitingVisibleReattach = false
+  private demandContainer?: HTMLElement
   readonly interactions: TerminalRuntimeInteractions
   private terminateLateStart = true
   private disposed = false
@@ -84,14 +95,15 @@ export class TerminalRuntime {
       () => this.options.onFocus(),
     )
     this.interactions.updateAvailability(runtimeCanInteract(options))
-    // Connected is the neutral initial value; the first synchronization must still
-    // publish a disconnected/connecting state without requiring a mounted pane.
     this.appliedConnectionState = 'connected'
-    this.currentSnapshot = {
-      title: options.fallbackTitle,
-      status: 'Starting…',
-      exited: false,
-    }
+    this.awaitingVisibleReattach = isAttachablePersistentSshState(
+      options.persistence?.state,
+    )
+    this.currentSnapshot = initialTerminalRuntimeSnapshot(
+      options.fallbackTitle,
+      options.connectionState,
+      options.persistence,
+    )
   }
 
   get workspaceRoot(): HostPath {
@@ -109,46 +121,58 @@ export class TerminalRuntime {
   }
 
   update(options: TerminalRuntimeOptions): void {
-    if (
-      options.profileId !== this.options.profileId ||
-      options.launchRevision !== this.options.launchRevision ||
-      !hostPathEquals(options.cwd, this.options.cwd)
-    ) {
-      throw new Error('Live terminal launch context cannot change')
-    }
+    assertCompatibleRuntimeOptions(this.options, options)
     applyLivePaneOptions(this.pane, this.options, options)
     if (!hostPathEquals(options.workspaceRoot, this.options.workspaceRoot)) {
       this.sessionsSurface.revoke('workspace-unavailable')
     }
+    const previousState = this.options.persistence?.state
     this.options = options
     this.interactions.updateAvailability(runtimeCanInteract(options))
+    const persistentUpdate = persistentPersistenceUpdateSnapshot(
+      this.currentSnapshot,
+      options,
+      previousState,
+    )
+    if (persistentUpdate && !this.disposed) {
+      this.awaitingVisibleReattach = false
+      this.releaseSurface(false, 'terminal-unavailable')
+      this.updateSnapshot(persistentUpdate)
+    }
   }
 
   synchronizeLifecycle(): void {
     this.surface.synchronize(this.options.presentation)
     this.interactions.synchronizeAvailability()
     const connectionState = this.options.connectionState
-    if (this.appliedConnectionState === connectionState) return
-    this.appliedConnectionState = connectionState
-    if (connectionState === 'connected') {
-      if (this.started) this.disconnected = false
-      else {
-        if (this.pane) this.releaseSurface(false)
-        void this.ensureStarted()
-      }
+    if (this.appliedConnectionState !== connectionState) {
+      this.appliedConnectionState = connectionState
+      applyPersistentRuntimeConnectionChange({
+        connectionState,
+        current: this.currentSnapshot,
+        options: this.options,
+        started: this.started,
+        starting: this.starting,
+        hasPane: Boolean(this.pane),
+        setDisconnected: (value) => (this.disconnected = value),
+        setAwaitingVisibleReattach: (value) => (this.awaitingVisibleReattach = value),
+        revokeSessionsSurface: () =>
+          this.sessionsSurface.revoke('connection-unavailable'),
+        releaseSurface: (kill, reason) => this.releaseSurface(kill, reason),
+        updateSnapshot: (snapshot) => this.updateSnapshot(snapshot),
+        startReattach: (allowDemand) => void this.ensureStarted(undefined, allowDemand),
+      })
       return
     }
-    this.sessionsSurface.revoke('connection-unavailable')
-    this.disconnected = true
-    if (this.started && connectionState !== 'disconnected') return
-    this.releaseSurface(this.starting)
-    this.updateSnapshot({
-      title: this.options.fallbackTitle,
-      status: connectionState,
-      exited: false,
-      recoveryFailure: undefined,
-    })
-    this.options.onTelemetry(undefined)
+    if (
+      connectionState === 'connected' &&
+      !this.started &&
+      !this.starting &&
+      persistentShouldAutoAttach(this.options) &&
+      (this.awaitingVisibleReattach || this.options.persistentDemanded)
+    ) {
+      void this.ensureStarted(undefined, Boolean(this.options.persistentDemanded))
+    }
   }
 
   attach(container: HTMLElement): void {
@@ -159,7 +183,9 @@ export class TerminalRuntime {
       if (changed && this.options.active) this.focus()
       return
     }
-    if (this.options.connectionState === 'connected') void this.ensureStarted()
+    if (this.options.connectionState !== 'connected') return
+    if (this.options.persistence && !persistentShouldAutoAttach(this.options)) return
+    void this.ensureStarted(undefined, Boolean(this.options.persistentDemanded))
   }
 
   detach(container: HTMLElement): void {
@@ -171,11 +197,11 @@ export class TerminalRuntime {
     if (
       this.disposed ||
       !this.surface.currentContainer ||
-      this.options.presentation !== 'visible'
+      this.options.presentation !== 'visible' ||
+      !this.surface.isWorkspaceCurrent()
     ) {
       return
     }
-    if (!this.surface.isWorkspaceCurrent()) return
     if (this.pane && this.surface.canWorkspaceFocus()) this.pane.focus()
     this.options.onFocus()
   }
@@ -203,18 +229,29 @@ export class TerminalRuntime {
     return this.sessionsSurface.acquire(request)
   }
 
+  reattach(allowDemandContainer = false): Promise<TerminalReattachOutcome> {
+    if (this.inflightStart) return this.inflightStart
+    const immediate = persistentReattachImmediateOutcome({
+      disposed: this.disposed,
+      started: this.started,
+      activePtyInstanceId: this.activePtyInstanceId,
+      options: this.options,
+    })
+    if (immediate) return Promise.resolve(immediate)
+    if (this.pane) this.releaseSurface(false)
+    this.awaitingVisibleReattach = false
+    return this.ensureStarted(undefined, allowDemandContainer)
+  }
+
   restart(): void {
     if (this.disposed || this.starting || this.started || !this.currentSnapshot.exited) {
       return
     }
     this.restartRequested = true
-    this.releaseSurface(true)
-    this.updateSnapshot({
-      title: this.options.fallbackTitle,
-      status: 'Starting…',
-      exited: false,
-      recoveryFailure: undefined,
-    })
+    this.releaseSurface(!this.options.persistence)
+    this.updateSnapshot(
+      resetTerminalRuntimeSnapshot(this.options.fallbackTitle, 'Starting…'),
+    )
     void this.ensureStarted()
   }
 
@@ -232,25 +269,26 @@ export class TerminalRuntime {
     const sessionId = crypto.randomUUID()
     this.pendingReplacementId = sessionId
     this.restartRequested = false
-    this.releaseSurface(true)
-    this.updateSnapshot({
-      title: this.options.fallbackTitle,
-      status: 'Starting fresh…',
-      exited: false,
-      recoveryFailure: undefined,
-    })
-    void this.ensureStarted({
-      sessionId,
-      replacesSessionId: this.options.sessionId,
-    })
+    this.releaseSurface(!this.options.persistence)
+    this.updateSnapshot(
+      resetTerminalRuntimeSnapshot(this.options.fallbackTitle, 'Starting fresh…'),
+    )
+    void this.ensureStarted({ sessionId, replacesSessionId: this.options.sessionId })
   }
 
   dispose(): void {
-    this.disposeOwnedResources(true)
+    this.disposeOwnedResources(!this.options.persistence)
   }
-
+  detachOnly(): void {
+    this.disposeOwnedResources(false)
+  }
   disposeForRendererRollover(): void {
     this.disposeOwnedResources(false)
+  }
+  cancelPendingReplacement(): string | undefined {
+    const id = this.pendingReplacementId
+    this.pendingReplacementId = undefined
+    return id
   }
 
   private disposeOwnedResources(terminatePty: boolean): void {
@@ -262,22 +300,35 @@ export class TerminalRuntime {
     this.listeners.clear()
   }
 
-  cancelPendingReplacement(): string | undefined {
-    const id = this.pendingReplacementId
-    this.pendingReplacementId = undefined
-    return id
+  private ensureStarted(
+    replacement?: Readonly<{ sessionId: string; replacesSessionId: string }>,
+    allowDemandContainer = false,
+  ): Promise<TerminalReattachOutcome> {
+    if (this.inflightStart) return this.inflightStart
+    const run = this.runEnsureStarted(replacement, allowDemandContainer)
+    this.inflightStart = run
+    return run.finally(() => {
+      if (this.inflightStart === run) this.inflightStart = undefined
+    })
   }
 
-  private async ensureStarted(
-    replacement?: Readonly<{
-      sessionId: string
-      replacesSessionId: string
-    }>,
-  ): Promise<void> {
+  private async runEnsureStarted(
+    replacement?: Readonly<{ sessionId: string; replacesSessionId: string }>,
+    allowDemandContainer = false,
+  ): Promise<TerminalReattachOutcome> {
+    const manualRestart = !replacement && this.restartRequested
+    const persistentReattach = shouldReattachPersistentSession(
+      this.options,
+      replacement,
+      manualRestart,
+    )
     const reconnect = this.disconnected && this.hasStarted
     const container =
       this.surface.currentContainer ??
-      (reconnect ? this.surface.retainedContainer : undefined)
+      (reconnect || persistentReattach ? this.surface.retainedContainer : undefined) ??
+      (allowDemandContainer
+        ? (this.demandContainer ??= document.createElement('div'))
+        : undefined)
     if (
       this.disposed ||
       this.starting ||
@@ -285,111 +336,100 @@ export class TerminalRuntime {
       !container ||
       this.options.connectionState !== 'connected'
     ) {
-      return
+      return {
+        outcome: 'unavailable',
+        message: 'Terminal is not ready to attach.',
+        retryable: true,
+      }
     }
     this.starting = true
     const generation = ++this.startGeneration
-    const manualRestart = !replacement && this.restartRequested
     const sessionId = replacement?.sessionId ?? this.options.sessionId
     const startController = new AbortController()
     this.startController = startController
-    let releaseAdmission: (() => void) | undefined
     this.disconnected = false
     this.restartRequested = false
-    this.updateSnapshot({
-      ...this.currentSnapshot,
-      exited: false,
-      recoveryFailure: undefined,
-    })
+    this.awaitingVisibleReattach = false
+    this.updateSnapshot(
+      startingTerminalRuntimeSnapshot(this.currentSnapshot, persistentReattach),
+    )
     this.options.onTelemetry(undefined)
     try {
-      if (this.options.startMode === 'bulk') {
-        releaseAdmission = await this.admitBulkStart(
-          this.options.cwd.hostId,
-          startController.signal,
-        )
-        if (!this.isCurrent(generation)) return
-        this.updateSnapshot({
-          ...this.currentSnapshot,
-          status: this.options.resumeOnStart ? 'Resuming…' : 'Starting…',
-        })
-      }
-      if (reconnect && this.options.supportsResume && !this.options.harnessSessionId) {
-        throw new Error('Exact harness session id unavailable; start a new terminal')
-      }
-      const pane = await createTerminalRuntimePane()
-      if (!this.isCurrent(generation)) {
-        pane.dispose()
-        return
-      }
-      this.pane = pane
-      synchronizePanePresentationOptions(pane, this.options)
-      this.installPaneListeners(pane)
-      this.surface.mountPane(pane, container)
-      this.installPtyListeners(sessionId, pane)
-      this.surface.synchronize(this.options.presentation)
-      const resume =
-        !replacement &&
-        this.options.supportsResume &&
-        Boolean(this.options.harnessSessionId) &&
-        (this.options.resumeOnStart || reconnect || manualRestart)
-      const fork = !replacement && !resume ? this.options.forkRequest : undefined
-      const result = await window.hvir.invoke(
-        'pty:start',
-        terminalStartRequest(
-          this.options,
-          sessionId,
-          replacement,
-          pane.viewport(),
-          this.currentSnapshot.title,
-          resume,
-          !manualRestart && !reconnect && !this.hasStarted,
-        ),
-      )
-      if (!this.isCurrent(generation)) {
-        if (this.terminateLateStart && result.outcome === 'started') {
-          window.hvir.send('pty:kill', { id: result.id })
-        }
-        return
-      }
-      if (result.outcome !== 'started') {
-        const failure = terminalUnavailablePresentation(result)
-        this.failStart(failure.status, failure.recoveryFailure)
-        return
-      }
-      this.started = true
-      this.hasStarted = true
-      this.boundPtyId = result.id
-      this.activePtyInstanceId = result.instanceId
-      await pane.bind(result.id)
-      if (!this.isCurrent(generation) || !this.started || this.boundPtyId !== result.id)
-        return
-      this.interactions.bind(pane, result.id)
-      const status = terminalStartedStatus(result, {
+      return await runTerminalStartOrReattach({
+        options: () => this.options,
+        snapshot: () => this.currentSnapshot,
+        sessionId,
         replacement,
-        fork: Boolean(fork),
-        resume,
-        manualRestart,
+        persistentReattach,
         reconnect,
+        manualRestart,
+        hasStarted: this.hasStarted,
+        container,
+        signal: startController.signal,
+        isCurrent: () => this.isCurrent(generation),
+        shouldTerminateLateStart: () => this.terminateLateStart,
+        admitBulkStart: this.admitBulkStart,
+        updateSnapshot: (snapshot) => this.updateSnapshot(snapshot),
+        installPane: (pane, id, target) => {
+          this.pane = pane
+          const bound = bindTerminalRuntimePaneAndPtyEvents({
+            sessionId: id,
+            pane,
+            target,
+            surface: this.surface,
+            interactions: this.interactions,
+            router: this.terminalEvents(),
+            options: () => this.options,
+            snapshot: () => this.currentSnapshot,
+            isStarted: () => this.started,
+            updateSnapshot: (snapshot) => this.updateSnapshot(snapshot),
+            onExit: () => {
+              this.sessionsSurface.revoke('terminal-unavailable')
+              this.started = false
+              this.activePtyInstanceId = undefined
+              this.interactions.revoke(false)
+            },
+            onDetached: (_reason, revocation) => {
+              this.awaitingVisibleReattach = false
+              this.releaseSurface(false, revocation)
+            },
+          })
+          this.paneDisposers = bound.paneDisposers
+          this.eventRoute = bound.eventRoute
+        },
+        commitStarted: async (pane, result, status) => {
+          this.started = true
+          this.hasStarted = true
+          this.boundPtyId = result.id
+          this.activePtyInstanceId = result.instanceId
+          await pane.bind(result.id)
+          if (
+            !this.isCurrent(generation) ||
+            !this.started ||
+            this.boundPtyId !== result.id
+          ) {
+            return false
+          }
+          this.interactions.bind(pane, result.id)
+          this.updateSnapshot(
+            startedTerminalRuntimeSnapshot(
+              this.currentSnapshot,
+              status,
+              result.persistence?.state ?? this.options.persistence?.state,
+            ),
+          )
+          if (replacement) {
+            this.pendingReplacementId = undefined
+            this.replaceSessionId(replacement.replacesSessionId, result.id, this)
+          }
+          publishTerminalStarted(this.options, result, status, Boolean(replacement))
+          if (this.options.active) this.focus()
+          return true
+        },
+        releaseSurface: (kill) => this.releaseSurface(kill, 'terminal-unavailable'),
+        failStart: (status, recoveryFailure) => this.failStart(status, recoveryFailure),
       })
-      this.updateSnapshot({
-        ...this.currentSnapshot,
-        status,
-        recoveryFailure: undefined,
-      })
-      if (replacement) {
-        this.pendingReplacementId = undefined
-        this.replaceSessionId(replacement.replacesSessionId, result.id, this)
-      }
-      publishTerminalStarted(this.options, result, status, Boolean(replacement))
-      if (this.options.active) this.focus()
-    } catch (error) {
-      if (this.isCurrent(generation)) {
-        const status = error instanceof Error ? error.message : String(error)
-        this.failStart(status)
-      }
     } finally {
-      releaseAdmission?.()
       if (this.startController === startController) this.startController = undefined
       if (generation === this.startGeneration) {
         this.starting = false
@@ -398,55 +438,6 @@ export class TerminalRuntime {
         }
       }
     }
-  }
-
-  private installPaneListeners(pane: TerminalPane): void {
-    const onEvent = terminalRuntimeEffectListener(this.interactions.paneEvents, {
-      title: (title) => {
-        this.updateSnapshot({ ...this.currentSnapshot, title })
-        this.options.onTitle(title)
-      },
-      bell: () => this.options.onBell(),
-      live: () => this.started,
-    })
-    this.paneDisposers = paneListeners(pane, () => this.options, onEvent, this.surface)
-  }
-
-  private installPtyListeners(sessionId: string, pane: TerminalPane): void {
-    this.eventRoute = this.terminalEvents().register(
-      sessionId,
-      this.surface.presentation,
-      {
-        onData: () => this.options.onOutput(),
-        onExit: (exitCode) => {
-          pane.setReadonly()
-          this.sessionsSurface.revoke('terminal-unavailable')
-          this.started = false
-          // The read-only surface still owns the retained session until release.
-          this.activePtyInstanceId = undefined
-          this.interactions.revoke(false)
-          this.updateSnapshot({
-            ...this.currentSnapshot,
-            status: `Exited (${exitCode})`,
-            exited: true,
-            recoveryFailure: undefined,
-          })
-          this.options.onExit?.(exitCode)
-          if (this.options.forkRequest) {
-            this.options.onStartFailed?.(pendingForkExitStatus(exitCode))
-          }
-        },
-        onTelemetry: (telemetry) => this.options.onTelemetry(telemetry),
-        onIdentity: (harnessSessionId, identityStatus, identityDiverged) =>
-          publishTerminalIdentity(
-            this.options,
-            harnessSessionId,
-            identityStatus,
-            identityDiverged,
-          ),
-      },
-    )
-    this.surface.installRoute(this.eventRoute)
   }
 
   private releaseSurface(

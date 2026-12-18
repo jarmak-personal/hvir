@@ -1,4 +1,14 @@
-import type { StartPtyResponse } from '../../../shared'
+import type {
+  HostConnectionState,
+  StartPtyResponse,
+  TerminalPersistenceState,
+  TerminalPersistenceSummary,
+} from '../../../shared'
+import {
+  isAttachablePersistentSshState,
+  isConfirmedPersistentLossState,
+  persistentSshStatusLabel,
+} from './persistent-ssh-policy'
 
 export type TerminalRecoveryFailure = {
   readonly kind: 'resume-unavailable'
@@ -9,8 +19,26 @@ export interface TerminalRuntimeSnapshot {
   readonly title: string
   readonly status: string
   readonly exited: boolean
+  readonly detached?: boolean
+  readonly attaching?: boolean
+  readonly persistenceState?: TerminalPersistenceState
+  readonly unavailableRetryable?: boolean
   readonly recoveryFailure?: TerminalRecoveryFailure
 }
+
+export type TerminalReattachOutcome =
+  | { readonly outcome: 'attached'; readonly instanceId: string }
+  | {
+      readonly outcome: 'confirmed-loss'
+      readonly status: 'confirmed-exited' | 'confirmed-absent'
+      readonly exitCode?: number
+      readonly signal?: string
+    }
+  | {
+      readonly outcome: 'unavailable'
+      readonly message: string
+      readonly retryable: boolean
+    }
 
 export function terminalRecoveryFailureEquals(
   left: TerminalRecoveryFailure | undefined,
@@ -27,8 +55,79 @@ export function terminalRuntimeSnapshotEquals(
     left.title === right.title &&
     left.status === right.status &&
     left.exited === right.exited &&
+    left.detached === right.detached &&
+    left.attaching === right.attaching &&
+    left.persistenceState === right.persistenceState &&
+    left.unavailableRetryable === right.unavailableRetryable &&
     terminalRecoveryFailureEquals(left.recoveryFailure, right.recoveryFailure)
   )
+}
+
+export function initialTerminalRuntimeSnapshot(
+  fallbackTitle: string,
+  connectionState: HostConnectionState,
+  persistence?: TerminalPersistenceSummary,
+): TerminalRuntimeSnapshot {
+  if (!persistence) {
+    return { title: fallbackTitle, status: 'Starting…', exited: false }
+  }
+  return {
+    title: fallbackTitle,
+    status: persistentSshStatusLabel(persistence, {
+      attached: false,
+      attaching: false,
+      connectionState,
+    }),
+    exited: isConfirmedPersistentLossState(persistence.state),
+    detached: isAttachablePersistentSshState(persistence.state),
+    attaching: false,
+    persistenceState: persistence.state,
+  }
+}
+
+export function persistentSshDetachedSnapshot(
+  current: TerminalRuntimeSnapshot,
+  persistence: TerminalPersistenceSummary,
+  connectionState: HostConnectionState,
+  unavailableMessage?: string,
+  retryable = true,
+): TerminalRuntimeSnapshot {
+  return {
+    ...current,
+    status: persistentSshStatusLabel(persistence, {
+      attached: false,
+      attaching: false,
+      connectionState,
+      unavailableMessage,
+    }),
+    exited: false,
+    detached: true,
+    attaching: false,
+    persistenceState: persistence.state,
+    unavailableRetryable: retryable,
+    recoveryFailure: undefined,
+  }
+}
+
+export function persistentSshLossSnapshot(
+  current: TerminalRuntimeSnapshot,
+  persistence: TerminalPersistenceSummary,
+  connectionState: HostConnectionState,
+): TerminalRuntimeSnapshot {
+  return {
+    ...current,
+    status: persistentSshStatusLabel(persistence, {
+      attached: false,
+      attaching: false,
+      connectionState,
+    }),
+    exited: true,
+    detached: false,
+    attaching: false,
+    persistenceState: persistence.state,
+    unavailableRetryable: undefined,
+    recoveryFailure: undefined,
+  }
 }
 
 export function terminalStartFailureSnapshot(
@@ -36,7 +135,76 @@ export function terminalStartFailureSnapshot(
   status: string,
   recoveryFailure?: TerminalRecoveryFailure,
 ): TerminalRuntimeSnapshot {
-  return { ...current, status, exited: true, recoveryFailure }
+  return {
+    ...current,
+    status,
+    exited: true,
+    ...(current.attaching !== undefined ? { attaching: false } : {}),
+    recoveryFailure,
+  }
+}
+
+export function startedTerminalRuntimeSnapshot(
+  current: TerminalRuntimeSnapshot,
+  status: string,
+  persistenceState?: TerminalPersistenceState,
+): TerminalRuntimeSnapshot {
+  const persistent =
+    persistenceState !== undefined ||
+    current.persistenceState !== undefined ||
+    current.detached !== undefined ||
+    current.attaching !== undefined
+  return {
+    ...current,
+    status,
+    ...(persistent
+      ? {
+          detached: false,
+          attaching: false,
+          persistenceState,
+          unavailableRetryable: undefined,
+        }
+      : {}),
+    recoveryFailure: undefined,
+  }
+}
+
+export function exitedTerminalRuntimeSnapshot(
+  current: TerminalRuntimeSnapshot,
+  exitCode: number,
+): TerminalRuntimeSnapshot {
+  const persistent =
+    current.persistenceState !== undefined ||
+    current.detached !== undefined ||
+    current.attaching !== undefined
+  return {
+    ...current,
+    status: `Exited (${exitCode})`,
+    exited: true,
+    ...(persistent ? { detached: false, attaching: false } : {}),
+    recoveryFailure: undefined,
+  }
+}
+
+export function resetTerminalRuntimeSnapshot(
+  title: string,
+  status: string,
+): TerminalRuntimeSnapshot {
+  return { title, status, exited: false, recoveryFailure: undefined }
+}
+
+export function startingTerminalRuntimeSnapshot(
+  current: TerminalRuntimeSnapshot,
+  persistentReattach: boolean,
+): TerminalRuntimeSnapshot {
+  return {
+    ...current,
+    ...(persistentReattach
+      ? { status: 'Reattaching…', attaching: true, detached: false }
+      : {}),
+    exited: false,
+    recoveryFailure: undefined,
+  }
 }
 
 export function pendingForkExitStatus(exitCode: number): string {
@@ -64,8 +232,12 @@ export function terminalUnavailablePresentation(
       return {
         status:
           result.status === 'confirmed-exited'
-            ? 'Remote SSH process exited'
-            : 'Remote SSH session is no longer running',
+            ? result.exitCode !== undefined
+              ? `Remote process exited (${result.exitCode})`
+              : result.signal
+                ? `Remote process exited (${result.signal})`
+                : 'Remote process exited'
+            : 'Remote session ended',
       }
   }
 }

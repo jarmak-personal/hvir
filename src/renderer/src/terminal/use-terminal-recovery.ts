@@ -4,6 +4,7 @@ import type {
   HarnessProfile,
   HarnessProfileProbe,
   HarnessProviderDescriptor,
+  HostConnectionState,
   HostPath,
   TerminalRecoverySession,
 } from '../../../shared'
@@ -13,8 +14,10 @@ import { bareShellLaunchChoice } from './harness-launch-menu'
 import { recoverableProfile } from './terminal-profile-recovery'
 import {
   mergeTerminalRestorations,
+  partitionPersistentRecoveryRecords,
   planAutomaticTerminalRecovery,
   planManualTerminalRecovery,
+  reconstructPersistentSshSessions,
 } from './terminal-recovery-planner'
 import type { StoredTerminalSplitLayout } from './terminal-split-persistence'
 import type {
@@ -34,6 +37,7 @@ interface TerminalRecoveryPorts {
 
 export function useTerminalRecovery({
   root,
+  connectionState = 'connected',
   available,
   visible,
   mode,
@@ -45,6 +49,7 @@ export function useTerminalRecovery({
   ports,
 }: {
   readonly root: HostPath
+  readonly connectionState?: HostConnectionState
   readonly available: boolean
   readonly visible: boolean
   readonly mode: TerminalRecoveryMode
@@ -61,6 +66,7 @@ export function useTerminalRecovery({
   const portsRef = useRef(ports)
   const stateRef = useRef({
     root,
+    connectionState,
     available,
     visible,
     mode,
@@ -75,6 +81,7 @@ export function useTerminalRecovery({
   portsRef.current = ports
   stateRef.current = {
     root,
+    connectionState,
     available,
     visible,
     mode,
@@ -116,8 +123,27 @@ export function useTerminalRecovery({
           setReady(true)
           return
         }
+        const { protectedPersistent, recoverable } =
+          partitionPersistentRecoveryRecords(records)
+        if (protectedPersistent.length > 0) {
+          const reconstructed = reconstructPersistentSshSessions({
+            records: protectedPersistent,
+            providers: catalog,
+            profiles: launchProfiles,
+            probes: stateRef.current.probes,
+            splitLayout: stateRef.current.splitLayout,
+            connectionState: stateRef.current.connectionState,
+            visible: stateRef.current.visible,
+          })
+          portsRef.current.send({
+            type: 'sessions-replaced',
+            sessions: reconstructed.sessions,
+            activeId: reconstructed.activeId,
+            activeByPane: reconstructed.activeByPane,
+          })
+        }
         recoveryRecords.current = records
-        setCandidates(records)
+        setCandidates(recoverable)
         setReady(true)
       },
       () => {
@@ -160,7 +186,8 @@ export function useTerminalRecovery({
   }, [available, candidates, probesReady, profiles, root, visible])
 
   useEffect(() => {
-    if (!available || !visible || model.sessions.length > 0) return
+    if (!available || !visible || candidates.length === 0) return
+    if (model.sessions.some((session) => !session.persistence)) return
     const plan = planAutomaticTerminalRecovery({
       records: candidates,
       providers,
@@ -171,11 +198,23 @@ export function useTerminalRecovery({
       probesReady,
     })
     if (plan.kind === 'restore') {
+      const merged =
+        model.sessions.length > 0
+          ? mergeTerminalRestorations(
+              {
+                sessions: model.sessions,
+                activeId: model.activeId,
+                activeByPane: model.activeByPane,
+              },
+              plan.result,
+              recoveryRecords.current,
+            )
+          : plan.result
       portsRef.current.send({
         type: 'sessions-replaced',
-        sessions: plan.result.sessions,
-        activeId: plan.result.activeId,
-        activeByPane: plan.result.activeByPane,
+        sessions: merged.sessions,
+        activeId: merged.activeId,
+        activeByPane: merged.activeByPane,
       })
       setCandidates(plan.residual)
       if (plan.residual.length === 0) recoveryRecords.current = []
@@ -185,7 +224,9 @@ export function useTerminalRecovery({
     available,
     candidates,
     mode,
-    model.sessions.length,
+    model.activeByPane,
+    model.activeId,
+    model.sessions,
     probes,
     probesReady,
     profiles,

@@ -14,6 +14,7 @@ import { ExtensionTerminalItems } from '../extensions/ExtensionTerminalItems'
 import { CompactionMarkers } from '../harness/CompactionMarkers'
 import { useSessionsForeground } from '../sessions/use-sessions-foreground'
 import { terminalAttentionBadgeText, terminalAttentionLabel } from './terminal-attention'
+import { persistentSshRailAllowsWorking } from './persistent-ssh-policy'
 import {
   compactHarnessCapabilityLabel,
   launchAvailabilityLabel,
@@ -306,6 +307,16 @@ export function TerminalRail({
             connectionState,
           )
           const status = session.status.replace(/(?:^| · )pid -?\d+$/, '')
+          const visibleAttention =
+            session.attention === 'working' &&
+            !persistentSshRailAllowsWorking({
+              persistence: session.persistence,
+              connectionState,
+              dormant: session.dormant,
+            })
+              ? undefined
+              : session.attention
+          const terminationPending = session.persistence?.state === 'termination-pending'
           return (
             <SessionRenameTarget
               key={session.id}
@@ -319,6 +330,7 @@ export function TerminalRail({
                   ' hvir-row'
                 }
                 data-terminal-dormant={session.dormant ? 'true' : undefined}
+                data-persistent-state={session.persistence?.state}
                 role="listitem"
               >
                 <button
@@ -353,16 +365,16 @@ export function TerminalRail({
                       />
                     ) : null}
                   </span>
-                  {session.attention ? (
+                  {visibleAttention ? (
                     <span
-                      className={`terminal-attention-badge ${session.attention}`}
-                      aria-label={terminalAttentionLabel(session.attention)}
-                      title={terminalAttentionLabel(session.attention)}
+                      className={`terminal-attention-badge ${visibleAttention}`}
+                      aria-label={terminalAttentionLabel(visibleAttention)}
+                      title={terminalAttentionLabel(visibleAttention)}
                     >
-                      {session.attention === 'bell' ? (
+                      {visibleAttention === 'bell' ? (
                         <TerminalBellIcon />
                       ) : (
-                        terminalAttentionBadgeText(session.attention)
+                        terminalAttentionBadgeText(visibleAttention)
                       )}
                     </span>
                   ) : null}
@@ -386,8 +398,19 @@ export function TerminalRail({
                 <button
                   type="button"
                   className="terminal-close-button hvir-button"
-                  aria-label={`Close ${session.title}`}
-                  title="Close terminal"
+                  disabled={terminationPending}
+                  aria-label={
+                    session.persistence
+                      ? `Terminate ${session.title}`
+                      : `Close ${session.title}`
+                  }
+                  title={
+                    terminationPending
+                      ? 'Termination pending; select terminal to retry or forget'
+                      : session.persistence
+                        ? 'Terminate remote SSH terminal'
+                        : 'Close terminal'
+                  }
                   onClick={() => onCloseSession(session.id)}
                 >
                   ×

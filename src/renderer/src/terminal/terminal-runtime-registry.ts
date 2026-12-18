@@ -7,6 +7,13 @@ import type { SessionsTerminalSurfaceRequest } from '../sessions/sessions-termin
 
 export class TerminalRuntimeRegistry {
   private readonly runtimes = new Map<string, TerminalRuntime>()
+  private readonly runtimeWaiters = new Map<
+    string,
+    Set<{
+      readonly resolve: (runtime: TerminalRuntime) => void
+      readonly reject: (reason: Error) => void
+    }>
+  >()
   private eventRouter?: TerminalEventRouter
   private readonly startAdmission = new TerminalStartAdmission(2)
 
@@ -33,7 +40,51 @@ export class TerminalRuntimeRegistry {
       (hostId, signal) => this.startAdmission.acquire(hostId, signal),
     )
     this.runtimes.set(options.sessionId, runtime)
+    const waiters = this.runtimeWaiters.get(options.sessionId)
+    if (waiters) {
+      this.runtimeWaiters.delete(options.sessionId)
+      for (const waiter of waiters) waiter.resolve(runtime)
+    }
     return runtime
+  }
+
+  waitForRuntime(id: string, signal?: AbortSignal): Promise<TerminalRuntime> {
+    const existing = this.runtimes.get(id)
+    if (existing) return Promise.resolve(existing)
+    if (signal?.aborted) {
+      return Promise.reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error('Terminal runtime wait cancelled'),
+      )
+    }
+    return new Promise<TerminalRuntime>((resolve, reject) => {
+      const waiters = this.runtimeWaiters.get(id) ?? new Set()
+      const cleanup = (): void => signal?.removeEventListener('abort', onAbort)
+      const waiter = {
+        resolve: (runtime: TerminalRuntime) => {
+          cleanup()
+          resolve(runtime)
+        },
+        reject: (reason: Error) => {
+          cleanup()
+          reject(reason)
+        },
+      }
+      const onAbort = (): void => {
+        waiters.delete(waiter)
+        if (waiters.size === 0) this.runtimeWaiters.delete(id)
+        cleanup()
+        reject(
+          signal?.reason instanceof Error
+            ? signal.reason
+            : new Error('Terminal runtime wait cancelled'),
+        )
+      }
+      waiters.add(waiter)
+      this.runtimeWaiters.set(id, waiters)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   disposeSession(id: string): string | undefined {
@@ -43,6 +94,17 @@ export class TerminalRuntimeRegistry {
     const pendingReplacementId = runtime.cancelPendingReplacement()
     runtime.dispose()
     return pendingReplacementId
+  }
+
+  detachSession(id: string): void {
+    const runtime = this.runtimes.get(id)
+    if (!runtime) return
+    this.runtimes.delete(id)
+    runtime.detachOnly()
+  }
+
+  reattachSession(id: string, allowDemandContainer = false) {
+    return this.runtimes.get(id)?.reattach(allowDemandContainer)
   }
 
   disposeMissingWorkspaces(roots: readonly HostPath[]): void {
@@ -94,6 +156,12 @@ export class TerminalRuntimeRegistry {
   }
 
   private disposeRendererResources(): void {
+    for (const waiters of this.runtimeWaiters.values()) {
+      for (const waiter of waiters) {
+        waiter.reject(new Error('Terminal runtime registry was disposed'))
+      }
+    }
+    this.runtimeWaiters.clear()
     this.runtimes.clear()
     this.eventRouter?.dispose()
     this.eventRouter = undefined

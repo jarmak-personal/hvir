@@ -59,6 +59,10 @@ export type SessionsReasonCode =
   | 'stopped'
   | 'recovery-unavailable'
   | 'transport-unavailable'
+  | 'remote-state-unknown'
+  | 'termination-pending'
+  | 'confirmed-loss'
+  | 'attaching'
 
 export type SessionsUsageReasonCode =
   | 'not-live'
@@ -247,6 +251,8 @@ export type SessionsPersistenceState =
 /** Opaque persistent SSH state summary for Sessions projection; never carries raw targets. */
 export interface SessionsPersistenceSummary {
   readonly state: SessionsPersistenceState
+  readonly exitCode?: number
+  readonly signal?: string
 }
 
 /** Main-safe facts before renderer runtime/attention state is joined. */
@@ -325,6 +331,41 @@ export type SessionsTerminalResolutionResponse =
   | {
       readonly outcome: 'unavailable'
       readonly reason: SessionsOpenUnavailableReason
+    }
+
+export type SessionsPersistentAction = 'reconnect' | 'interact' | 'terminate' | 'abandon'
+
+export interface SessionsPersistentActionRequest extends SessionsDemandRequest {
+  readonly sourceRevision: number
+  readonly handle: SessionsTerminalHandle
+  readonly projectId: SessionsProjectHandle
+  readonly workspaceId: SessionsWorkspaceHandle
+  readonly workspaceQualifier: SessionsWorkspaceQualifier
+  readonly action: SessionsPersistentAction
+}
+
+export type SessionsPersistentActionUnavailableReason =
+  | SessionsOpenUnavailableReason
+  | 'not-persistent'
+  | 'termination-pending'
+  | 'confirmed-loss'
+  | 'action-unavailable'
+
+/** Opaque main-admitted resolution or termination outcome for persistent SSH rows. */
+export type SessionsPersistentActionResponse =
+  | {
+      readonly outcome: 'resolved'
+      readonly handle: SessionsTerminalHandle
+      readonly workspaceQualifier: SessionsWorkspaceQualifier
+      readonly workspaceRuntimeId: SessionsWorkspaceRuntimeId
+      readonly hostId: string
+      readonly persistence: SessionsPersistenceSummary
+    }
+  | { readonly outcome: 'terminated' | 'already-absent' | 'abandoned' }
+  | { readonly outcome: 'termination-pending'; readonly message?: string }
+  | {
+      readonly outcome: 'unavailable'
+      readonly reason: SessionsPersistentActionUnavailableReason
     }
 
 export type SessionsLifecycle =

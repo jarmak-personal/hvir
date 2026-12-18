@@ -14,17 +14,34 @@ export function SessionsOverviewCard({
   row,
   group,
   opening,
+  pendingAction,
+  confirmAbandon,
   onOpen,
   onInteract,
+  onReconnect,
+  onRetryTermination,
+  onTerminateRemote,
+  onRequestAbandon,
+  onConfirmAbandon,
+  onCancelAbandon,
 }: {
   readonly row: SessionsProjectionRow
   readonly group: SessionsOverviewGroup
   readonly opening: boolean
+  readonly pendingAction?: 'reconnect' | 'interact' | 'terminate' | 'abandon'
+  readonly confirmAbandon?: boolean
   readonly onOpen?: () => void
   readonly onInteract?: () => void
+  readonly onReconnect?: () => void
+  readonly onRetryTermination?: () => void
+  readonly onTerminateRemote?: () => void
+  readonly onRequestAbandon?: () => void
+  readonly onConfirmAbandon?: () => void
+  readonly onCancelAbandon?: () => void
 }): ReactElement {
   const presentation = sessionsOverviewCardFacts(row)
   const identity = sessionsOverviewCardIdentity(row, group)
+  const busy = opening || pendingAction !== undefined
   return (
     <>
       <header>
@@ -51,21 +68,99 @@ export function SessionsOverviewCard({
           ))}
         </dl>
         <div className="session-card-actions">
-          {onInteract ? (
-            <button type="button" onClick={onInteract} className="hvir-button">
-              Interact
-            </button>
-          ) : null}
-          {onOpen ? (
-            <button
-              type="button"
-              disabled={opening}
-              onClick={onOpen}
-              className="hvir-button"
-            >
-              {opening ? 'Opening…' : 'Open'}
-            </button>
-          ) : null}
+          {confirmAbandon && onConfirmAbandon ? (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onConfirmAbandon}
+                className="hvir-button"
+              >
+                {pendingAction === 'abandon' ? 'Forgetting…' : 'Confirm forget'}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onCancelAbandon}
+                className="hvir-button"
+              >
+                Cancel
+              </button>
+            </>
+          ) : (
+            <>
+              {onInteract ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onInteract}
+                  className="hvir-button"
+                >
+                  {pendingAction === 'interact' ? 'Attaching…' : 'Interact'}
+                </button>
+              ) : null}
+              {onReconnect ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onReconnect}
+                  className="hvir-button"
+                >
+                  {pendingAction === 'reconnect'
+                    ? row.connectionState === 'connected'
+                      ? 'Reattaching…'
+                      : 'Reconnecting…'
+                    : row.connectionState === 'connected'
+                      ? 'Reattach'
+                      : 'Reconnect'}
+                </button>
+              ) : null}
+              {onRetryTermination ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onRetryTermination}
+                  className="hvir-button"
+                >
+                  {pendingAction === 'terminate'
+                    ? 'Terminating…'
+                    : row.connectionState === 'connected'
+                      ? 'Retry termination'
+                      : 'Reconnect & terminate'}
+                </button>
+              ) : null}
+              {onTerminateRemote ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onTerminateRemote}
+                  className="hvir-button"
+                >
+                  {pendingAction === 'terminate' ? 'Terminating…' : 'Terminate remote'}
+                </button>
+              ) : null}
+              {onRequestAbandon ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onRequestAbandon}
+                  className="hvir-button"
+                >
+                  Forget from hvir
+                </button>
+              ) : null}
+              {onOpen ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onOpen}
+                  className="hvir-button"
+                >
+                  {opening ? 'Opening…' : 'Open'}
+                </button>
+              ) : null}
+            </>
+          )}
         </div>
       </footer>
     </>

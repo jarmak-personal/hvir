@@ -48,7 +48,13 @@ export function useTerminalPaneController(
 
   useLayoutEffect(
     () => runtime.synchronizeLifecycle(),
-    [options.connectionState, options.presentation, runtime],
+    [
+      options.connectionState,
+      options.presentation,
+      options.persistence?.state,
+      options.persistentDemanded,
+      runtime,
+    ],
   )
 
   useEffect(() => {
@@ -68,6 +74,7 @@ export function useTerminalPaneController(
     containerRef,
     ...snapshot,
     ...paneEventSnapshot,
+    reattach: () => runtime.reattach(),
     restart: () => runtime.restart(),
     startFresh: () => runtime.startFresh(),
     previousSemanticRegion: () => interactions.navigate('previous'),

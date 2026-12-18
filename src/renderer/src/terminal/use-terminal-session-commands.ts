@@ -7,9 +7,15 @@ import type {
   HarnessProfileId,
   HarnessProfileProbe,
   HarnessProviderDescriptor,
+  HostConnectionState,
   HostPath,
   TerminalIdentityStatus,
 } from '../../../shared'
+import {
+  isConfirmedPersistentLossState,
+  isProtectedPersistentSshState,
+  persistentSshStatusLabel,
+} from './persistent-ssh-policy'
 import { profileProbe } from './terminal-probe-policy'
 import { terminalForkAvailability } from './terminal-fork-policy'
 import type { FreshTerminalStart } from './terminal-runtime-options'
@@ -25,6 +31,7 @@ import {
 
 export function useTerminalSessionCommands({
   available,
+  connectionState = 'connected',
   workspaceRoot,
   profiles,
   providers,
@@ -37,9 +44,11 @@ export function useTerminalSessionCommands({
   focusAttention,
   forgetAttention,
   runtimes,
+  onConnectHost,
   onError,
 }: {
   readonly available: boolean
+  readonly connectionState?: HostConnectionState
   readonly workspaceRoot: HostPath
   readonly profiles: readonly HarnessProfile[]
   readonly providers: readonly HarnessProviderDescriptor[]
@@ -52,10 +61,11 @@ export function useTerminalSessionCommands({
   readonly focusAttention: (id: string) => void
   readonly forgetAttention: (id: string) => void
   readonly runtimes: TerminalRuntimeRegistry
+  readonly onConnectHost?: (hostId: string) => Promise<void>
   readonly onError: (message: string) => void
 }) {
   useEffect(() => {
-    const dispose = window.hvir.on('terminal:name-changed', (name) => {
+    const disposeName = window.hvir.on('terminal:name-changed', (name) => {
       if (!hostPathEquals(name.root, workspaceRoot)) return
       const current = modelRef.current.sessions.find((session) => session.id === name.id)
       if (!current || (name.nameRevision ?? 0) <= (current.nameRevision ?? 0)) return
@@ -68,10 +78,43 @@ export function useTerminalSessionCommands({
         },
       })
     })
+    const disposePersistence = window.hvir.on('terminal:persistence-changed', (event) => {
+      if (!hostPathEquals(event.root, workspaceRoot)) return
+      const current = modelRef.current.sessions.find((session) => session.id === event.id)
+      if (!current) return
+      if (!event.persistence) {
+        if (current.persistence) {
+          forgetAttention(event.id)
+          runtimes.detachSession(event.id)
+          send({ type: 'session-closed', id: event.id })
+        }
+        return
+      }
+      const nextStatus = persistentSshStatusLabel(event.persistence, {
+        attached: runtimes.isSessionLive(event.id),
+        attaching: runtimes.sessionSnapshot(event.id)?.attaching === true,
+        connectionState,
+      })
+      send({
+        type: 'session-updated',
+        session: {
+          ...current,
+          persistence: event.persistence,
+          status:
+            event.persistence.state === 'live' && runtimes.isSessionLive(event.id)
+              ? current.status
+              : nextStatus,
+          ...(event.persistence.state !== 'live' && current.attention === 'working'
+            ? { attention: undefined }
+            : {}),
+        },
+      })
+    })
     return () => {
-      void dispose()
+      void disposeName()
+      void disposePersistence()
     }
-  }, [modelRef, send, workspaceRoot])
+  }, [connectionState, forgetAttention, modelRef, runtimes, send, workspaceRoot])
   const launch = (
     profile: HarnessProfile,
     provider: HarnessProviderDescriptor,
@@ -304,10 +347,63 @@ export function useTerminalSessionCommands({
       })
     },
     moveToOtherPane: (id: string) => send({ type: 'session-moved', id }),
+    reconnectSession: async (id: string) => {
+      const session = modelRef.current.sessions.find((candidate) => candidate.id === id)
+      if (!session || session.persistence?.state === 'termination-pending') return
+      try {
+        if (connectionState !== 'connected' && onConnectHost) {
+          await onConnectHost(workspaceRoot.hostId)
+        }
+        send({ type: 'session-focused', id })
+        await runtimes.reattachSession(id)
+      } catch (reason) {
+        onError(reason instanceof Error ? reason.message : String(reason))
+      }
+    },
+    retryTermination: async (id: string) => {
+      const session = modelRef.current.sessions.find((candidate) => candidate.id === id)
+      if (!session?.persistence) return
+      try {
+        if (connectionState !== 'connected' && onConnectHost) {
+          await onConnectHost(workspaceRoot.hostId)
+        }
+        const result = await window.hvir.invoke('terminal:terminate-persistent', {
+          id,
+          workspaceRoot,
+        })
+        if (result.outcome === 'terminated' || result.outcome === 'already-absent') {
+          forgetAttention(id)
+          runtimes.detachSession(id)
+          send({ type: 'session-closed', id })
+        } else {
+          send({
+            type: 'session-updated',
+            session: {
+              ...session,
+              persistence: { state: 'termination-pending' },
+              status: result.message ?? 'Termination pending · remote state unconfirmed',
+              attention: undefined,
+            },
+          })
+        }
+      } catch (reason) {
+        onError(reason instanceof Error ? reason.message : String(reason))
+      }
+    },
+    abandonSession: async (id: string) => {
+      try {
+        await window.hvir.invoke('terminal:abandon-persistent', { id })
+        forgetAttention(id)
+        runtimes.detachSession(id)
+        send({ type: 'session-closed', id })
+      } catch (reason) {
+        onError(reason instanceof Error ? reason.message : String(reason))
+      }
+    },
     close: (id: string) => {
-      forgetAttention(id)
       const session = modelRef.current.sessions.find((candidate) => candidate.id === id)
       if (session?.forkRequest) {
+        forgetAttention(id)
         failForkStart(id, 'The pending sibling was closed before launch completed.')
         return
       }
@@ -320,6 +416,68 @@ export function useTerminalSessionCommands({
           'The source terminal was closed before the fork completed.',
         )
       }
+      if (
+        session?.persistence &&
+        isProtectedPersistentSshState(session.persistence.state) &&
+        !isConfirmedPersistentLossState(session.persistence.state)
+      ) {
+        forgetAttention(id)
+        runtimes.detachSession(id)
+        send({
+          type: 'session-updated',
+          session: {
+            ...session,
+            persistence: { state: 'termination-pending' },
+            status: 'Terminating remote session…',
+            attention: undefined,
+          },
+        })
+        void window.hvir
+          .invoke('terminal:terminate-persistent', { id, workspaceRoot })
+          .then(
+            (result) => {
+              if (
+                result.outcome === 'terminated' ||
+                result.outcome === 'already-absent'
+              ) {
+                send({ type: 'session-closed', id })
+                return
+              }
+              const latest = modelRef.current.sessions.find(
+                (candidate) => candidate.id === id,
+              )
+              if (!latest) return
+              send({
+                type: 'session-updated',
+                session: {
+                  ...latest,
+                  persistence: { state: 'termination-pending' },
+                  status:
+                    result.message ?? 'Termination pending · remote state unconfirmed',
+                  attention: undefined,
+                },
+              })
+            },
+            (reason: unknown) => {
+              const latest = modelRef.current.sessions.find(
+                (candidate) => candidate.id === id,
+              )
+              if (!latest) return
+              send({
+                type: 'session-updated',
+                session: {
+                  ...latest,
+                  persistence: { state: 'termination-pending' },
+                  status: 'Termination pending · remote state unconfirmed',
+                  attention: undefined,
+                },
+              })
+              onError(reason instanceof Error ? reason.message : String(reason))
+            },
+          )
+        return
+      }
+      forgetAttention(id)
       const pendingReplacementId = runtimes.disposeSession(id)
       if (pendingReplacementId) {
         void window.hvir

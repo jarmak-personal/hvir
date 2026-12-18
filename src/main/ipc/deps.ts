@@ -176,7 +176,7 @@ export interface IpcDeps extends IpcRouterAuthorityPort {
   readonly terminalSessions: TerminalSessionStore
   readonly sessionsObservation: Pick<
     SessionsObservationPort,
-    'acquire' | 'snapshot' | 'release' | 'resolveOpen'
+    'acquire' | 'snapshot' | 'release' | 'resolveOpen' | 'resolvePersistentAction'
   >
   readonly terminalMoves: Pick<TerminalWorkspaceMoveCoordinator, 'plan' | 'move'>
   readonly harnessProfiles: HarnessProfileStoreContract
