@@ -17,6 +17,7 @@ import {
   CAPTURE_BEGIN_MARKER,
   META_LINE_PREFIX,
   REFRESH_DONE_MARKER,
+  TMUX_FIELD_SEP,
 } from './ssh-tmux-commands'
 import {
   boundCapturedScrollback,
@@ -126,9 +127,9 @@ export function collectAtomicCaptureStream(
           const afterMeta = headerText.slice(metaEnd + 1)
           const beginSentinel = `${CAPTURE_BEGIN_MARKER}\n`
           if (afterMeta.startsWith(beginSentinel)) {
-            const parsedMeta = parseMetadataFields(
-              headerText.slice(metaIndex + META_LINE_PREFIX.length, metaEnd).split('\t'),
-            )
+            const rawMeta = headerText.slice(metaIndex + META_LINE_PREFIX.length, metaEnd)
+            const sep = rawMeta.includes(TMUX_FIELD_SEP) ? TMUX_FIELD_SEP : '\t'
+            const parsedMeta = parseMetadataFields(rawMeta.split(sep), sep)
             if (parsedMeta) {
               metadata = parsedMeta
               headerPhase = false

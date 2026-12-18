@@ -62,15 +62,17 @@ describe('real-host SSH workflow', () => {
     expect(acceptance?.env).toMatchObject({
       HVIR_REAL_SSH_HOST: '${{ secrets.HVIR_REAL_SSH_HOST }}',
       HVIR_REAL_SSH_HOST_KEY: '${{ secrets.HVIR_REAL_SSH_HOST_KEY }}',
-      HVIR_REAL_SSH_PRIVATE_KEY:
-        '${{ secrets.HVIR_REAL_SSH_PRIVATE_KEY }}',
+      HVIR_REAL_SSH_PRIVATE_KEY: '${{ secrets.HVIR_REAL_SSH_PRIVATE_KEY }}',
     })
+    expect(acceptance?.env).not.toHaveProperty('HVIR_REAL_SSH_CAPABILITIES')
+    expect(acceptance?.env).not.toHaveProperty('HVIR_REAL_SSH_DISPOSABLE_HOST')
+    expect(acceptance?.env).not.toHaveProperty('HVIR_REAL_SSH_OUTAGE_MS')
+    expect(acceptance).toMatchObject({ 'timeout-minutes': 20 })
     const exercise = acceptance?.steps.find(
       (step) => step.run === 'npm run acceptance:ssh:real-host',
     )
     expect(exercise?.env).toEqual({
-      HVIR_REAL_SSH_ARTIFACT_DIR:
-        '${{ runner.temp }}/hvir-real-host-ssh',
+      HVIR_REAL_SSH_ARTIFACT_DIR: '${{ runner.temp }}/hvir-real-host-ssh',
     })
     const upload = acceptance?.steps.find(
       (step) => step.uses === 'actions/upload-artifact@v7',

@@ -208,6 +208,9 @@ describe('ssh-tmux-commands and ssh-tmux-parsers', () => {
     expect(createScript).toContain('remain-on-exit on')
     expect(createScript).toContain('update-environment ""')
     expect(createScript).toContain(
+      `pane-died "if-shell -t $hvir_sid -F '#{!=:#{session_attached},0}' 'detach-client -s $hvir_sid'"`,
+    )
+    expect(createScript).toContain(
       tmuxSessionNameForLaunchOp(spec.ownerLineage, spec.launchOperationId),
     )
   })
@@ -419,6 +422,79 @@ describe('ssh-tmux-commands and ssh-tmux-parsers', () => {
         false,
       ),
     ).toEqual({ status: 'mismatch' })
+  })
+
+  it('uses printable pipe-delimited tmux fields and preserves pipes inside pane titles', () => {
+    const spec = baseSpec()
+    const target = baseTarget()
+    const createScript = buildCreateScript(ENDPOINT, spec, { cols: 80, rows: 24 })
+    expect(createScript).toContain('#{pid}|#{start_time}|#{session_id}|#{pane_id}|')
+    expect(createScript).not.toContain('#{pid}\t#{start_time}')
+
+    const created = parseCreateOutput(
+      {
+        code: 0,
+        signal: null,
+        stderr: '',
+        stdout: `HVIR_CREATED\t4321|1700000123|$0|%0|4325|${spec.ownerLineage}|${spec.terminalId}|${spec.launchOperationId}|${spec.incarnation}\n`,
+      },
+      spec,
+    )
+    expect(created).toEqual({
+      status: 'created',
+      identity: {
+        hostId: HOST,
+        serverPid: 4321,
+        serverStartTime: 1700000123,
+        sessionId: '$0',
+        paneId: '%0',
+        panePid: 4325,
+        ownerLineage: spec.ownerLineage,
+        terminalId: spec.terminalId,
+        launchOperationId: spec.launchOperationId,
+        incarnation: spec.incarnation,
+      },
+    })
+
+    const queried = parseQueryExactOutput(
+      {
+        code: 0,
+        signal: null,
+        stderr: '',
+        stdout: [
+          `HVIR_SRV:${target.serverPid}:${target.serverStartTime}`,
+          `HVIR_PANE\t${target.serverPid}|${target.serverStartTime}|${target.sessionId}|${target.paneId}|4325|${target.ownerLineage}|${target.terminalId}|op-001|${target.incarnation}|15|5000|0|120|36|0|||Claude | repo | main`,
+          'HVIR_QUERY_DONE:ok',
+        ].join('\n'),
+      },
+      target,
+    )
+    expect(queried).toEqual({
+      status: 'live',
+      metadata: {
+        paneDead: false,
+        alternateScreen: false,
+        cols: 120,
+        rows: 36,
+        historySize: 15,
+        historyLimit: 5000,
+        title: 'Claude | repo | main',
+      },
+    })
+
+    const captured = parseAtomicCaptureOutput(
+      {
+        code: 0,
+        signal: null,
+        stderr: '',
+        stdout: `${META_LINE_PREFIX}2|5000|0|100|30|0|||build | test | ok\n${CAPTURE_BEGIN_MARKER}\nline1\n${REFRESH_DONE_MARKER}\n`,
+      },
+      false,
+    )
+    expect(captured.status).toBe('ok')
+    if (captured.status === 'ok') {
+      expect(captured.metadata.title).toBe('build | test | ok')
+    }
   })
 
   it('classifies nonzero if-shell can’t-find-session and can’t-find-pane exits accurately in terminateExact script', async () => {

@@ -27,7 +27,14 @@ export const ATTACH_MISMATCH_MARKER = '__HVIR_ATTACH_MISMATCH__'
 export const CAPTURE_MISMATCH_MARKER = '__HVIR_CAPTURE_MISMATCH__'
 export const CAPTURE_BEGIN_MARKER = 'HVIR_CAPTURE_BEGIN'
 export const REFRESH_DONE_MARKER = 'HVIR_REFRESH_DONE'
-export const META_LINE_PREFIX = 'HVIR_META\t'
+/**
+ * Printable ASCII delimiter for tmux format strings.
+ * tmux 3.5a sanitizes literal tabs (`\t`) to `_` under non-UTF-8 SSH `C`
+ * locales (such as non-interactive macOS `sshd`); `|` is always preserved
+ * verbatim and cannot appear in any validated identity or numeric field.
+ */
+export const TMUX_FIELD_SEP = '|'
+export const META_LINE_PREFIX = `HVIR_META${TMUX_FIELD_SEP}`
 
 export interface ResolvedTmuxEndpoint {
   readonly tmuxPath: string
@@ -294,10 +301,19 @@ function serverConfigChain(defaultTerminal: 'tmux-256color' | 'xterm-256color'):
   ].join(' ; ')
 }
 
-const IDENTITY_LIST_FORMAT =
-  '#{pid}\t#{start_time}\t#{session_id}\t#{pane_id}\t#{pane_pid}\t#{@hvir_owner_lineage}\t#{@hvir_session_id}\t#{@hvir_launch_op}\t#{@hvir_incarnation}'
+const IDENTITY_LIST_FORMAT = [
+  '#{pid}',
+  '#{start_time}',
+  '#{session_id}',
+  '#{pane_id}',
+  '#{pane_pid}',
+  '#{@hvir_owner_lineage}',
+  '#{@hvir_session_id}',
+  '#{@hvir_launch_op}',
+  '#{@hvir_incarnation}',
+].join(TMUX_FIELD_SEP)
 
-const TAGGED_IDENTITY_LIST_FORMAT = `#{@hvir_owner_lineage}:#{@hvir_launch_op}\t${IDENTITY_LIST_FORMAT}`
+const TAGGED_IDENTITY_LIST_FORMAT = `#{@hvir_owner_lineage}:#{@hvir_launch_op}${TMUX_FIELD_SEP}${IDENTITY_LIST_FORMAT}`
 
 export function buildCreateScript(
   endpoint: ResolvedTmuxEndpoint,
@@ -311,13 +327,13 @@ export function buildCreateScript(
   )
   const paneCommand = buildPaneShellCommand(spec)
   const cfgChain = serverConfigChain(endpoint.defaultTerminal)
-  const opPrefix = `${spec.ownerLineage}:${spec.launchOperationId}\t`
+  const opPrefix = `${spec.ownerLineage}:${spec.launchOperationId}${TMUX_FIELD_SEP}`
   return [
     namespaceCheckSnippet(true),
     `if [ ! -d ${quoteSshArgument(spec.cwd.path)} ]; then printf "HVIR_ERR:cwd-missing\\n"; exit 0; fi`,
     'hvir_find_existing() {',
     `  ${tmux} list-panes -a -F ${quoteSshArgument(TAGGED_IDENTITY_LIST_FORMAT)} 2>/dev/null | while IFS= read -r line; do`,
-    `    case "$line" in ${quoteSshArgument(opPrefix)}*) printf "HVIR_EXISTING\\t%s\\n" "\${line#*	}" ;; esac`,
+    `    case "$line" in ${quoteSshArgument(opPrefix)}*) printf "HVIR_EXISTING\\t%s\\n" "\${line#*${TMUX_FIELD_SEP}}" ;; esac`,
     '  done',
     '}',
     'hvir_found=$(hvir_find_existing)',
@@ -325,9 +341,9 @@ export function buildCreateScript(
     `hvir_created=$(${tmux} start-server \\; if-shell -F '#{!=:#{@hvir_server_configured},1}' ${quoteSshArgument(cfgChain)} '' \\; new-session -d -s ${quoteSshArgument(sessionName)} -c / -x ${dims.cols} -y ${dims.rows} ${quoteSshArgument(paneCommand)} \\; set-option -t ${quoteSshArgument(sessionName)} @hvir_owner_lineage ${quoteSshArgument(spec.ownerLineage)} \\; set-option -t ${quoteSshArgument(sessionName)} @hvir_session_id ${quoteSshArgument(spec.terminalId)} \\; set-option -t ${quoteSshArgument(sessionName)} @hvir_launch_op ${quoteSshArgument(spec.launchOperationId)} \\; set-option -t ${quoteSshArgument(sessionName)} @hvir_incarnation ${quoteSshArgument(spec.incarnation)} \\; display-message -t ${quoteSshArgument(sessionName)} -p ${quoteSshArgument(IDENTITY_LIST_FORMAT)} 2>&1)`,
     'hvir_rc=$?',
     'if [ "$hvir_rc" -eq 0 ]; then',
-    '  hvir_sid=$(printf "%s" "$hvir_created" | cut -f3)',
+    `  hvir_sid=$(printf "%s" "$hvir_created" | cut -d'${TMUX_FIELD_SEP}' -f3)`,
     '  case "$hvir_sid" in',
-    `    \\$[0-9]*) ${tmux} set-hook -t "$hvir_sid" pane-died "detach-client -s $hvir_sid" >/dev/null 2>&1 || true ;;`,
+    `    \\$[0-9]*) ${tmux} set-hook -t "$hvir_sid" pane-died "if-shell -t $hvir_sid -F '#{!=:#{session_attached},0}' 'detach-client -s $hvir_sid'" >/dev/null 2>&1 || true ;;`,
     '  esac',
     '  printf "HVIR_CREATED\\t%s\\n" "$hvir_created"',
     '  exit 0',
@@ -338,8 +354,26 @@ export function buildCreateScript(
   ].join('\n')
 }
 
-const QUERY_PANE_FORMAT =
-  '#{pid}\t#{start_time}\t#{session_id}\t#{pane_id}\t#{pane_pid}\t#{@hvir_owner_lineage}\t#{@hvir_session_id}\t#{@hvir_launch_op}\t#{@hvir_incarnation}\t#{history_size}\t#{history_limit}\t#{alternate_on}\t#{pane_width}\t#{pane_height}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{pane_title}'
+const QUERY_PANE_FORMAT = [
+  '#{pid}',
+  '#{start_time}',
+  '#{session_id}',
+  '#{pane_id}',
+  '#{pane_pid}',
+  '#{@hvir_owner_lineage}',
+  '#{@hvir_session_id}',
+  '#{@hvir_launch_op}',
+  '#{@hvir_incarnation}',
+  '#{history_size}',
+  '#{history_limit}',
+  '#{alternate_on}',
+  '#{pane_width}',
+  '#{pane_height}',
+  '#{pane_dead}',
+  '#{pane_dead_status}',
+  '#{pane_dead_signal}',
+  '#{pane_title}',
+].join(TMUX_FIELD_SEP)
 
 export function buildQueryByLaunchOpScript(
   endpoint: ResolvedTmuxEndpoint,
@@ -417,8 +451,18 @@ export function buildAtomicCaptureAndRefreshScript(
   assertSafeClientTty(clientTty)
   const tmux = runTmuxVar(endpoint)
   const cond = buildIncarnationCondition(target)
-  const metaFmt =
-    'HVIR_META\t#{history_size}\t#{history_limit}\t#{alternate_on}\t#{pane_width}\t#{pane_height}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{pane_title}'
+  const metaFmt = [
+    'HVIR_META',
+    '#{history_size}',
+    '#{history_limit}',
+    '#{alternate_on}',
+    '#{pane_width}',
+    '#{pane_height}',
+    '#{pane_dead}',
+    '#{pane_dead_status}',
+    '#{pane_dead_signal}',
+    '#{pane_title}',
+  ].join(TMUX_FIELD_SEP)
   const captureChain = [
     `display-message -t ${target.paneId} -p "${metaFmt}"`,
     `display-message -p "${CAPTURE_BEGIN_MARKER}"`,

@@ -3,18 +3,11 @@ import { readFile } from 'node:fs/promises'
 import type { Duplex } from 'node:stream'
 
 import {
-  asHarnessProviderId,
-  contextStatusHarnessSnapshot,
   hostPath,
   joinHostPath,
   type Disposer,
   type HostPath,
 } from '../src/shared/index.ts'
-import {
-  plainShellProvider,
-  type HarnessProvider,
-  type HarnessTelemetryContext,
-} from '../src/main/harness/harness-provider.ts'
 import type {
   ExecStreamHandle,
   ProjectHost,
@@ -26,40 +19,35 @@ import {
 } from '../src/main/project-host/ssh-identity-source.ts'
 import { PtySupervisor } from '../src/main/pty/pty-supervisor.ts'
 import {
-  REAL_HOST_SSH_PHASES,
+  verifyLoopbackStream,
+  verifyPtyAndProviderObservation,
+  verifyTransportCapacity,
+} from './real-host-ssh-base-exercises.mts'
+import {
+  REAL_HOST_SSH_BASE_PHASES,
   createRealHostSshFailureEvidence,
+  initialPersistenceEvidence,
   readRealHostSshConfiguration,
   writeRealHostSshFailureEvidence,
+  writeRealHostSshResultEvidence,
   type RealHostSshConfiguration,
   type RealHostSshFailureEvidence,
   type RealHostSshFailureReason,
+  type RealHostSshPersistenceEvidence,
   type RealHostSshPhase,
   type RealHostSshResourceEvidence,
+  type RealHostSshScenarioOutcome,
 } from './real-host-ssh-contract.mts'
+import {
+  runOptedInPersistenceSuite,
+  runSigkillChildMode,
+} from './real-host-ssh-persistence.mts'
+import {
+  RealHostCleanupBlockedError,
+  RealHostPrerequisiteRefusedError,
+} from './real-host-ssh-persistence-helpers.mts'
 
 const OPERATION_TIMEOUT_MS = 15_000
-const OWNER_ID = 1
-const PTY_MARKER = 'HVIR_REAL_HOST_PTY_OK'
-const PROVIDER_MARKER = 'HVIR_REAL_HOST_PROVIDER_OBSERVER_OK'
-const HTTP_STATUS = 'HTTP/1.1 204 No Content'
-const LOOPBACK_SERVER = String.raw`
-import socket
-
-server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", 0))
-server.listen(1)
-server.settimeout(15)
-print("PORT %d" % server.getsockname()[1], flush=True)
-try:
-    connection, _ = server.accept()
-    connection.settimeout(5)
-    connection.recv(4096)
-    connection.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-    connection.close()
-finally:
-    server.close()
-`.trim()
 
 interface MutableResources {
   rootRegistered: boolean
@@ -67,6 +55,7 @@ interface MutableResources {
   providerObserverActive: boolean
   loopbackActive: boolean
   streamCount: number
+  ownedPersistentSessionCount: number
 }
 
 interface AcceptanceState {
@@ -77,6 +66,8 @@ interface AcceptanceState {
   readonly resources: MutableResources
   readonly supervisor: PtySupervisor
   readonly capacityStreams: ExecStreamHandle[]
+  persistence: RealHostSshPersistenceEvidence
+  prerequisiteRefusedExpected: boolean
   stopWatch?: Disposer
   loopbackServer?: ExecStreamHandle
   loopbackSocket?: Duplex
@@ -146,6 +137,17 @@ async function main(): Promise<number> {
   }
 
   try {
+    if (process.argv.includes('--sigkill-child')) {
+      return await runSigkillChildMode({
+        configuration: configuration.value,
+        createHost: () =>
+          buildAcceptanceSshHost(
+            configuration.value,
+            inlinePrivateKey,
+            configuration.value.hasPassphrase ? passphrase : undefined,
+          ),
+      })
+    }
     return await runConfiguredAcceptance(
       configuration.value,
       inlinePrivateKey,
@@ -172,9 +174,12 @@ async function runConfiguredAcceptance(
       providerObserverActive: false,
       loopbackActive: false,
       streamCount: 0,
+      ownedPersistentSessionCount: 0,
     },
     supervisor: new PtySupervisor(),
     capacityStreams: [],
+    persistence: initialPersistenceEvidence(configuration.capabilities),
+    prerequisiteRefusedExpected: false,
   }
   let host: SshHost | undefined
   let failure: RealHostSshFailureEvidence | undefined
@@ -203,37 +208,9 @@ async function runConfiguredAcceptance(
       }
     })
 
-    host = new SshHost({
-      config: {
-        alias: configuration.alias,
-        hostname: configuration.hostname,
-        user: configuration.user,
-        port: configuration.port,
-        identityFiles: [],
-      },
-      identitySource: acceptanceIdentitySource(configuration, inlinePrivateKey),
-      trust: {
-        trustedHostKey: () => configuration.trustedHostKey,
-        rememberHostKey: () =>
-          Promise.reject(new Error('Real-host acceptance trust is pinned')),
-      },
-      prompter: {
-        prompt: (request) => {
-          if (request.kind === 'passphrase' && passphrase) {
-            return Promise.resolve([passphrase])
-          }
-          return Promise.resolve(undefined)
-        },
-      },
-      pollIntervalMs: 100,
-      watchdogIntervalMs: 500,
-      refreshPulseIntervalMs: 1_000,
-      slowScanIntervalMs: 100,
-      maxSlowScanIntervalMs: 500,
-      maxConcurrentExecs: 8,
-    })
+    host = buildAcceptanceSshHost(configuration, inlinePrivateKey, passphrase)
 
-    await exerciseRealHost(configuration, host, state)
+    await exerciseRealHost(configuration, host, state, inlinePrivateKey, passphrase)
   } catch (error) {
     failure = captureFailure(state, host, classifyFailure(state, error))
   } finally {
@@ -270,26 +247,69 @@ async function runConfiguredAcceptance(
     return 1
   }
 
-  if (
-    state.completed.map(({ phase }) => phase).join(',') !== REAL_HOST_SSH_PHASES.join(',')
-  ) {
+  const completedPhases = state.completed.map(({ phase }) => phase)
+  const expectedBase = REAL_HOST_SSH_BASE_PHASES
+  if (!expectedBase.every((phase) => completedPhases.includes(phase))) {
     const incomplete = captureFailure(state, host, 'incomplete')
     await retainFailureEvidence(incomplete)
     console.error(`[real-host:ssh] failed ${JSON.stringify(incomplete)}`)
     return 1
   }
-  console.log(
-    `[real-host:ssh] passed ${JSON.stringify({
-      schema: 1,
-      status: 'passed',
-      phases: state.completed.map(({ phase, durationMs }) => ({
-        phase,
-        durationMs: Math.round(durationMs),
-      })),
-      totalDurationMs: Math.round(performance.now() - state.startedAt),
-    })}`,
-  )
+  const resultPayload = {
+    schema: 1 as const,
+    status: state.prerequisiteRefusedExpected
+      ? ('prerequisite-refused' as const)
+      : ('passed' as const),
+    phases: state.completed.map(({ phase, durationMs }) => ({
+      phase,
+      durationMs: Math.round(durationMs),
+    })),
+    totalDurationMs: Math.round(performance.now() - state.startedAt),
+    persistence: state.persistence,
+  }
+  await writeRealHostSshResultEvidence(
+    process.env.HVIR_REAL_SSH_ARTIFACT_DIR,
+    resultPayload,
+  ).catch(() => undefined)
+  console.log(`[real-host:ssh] ${resultPayload.status} ${JSON.stringify(resultPayload)}`)
   return 0
+}
+
+function buildAcceptanceSshHost(
+  configuration: RealHostSshConfiguration,
+  inlinePrivateKey: Buffer | undefined,
+  passphrase: string | undefined,
+  override?: { readonly hostname: string; readonly port: number },
+): SshHost {
+  return new SshHost({
+    config: {
+      alias: configuration.alias,
+      hostname: override?.hostname ?? configuration.hostname,
+      user: configuration.user,
+      port: override?.port ?? configuration.port,
+      identityFiles: [],
+    },
+    identitySource: acceptanceIdentitySource(configuration, inlinePrivateKey),
+    trust: {
+      trustedHostKey: () => configuration.trustedHostKey,
+      rememberHostKey: () =>
+        Promise.reject(new Error('Real-host acceptance trust is pinned')),
+    },
+    prompter: {
+      prompt: (request) => {
+        if (request.kind === 'passphrase' && passphrase) {
+          return Promise.resolve([passphrase])
+        }
+        return Promise.resolve(undefined)
+      },
+    },
+    pollIntervalMs: 100,
+    watchdogIntervalMs: 500,
+    refreshPulseIntervalMs: 1_000,
+    slowScanIntervalMs: 100,
+    maxSlowScanIntervalMs: 500,
+    maxConcurrentExecs: 8,
+  })
 }
 
 function acceptanceIdentitySource(
@@ -333,6 +353,8 @@ async function exerciseRealHost(
   configuration: RealHostSshConfiguration,
   host: SshHost,
   state: AcceptanceState,
+  inlinePrivateKey: Buffer | undefined,
+  passphrase: string | undefined,
 ): Promise<void> {
   await runPhase(state, 'connected', () => withTimeout(host.connect()))
 
@@ -419,15 +441,15 @@ async function exerciseRealHost(
   })
 
   await runPhase(state, 'pty-provider-observation', async () => {
-    await verifyPtyAndProviderObservation(host, project, state)
+    await verifyPtyAndProviderObservation(host, project.root, state, withTimeout)
   })
 
   await runPhase(state, 'loopback-stream', async () => {
-    await verifyLoopbackStream(host, project, state)
+    await verifyLoopbackStream(host, project.root, state, withTimeout)
   })
 
   await runPhase(state, 'transport-capacity', async () => {
-    await verifyTransportCapacity(host, project, state)
+    await verifyTransportCapacity(host, project.root, state, withTimeout)
   })
 
   await runPhase(state, 'reconnected', async () => {
@@ -440,278 +462,38 @@ async function exerciseRealHost(
       throw new Error('Reconnect did not recover the registered project root')
     }
   })
-}
 
-async function verifyPtyAndProviderObservation(
-  host: SshHost,
-  project: DisposableRemoteProject,
-  state: AcceptanceState,
-): Promise<void> {
-  const provider = acceptanceProvider(state.resources)
-  const terminal = await withTimeout(
-    state.supervisor.spawn({
-      host,
-      provider,
-      cwd: project.root,
-      workspaceRoot: project.root,
-      ownerId: OWNER_ID,
-      sessionId: randomUUID(),
-      cols: 80,
-      rows: 24,
-    }),
-  )
-  let outputSuffix = ''
-  let disposeAttachment: Disposer = () => undefined
-  const output = new Promise<void>((resolve) => {
-    disposeAttachment = state.supervisor.attach(
-      terminal.id,
-      OWNER_ID,
-      {
-        onData: (chunk) => {
-          const combined = `${outputSuffix}${chunk}`
-          if (combined.includes(PTY_MARKER)) resolve()
-          outputSuffix = combined.slice(-(PTY_MARKER.length - 1))
-        },
-      },
-      terminal.ownerGeneration,
-    )
-  })
-  const telemetry = new Promise<void>((resolve) => {
-    const previous = disposeAttachment
-    const telemetryAttachment = state.supervisor.attach(
-      terminal.id,
-      OWNER_ID,
-      {
-        onTelemetry: (snapshot) => {
-          if (
-            snapshot?.source.providerId === provider.manifest.id &&
-            snapshot.facets.session.status === 'available'
-          ) {
-            resolve()
-          }
-        },
-      },
-      terminal.ownerGeneration,
-    )
-    disposeAttachment = async () => {
-      await previous()
-      await telemetryAttachment()
-    }
-  })
-  const exited = new Promise<void>((resolve, reject) => {
-    const stop = state.supervisor.onExit((info, exit) => {
-      if (info.id !== terminal.id) return
-      void stop()
-      if (exit.exitCode === 0) resolve()
-      else reject(new Error('Remote PTY exited unsuccessfully'))
-    })
-  })
-  void exited.catch(() => undefined)
-
-  try {
-    await withTimeout(telemetry)
-    state.supervisor.resize(terminal.id, OWNER_ID, 96, 30, terminal.ownerGeneration)
-    state.supervisor.write(
-      terminal.id,
-      OWNER_ID,
-      `printf '${PTY_MARKER}\\n'; exit\n`,
-      terminal.ownerGeneration,
-    )
-    await withTimeout(Promise.all([output, exited]))
-    if (state.supervisor.get(terminal.id)) {
-      throw new Error('Exited remote PTY remained supervised')
-    }
-  } finally {
-    await disposeAttachment()
-  }
-}
-
-function acceptanceProvider(resources: MutableResources): HarnessProvider {
-  const providerId = asHarnessProviderId('real-host-acceptance')
-  return {
-    ...plainShellProvider,
-    manifest: {
-      ...plainShellProvider.manifest,
-      id: providerId,
-      displayName: 'Real-host acceptance observer',
-      default: false,
-    },
-    sessionIdentity: 'preassigned',
-    telemetry: {
-      observe: (host, context) => observeProviderStream(host, context, resources),
-    },
-  }
-}
-
-async function observeProviderStream(
-  host: ProjectHost,
-  context: HarnessTelemetryContext,
-  resources: MutableResources,
-): Promise<Disposer> {
-  const handle = host.execStream(
-    'sh',
-    [
-      '-c',
-      `printf '${PROVIDER_MARKER}\\n'; cat >/dev/null`,
-      'hvir-real-host-provider-observer',
-    ],
-    { keepStdinOpen: true, signal: context.signal, cwd: context.cwd },
-  )
-  resources.streamCount++
-  resources.providerObserverActive = true
-  let suffix = ''
-  let settled = false
-  let disposed = false
-  const disposers: Disposer[] = []
-  const dispose = (): void => {
-    if (disposed) return
-    disposed = true
-    resources.providerObserverActive = false
-    resources.streamCount = Math.max(0, resources.streamCount - 1)
-    for (const stop of disposers.splice(0)) void stop()
-    void handle.end().catch(() => handle.dispose())
-  }
-  await new Promise<void>((resolve, reject) => {
-    const fail = (): void => {
-      if (settled) return
-      settled = true
-      dispose()
-      reject(new Error('Provider observer stream did not become ready'))
-    }
-    disposers.push(
-      handle.onStdout((chunk) => {
-        if (settled) return
-        const combined = `${suffix}${chunk}`
-        if (combined.includes(PROVIDER_MARKER)) {
-          settled = true
-          context.emit(
-            contextStatusHarnessSnapshot({
-              providerId: asHarnessProviderId('real-host-acceptance'),
-              provenance: 'Real-host SSH provider observation',
-              sessionId: context.sessionId,
-              context: { status: 'pending', reason: 'Observer stream available' },
-            }),
-          )
-          resolve()
+  if (configuration.capabilities.includes('persistence')) {
+    const outcome = await runOptedInPersistenceSuite({
+      configuration,
+      projectRoot: project.root,
+      createHost: (override) =>
+        buildAcceptanceSshHost(configuration, inlinePrivateKey, passphrase, override),
+      inlinePrivateKey,
+      passphrase,
+      runPhase: (phase, task) => runPhase(state, phase, task),
+      updatePersistence: (patch) => {
+        state.persistence = {
+          ...state.persistence,
+          ...patch,
+          scenarios: patch.scenarios ?? state.persistence.scenarios,
         }
-        suffix = combined.slice(-(PROVIDER_MARKER.length - 1))
-      }),
-      handle.onStderr(() => undefined),
-      handle.onError(fail),
-      handle.onExit(fail),
-    )
-    context.signal.addEventListener('abort', dispose, { once: true })
-    disposers.push(() => context.signal.removeEventListener('abort', dispose))
-  })
-  return dispose
-}
-
-async function verifyLoopbackStream(
-  host: SshHost,
-  project: DisposableRemoteProject,
-  state: AcceptanceState,
-): Promise<void> {
-  const server = host.execStream('python3', ['-u', '-c', LOOPBACK_SERVER], {
-    cwd: project.root,
-  })
-  state.loopbackServer = server
-  state.resources.loopbackActive = true
-  state.resources.streamCount++
-  let partial = ''
-  let portReported = false
-  const serverExit = new Promise<void>((resolve, reject) => {
-    server.onError(() => reject(new Error('Remote loopback server failed')))
-    server.onExit(({ code }) => {
-      if (code === 0) resolve()
-      else reject(new Error('Remote loopback server exited unsuccessfully'))
-    })
-  })
-  void serverExit.catch(() => undefined)
-  const port = await withTimeout(
-    new Promise<number>((resolve, reject) => {
-      server.onStdout((chunk) => {
-        partial = `${partial}${chunk}`.slice(-128)
-        const match = /(?:^|\n)PORT ([0-9]{1,5})(?:\r?\n|$)/.exec(partial)
-        if (!match) return
-        const value = Number(match[1])
-        if (!Number.isInteger(value) || value < 1 || value > 65_535) {
-          reject(new Error('Remote loopback server reported an invalid port'))
-          return
+      },
+      setScenarioOutcome: (
+        scenario: keyof RealHostSshPersistenceEvidence['scenarios'],
+        value: RealHostSshScenarioOutcome,
+      ) => {
+        state.persistence = {
+          ...state.persistence,
+          scenarios: { ...state.persistence.scenarios, [scenario]: value },
         }
-        portReported = true
-        resolve(value)
-      })
-      server.onError(() => reject(new Error('Remote loopback server failed')))
-      server.onExit(() => {
-        if (!portReported) reject(new Error('Remote loopback server exited before ready'))
-      })
-    }),
-  )
-  const socket = await withTimeout(host.connectLoopback({ hostname: '127.0.0.1', port }))
-  state.loopbackSocket = socket
-  state.resources.streamCount++
-  let response = ''
-  const received = new Promise<void>((resolve, reject) => {
-    socket.on('data', (chunk: Buffer) => {
-      response = `${response}${chunk.toString('utf8')}`
-      if (response.length > 2_048) {
-        reject(new Error('Loopback response exceeded its acceptance bound'))
-      }
+      },
+      setOwnedSessionCount: (count) => {
+        state.resources.ownedPersistentSessionCount = count
+      },
     })
-    socket.on('end', () => {
-      if (response.includes(HTTP_STATUS)) resolve()
-      else reject(new Error('Loopback response did not match the semantic contract'))
-    })
-    socket.on('error', () => reject(new Error('Loopback stream failed')))
-  })
-  socket.end('GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
-  await withTimeout(Promise.all([received, serverExit]))
-  socket.destroy()
-  state.loopbackSocket = undefined
-  state.loopbackServer = undefined
-  state.resources.streamCount = Math.max(0, state.resources.streamCount - 2)
-  state.resources.loopbackActive = false
-}
-
-async function verifyTransportCapacity(
-  host: SshHost,
-  project: DisposableRemoteProject,
-  state: AcceptanceState,
-): Promise<void> {
-  const exits: Promise<void>[] = []
-  for (let index = 0; index < 7; index++) {
-    const handle = host.execStream(
-      'sh',
-      ['-c', 'IFS= read -r _', `hvir-real-host-capacity-${index}`],
-      { keepStdinOpen: true, cwd: project.root },
-    )
-    state.capacityStreams.push(handle)
-    state.resources.streamCount++
-    const exited = new Promise<void>((resolve, reject) => {
-      handle.onError(() => reject(new Error('Capacity stream failed')))
-      handle.onExit(({ code }) => {
-        if (code === 0) resolve()
-        else reject(new Error('Capacity stream exited unsuccessfully'))
-      })
-    })
-    void exited.catch(() => undefined)
-    exits.push(exited)
-    await withTimeout(handle.write(''))
+    state.prerequisiteRefusedExpected = outcome.prerequisiteRefusedExpected
   }
-  const diagnostics = host.transportDiagnostics().filter(({ role }) => role === 'control')
-  if (
-    diagnostics.length < 2 ||
-    diagnostics.reduce((total, item) => total + item.channels, 0) < 7
-  ) {
-    throw new Error('Real SSH transport did not expose bounded pooled capacity')
-  }
-  await Promise.all(state.capacityStreams.map((handle) => handle.end('\n')))
-  await withTimeout(Promise.all(exits))
-  state.resources.streamCount = Math.max(
-    0,
-    state.resources.streamCount - state.capacityStreams.length,
-  )
-  state.capacityStreams.splice(0)
 }
 
 async function cleanupAcceptance(
@@ -824,6 +606,7 @@ function captureFailure(
     watchTier: host?.watchTier ?? 'polling',
     resources: resourceEvidence(state),
     transports: host?.transportDiagnostics() ?? [],
+    persistence: state.persistence,
   })
 }
 
@@ -832,6 +615,8 @@ function classifyFailure(
   error: unknown,
 ): RealHostSshFailureReason {
   if (state.interrupted) return 'interrupted'
+  if (error instanceof RealHostPrerequisiteRefusedError) return 'prerequisite-refused'
+  if (error instanceof RealHostCleanupBlockedError) return 'cleanup-blocked'
   if (error instanceof Error && error.message === 'Real-host SSH operation timed out') {
     return 'operation-timeout'
   }
@@ -846,6 +631,7 @@ function resourceEvidence(state: AcceptanceState): RealHostSshResourceEvidence {
     providerObserverActive: state.resources.providerObserverActive,
     loopbackActive: state.resources.loopbackActive,
     streamCount: state.resources.streamCount,
+    ownedPersistentSessionCount: state.resources.ownedPersistentSessionCount,
   }
 }
 

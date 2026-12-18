@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
+import { runPersistentAgentSshProbe } from './probe-agent-ssh-persistent.mts'
 import { SshHost } from '../src/main/project-host/ssh-host'
 import { LocalSshIdentitySource } from '../src/main/project-host/ssh-identity-source'
 import { RemoteAgentClientOwner } from '../src/main/agent/remote-client-owner'
@@ -30,9 +31,9 @@ async function main(): Promise<void> {
   // installed Electron and human walkthrough acceptance are separate gates.
   const target = process.argv[2],
     binary = resolve(process.argv[3] ?? ''),
-    interruption = process.argv[4] ?? 'upload'
-  if (!['directory', 'marker', 'upload'].includes(interruption))
-    throw new Error('Select directory, marker or upload interruption')
+    mode = process.argv[4] ?? 'upload'
+  if (!['directory', 'marker', 'upload', '--persistent'].includes(mode))
+    throw new Error('Select directory, marker, upload or --persistent')
   if (!['linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64'].includes(target ?? ''))
     throw new Error('Select the exact built client target and file')
   const required = (key: string): string => {
@@ -46,21 +47,35 @@ async function main(): Promise<void> {
     },
     identityPath = required('HVIR_REAL_SSH_IDENTITY_FILE'),
     identity = new LocalSshIdentitySource(local, [identityPath])
-  const host = new SshHost({
-    config: {
+  const createHost = () =>
+    new SshHost({
+      config: {
+        alias,
+        hostname: required('HVIR_REAL_SSH_HOST'),
+        port: Number(required('HVIR_REAL_SSH_PORT')),
+        user: required('HVIR_REAL_SSH_USER'),
+        identityFiles: [identityPath],
+      },
+      identitySource: identity,
+      trust: {
+        trustedHostKey: () => required('HVIR_REAL_SSH_HOST_KEY'),
+        rememberHostKey: () => Promise.reject(new Error('Fixture trust is pinned')),
+      },
+      prompter: { prompt: () => Promise.resolve(undefined) },
+    })
+  if (mode === '--persistent') {
+    operation = 'persistent-bridge'
+    await runPersistentAgentSshProbe({
+      target: target!,
+      binary,
+      createHost,
+      rootPath: required('HVIR_REAL_SSH_ROOT_PARENT'),
       alias,
-      hostname: required('HVIR_REAL_SSH_HOST'),
-      port: Number(required('HVIR_REAL_SSH_PORT')),
-      user: required('HVIR_REAL_SSH_USER'),
-      identityFiles: [identityPath],
-    },
-    identitySource: identity,
-    trust: {
-      trustedHostKey: () => required('HVIR_REAL_SSH_HOST_KEY'),
-      rememberHostKey: () => Promise.reject(new Error('Fixture trust is pinned')),
-    },
-    prompter: { prompt: () => Promise.resolve(undefined) },
-  })
+    })
+    return
+  }
+  const interruption = mode
+  const host = createHost()
   const root = hostPath(host.hostId, required('HVIR_REAL_SSH_ROOT_PARENT')),
     workspace = `workspace:${alias}:${root.path}`,
     owner = { id: 1, generation: 1 },
