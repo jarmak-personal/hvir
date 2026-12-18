@@ -17,7 +17,7 @@ import { AttentionBadge } from './attention-badge'
 import { HarnessProfileStore } from './harness/harness-profile-store'
 import { HarnessProbeManager } from './harness/harness-probe'
 import { harnessProviders } from './harness/harness-provider'
-import { createElectronRemoteImagePasteCoordinator } from './harness/electron-clipboard-image'
+import { installRemoteImagePaste } from './harness/electron-clipboard-image'
 import { ProjectWatchController } from './project-watch'
 import { WorkspaceCoordinator } from './workspace-coordinator'
 import { createWorkspaceCleanup } from './workspace-cleanup'
@@ -257,15 +257,12 @@ function createWorkbenchEntry(): void {
       harnessProviders,
       harnessProfileStore,
     )
-    const remoteImagePaste = runtime.own(
-      'remote image paste coordinator',
-      createElectronRemoteImagePasteCoordinator({
-        ptys: ptySupervisor,
-        resources: rendererScopes,
-        getHost: (hostId) => hostCatalog?.hostById(hostId),
-      }),
-      (coordinator) => coordinator.dispose(),
-    )
+    const remoteImagePaste = installRemoteImagePaste(runtime, {
+      ptys: ptySupervisor,
+      resources: rendererScopes,
+      getHost: (hostId) => hostCatalog?.hostById(hostId),
+      lifecycle: terminals.terminalLifecycle,
+    })
     const workspaceCleanup = createWorkspaceCleanup({
       ...terminals,
       resources: rendererScopes,

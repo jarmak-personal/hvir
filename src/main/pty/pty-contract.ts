@@ -40,18 +40,27 @@ export interface PtyTerminalInputPrefix {
   /** Response transport calls have been invoked, not necessarily confirmed. */
   replies(this: void, signal: AbortSignal): Promise<void>
 }
+export interface PtyTerminalHydrationInput {
+  readonly scrollback: string
+  readonly title?: string
+  readonly historyTruncated: boolean
+}
 export interface PtyPreparedTerminal {
   readonly columns: number
   readonly rows: number
-  connect(writer: {
-    readonly live: boolean
-    writeReply(bytes: Uint8Array): Promise<void>
-    /** Captured native input cleanup retains the exact physical write outcome. */
-    writeControl(bytes: Uint8Array): Promise<void>
-    /** Real parser acknowledgement, before reply/effect housekeeping. */
-    parsed(bytes: number): void
-    repliesDispatched(bytes: number): void
-  }): void
+  connect(
+    writer: {
+      readonly live: boolean
+      writeReply(bytes: Uint8Array): Promise<void>
+      /** Captured native input cleanup retains the exact physical write outcome. */
+      writeControl(bytes: Uint8Array): Promise<void>
+      /** Real parser acknowledgement, before reply/effect housekeeping. */
+      parsed(bytes: number): void
+      repliesDispatched(bytes: number): void
+    },
+    options?: { readonly hydrating?: boolean },
+  ): void
+  hydrate?(input: PtyTerminalHydrationInput): Promise<void>
   output(decoded: string): Promise<void>
   exited(exit: PtyExit): Promise<void>
   failed(error: unknown): void

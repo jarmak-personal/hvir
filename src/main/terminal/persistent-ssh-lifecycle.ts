@@ -502,6 +502,10 @@ export class PersistentSshLifecycleCoordinator {
       return {
         ...terminalStartedResponse(outcome.info, true),
         persistence: { state: 'live' },
+        ...(outcome.hydration.historyTruncated
+          ? { historyTruncated: true as const }
+          : {}),
+        ...(!outcome.hydration.available ? { hydrationUnavailable: true as const } : {}),
       }
     }
     if (outcome.status === 'exited') {

@@ -6,8 +6,16 @@ import {
   nativeTerminalWorkingDirectory,
   type NativeTerminalEffectBatch,
 } from '../../shared/native-terminal-effects'
-import type { NativeTerminalEffectPolicy } from './native-terminal-effect-policy'
-import type { PtyPreparedTerminal, PtyTerminalReservation } from '../pty/pty-contract'
+import type {
+  NativeTerminalEffectPolicy,
+  NativeTerminalEffectProvenance,
+} from './native-terminal-effect-policy'
+import { formatPersistentHydrationPayload } from './native-terminal-hydration'
+import type {
+  PtyPreparedTerminal,
+  PtyTerminalHydrationInput,
+  PtyTerminalReservation,
+} from '../pty/pty-contract'
 import {
   NATIVE_TERMINAL_LIMITS,
   NativeTerminalAdmissionError,
@@ -63,7 +71,8 @@ interface NativeSession {
   readonly abort: AbortController
   readonly parentSignal: AbortSignal
   readonly cancel: () => void
-  phase: 'preparing' | 'live' | 'readonly' | 'failed' | 'removed'
+  phase: 'preparing' | 'hydrating' | 'live' | 'readonly' | 'failed' | 'removed'
+  rows: number
   writer?: Parameters<PtyPreparedTerminal['connect']>[0]
   feeding: boolean
   inputUnavailable: boolean
@@ -217,6 +226,7 @@ export class NativeTerminalSessions {
       parentSignal: signal,
       cancel: () => abort.abort(),
       phase: 'preparing',
+      rows: 24,
       feeding: false,
       inputUnavailable: false,
     }
@@ -265,20 +275,23 @@ export class NativeTerminalSessions {
         geometry.rows < 1
       )
         throw new Error('native-initial-geometry-unapplied')
+      record.rows = geometry.rows
       return {
         columns: geometry.columns,
         rows: geometry.rows,
-        connect: (writer) => {
+        connect: (writer, options) => {
           this.assertCurrent(record)
           if (record.phase !== 'preparing' || record.writer)
             throw new Error('native-session-already-connected')
           record.writer = writer
-          record.phase = 'live'
+          record.phase = options?.hydrating ? 'hydrating' : 'live'
           signal.removeEventListener('abort', record.cancel)
         },
+        hydrate: (input) => this.hydrate(record, input),
         output: (decoded) => this.output(record, decoded),
         exited: () => {
-          if (record.phase === 'live') record.phase = 'readonly'
+          if (record.phase === 'live' || record.phase === 'hydrating')
+            record.phase = 'readonly'
           record.writer = undefined
           return Promise.resolve()
         },
@@ -383,11 +396,47 @@ export class NativeTerminalSessions {
       await record.writer.writeControl(bytes)
   }
 
+  private async hydrate(
+    record: NativeSession,
+    input: PtyTerminalHydrationInput,
+  ): Promise<void> {
+    this.assertCurrent(record)
+    if (
+      (record.phase !== 'hydrating' && record.phase !== 'live') ||
+      !record.writer ||
+      !record.handle
+    )
+      throw new Error('native-session-not-live')
+    if (record.feeding) throw new Error('native-session-concurrent-output')
+    record.phase = 'hydrating'
+    const payload = formatPersistentHydrationPayload({
+      scrollback: input.scrollback,
+      rows: record.rows,
+      title: input.title,
+    })
+    if (payload.length === 0) {
+      this.assertCurrent(record)
+      if (record.phase === 'hydrating') record.phase = 'live'
+      return
+    }
+    await this.feedEncoded(record, payload, 'hydration')
+    this.assertCurrent(record)
+    if (record.phase === 'hydrating') record.phase = 'live'
+  }
+
   private async output(record: NativeSession, decoded: string): Promise<void> {
     this.assertCurrent(record)
     if (record.phase !== 'live' || !record.writer || !record.handle)
       throw new Error('native-session-not-live')
     if (record.feeding) throw new Error('native-session-concurrent-output')
+    await this.feedEncoded(record, decoded, 'live')
+  }
+
+  private async feedEncoded(
+    record: NativeSession,
+    decoded: string,
+    provenance: NativeTerminalEffectProvenance,
+  ): Promise<void> {
     // Preserve the ProjectHost decoder contract; this is not arbitrary binary replay.
     const encoded = new TextEncoder().encode(decoded)
     record.feeding = true
@@ -410,6 +459,7 @@ export class NativeTerminalSessions {
                 producingSession,
                 consumed,
                 streamSequence,
+                provenance,
               ),
           ),
         )
@@ -427,24 +477,27 @@ export class NativeTerminalSessions {
     producingSession: NativeTerminalSession,
     consumed: number,
     streamSequence: number,
+    provenance: NativeTerminalEffectProvenance,
   ): Promise<void> {
     this.assertCurrent(record)
-    record.writer?.parsed(consumed)
+    if (provenance === 'live') record.writer?.parsed(consumed)
     this.onOutputParsed?.(record.handle!, producingSession.instanceId, streamSequence)
     await this.awaitFeedReplies(record)
     const replies = await this.retryUnsent(record, () =>
       this.host.drainReplies(record.handle!, record.session.instanceId),
     )
     this.assertCurrent(record)
-    // Append an already-generated reply before another input result can write.
-    // The transport call owns zero native credit; this remains ONE producer
-    // C job per state, and neither outcome starts the next feed early.
+    // Hydration drains and discards historical parser replies (ADR-098) before
+    // live stream dispatch begins; live output dispatches replies normally.
     const writing =
-      !record.inputUnavailable && replies.byteLength && record.writer?.live
+      provenance === 'live' &&
+      !record.inputUnavailable &&
+      replies.byteLength &&
+      record.writer?.live
         ? record.writer.writeReply(replies)
         : Promise.resolve()
-    const consuming = this.drainEffects(record, producingSession)
-    record.writer?.repliesDispatched(consumed)
+    const consuming = this.drainEffects(record, producingSession, provenance)
+    if (provenance === 'live') record.writer?.repliesDispatched(consumed)
     const outcomes = await Promise.allSettled([writing, consuming])
     const failure = outcomes.find((outcome) => outcome.status === 'rejected')
     if (failure?.status === 'rejected') throw failure.reason
@@ -476,6 +529,7 @@ export class NativeTerminalSessions {
   private drainEffects(
     record: NativeSession,
     producingSession: NativeTerminalSession,
+    provenance: NativeTerminalEffectProvenance = 'live',
   ): Promise<void> {
     const previousDrain = record.effectDrain ?? Promise.resolve()
     const consuming = previousDrain.then(async () => {
@@ -504,6 +558,7 @@ export class NativeTerminalSessions {
         effects: batch.effects.filter((effect) => effect.eventSerial > previous),
       }
       this.effectPolicy?.consume(producingSession, copied, {
+        provenance,
         current: () => {
           try {
             this.assertCurrent(record)
@@ -519,6 +574,7 @@ export class NativeTerminalSessions {
           )
         },
         live: () =>
+          provenance === 'live' &&
           record.phase === 'live' &&
           !record.inputUnavailable &&
           record.writer?.live === true,

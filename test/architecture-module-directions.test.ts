@@ -784,6 +784,78 @@ describe('resolved adapter for existing dependency direction policy', () => {
           root,
         ),
       ).toEqual([])
+      for (const [target, specifier] of [
+        ['src/main/harness/remote-image-paste.ts', '../harness/remote-image-paste'],
+        [
+          'src/main/harness/remote-image-paste-storage.ts',
+          '../harness/remote-image-paste-storage',
+        ],
+      ] as const) {
+        for (const source of [
+          `import { x } from '${specifier}'`,
+          `import type { X } from '${specifier}'`,
+          `type X = import('${specifier}').X`,
+        ]) {
+          const violations = await checkModuleDirections(
+            graph(owner, target, source),
+            root,
+          )
+          expect(violations.length).toBeGreaterThan(0)
+        }
+      }
+    }
+  })
+
+  it('rejects concrete terminal and SSH owner imports from remote-image-paste while permitting leaf contracts', async () => {
+    for (const owner of [
+      'src/main/harness/remote-image-paste.ts',
+      'src/main/harness/remote-image-paste-storage.ts',
+    ]) {
+      for (const [target, specifier] of [
+        [
+          'src/main/terminal/terminal-lifecycle-publication.ts',
+          '../terminal/terminal-lifecycle-publication',
+        ],
+        ['src/main/pty/pty-supervisor.ts', '../pty/pty-supervisor'],
+        ['src/main/terminal/session-registry.ts', '../terminal/session-registry'],
+        [
+          'src/main/terminal/persistent-ssh-lifecycle.ts',
+          '../terminal/persistent-ssh-lifecycle',
+        ],
+        ['src/main/project-host/ssh-host.ts', '../project-host/ssh-host'],
+        [
+          'src/main/project-host/ssh-tmux-sessions.ts',
+          '../project-host/ssh-tmux-sessions',
+        ],
+      ] as const) {
+        for (const source of [
+          `import { x } from '${specifier}'`,
+          `import type { X } from '${specifier}'`,
+          `type X = import('${specifier}').X`,
+          `void import('${specifier}')`,
+        ]) {
+          const violations = await checkModuleDirections(
+            graph(owner, target, source),
+            root,
+          )
+          expect(violations.length).toBeGreaterThan(0)
+        }
+      }
+      for (const [target, specifier] of [
+        [
+          'src/main/terminal/terminal-lifecycle-contract.ts',
+          '../terminal/terminal-lifecycle-contract',
+        ],
+        ['src/main/pty/pty-contract.ts', '../pty/pty-contract'],
+        ['src/main/project-host/project-host.ts', '../project-host/project-host'],
+      ] as const) {
+        expect(
+          await checkModuleDirections(
+            graph(owner, target, `import type { X } from '${specifier}'`),
+            root,
+          ),
+        ).toEqual([])
+      }
     }
   })
 })

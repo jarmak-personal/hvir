@@ -22,6 +22,7 @@ export interface TerminalRuntimeSnapshot {
   readonly detached?: boolean
   readonly attaching?: boolean
   readonly persistenceState?: TerminalPersistenceState
+  readonly historyTruncated?: boolean
   readonly unavailableRetryable?: boolean
   readonly recoveryFailure?: TerminalRecoveryFailure
 }
@@ -58,6 +59,7 @@ export function terminalRuntimeSnapshotEquals(
     left.detached === right.detached &&
     left.attaching === right.attaching &&
     left.persistenceState === right.persistenceState &&
+    left.historyTruncated === right.historyTruncated &&
     left.unavailableRetryable === right.unavailableRetryable &&
     terminalRecoveryFailureEquals(left.recoveryFailure, right.recoveryFailure)
   )
@@ -148,6 +150,7 @@ export function startedTerminalRuntimeSnapshot(
   current: TerminalRuntimeSnapshot,
   status: string,
   persistenceState?: TerminalPersistenceState,
+  historyTruncated?: boolean,
 ): TerminalRuntimeSnapshot {
   const persistent =
     persistenceState !== undefined ||
@@ -162,6 +165,7 @@ export function startedTerminalRuntimeSnapshot(
           detached: false,
           attaching: false,
           persistenceState,
+          historyTruncated: historyTruncated ? true : undefined,
           unavailableRetryable: undefined,
         }
       : {}),
