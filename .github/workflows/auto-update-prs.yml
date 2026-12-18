@@ -1,0 +1,82 @@
+name: Auto-update auto-merge PRs
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-update-prs
+  cancel-in-progress: false
+
+jobs:
+  update-next-pr:
+    name: Update next behind auto-merge PR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: project-automation
+      deployment: false
+    steps:
+      - name: Update the oldest behind same-repo PR with auto-merge enabled
+        env:
+          GH_TOKEN: ${{ secrets.HVIR_PROJECT_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # Advance at most one eligible PR per push to main so queued auto-merge
+          # PRs form a sequential train instead of racing and invalidating each other.
+          prs="$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --base main \
+            --state open \
+            --limit 50 \
+            --json number,isDraft,autoMergeRequest,headRepositoryOwner \
+            --jq '
+              [ .[]
+                | select(.isDraft == false)
+                | select(.autoMergeRequest != null)
+                | select(.headRepositoryOwner.login == env.GITHUB_REPOSITORY_OWNER)
+              ]
+              | sort_by(.number)
+              | .[].number
+            ')"
+
+          if [ -z "$prs" ]; then
+            echo "No open auto-merge PRs targeting main."
+            exit 0
+          fi
+
+          for pr in $prs; do
+            status="UNKNOWN"
+            for _attempt in 1 2 3 4; do
+              status="$(gh pr view "$pr" \
+                --repo "$GITHUB_REPOSITORY" \
+                --json mergeStateStatus \
+                --jq '.mergeStateStatus')"
+              if [ "$status" != "UNKNOWN" ]; then
+                break
+              fi
+              sleep 5
+            done
+
+            if [ "$status" != "BEHIND" ]; then
+              echo "Skipping PR #$pr (mergeStateStatus=$status)."
+              continue
+            fi
+
+            echo "Updating PR #$pr with latest main..."
+            if gh pr update-branch "$pr" --repo "$GITHUB_REPOSITORY"; then
+              echo "Updated PR #$pr; remaining queued PRs will advance after it merges."
+              exit 0
+            fi
+            echo "::warning::Could not auto-update PR #$pr (may touch .github/workflows or have conflicts); checking next queued PR."
+          done
+
+          echo "No behind auto-merge PR needed an update."
