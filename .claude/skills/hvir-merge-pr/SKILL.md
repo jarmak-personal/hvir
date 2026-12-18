@@ -55,17 +55,21 @@ skill to merge a child into an epic branch.
 
 ## Reconcile Project fields after merge
 
-After GitHub records the merge, read that pull request's native closing relationships and require
-one same-repository closing issue. Do not parse closing keywords from body text. If the merged
-pull request has no such issue or more than one, preserve the merge and report that Project
-reconciliation needs maintainer direction.
+After GitHub records the merge, read that pull request's native closing relationships:
 
 ```sh
 gh pr view <pr> \
   --json state,baseRefName,headRefName,headRefOid,mergeCommit,closingIssuesReferences
 ```
 
-Converge the closed issue's canonical Project Status directly through the planning-record owner:
+Do not parse closing keywords from body text.
+
+- If the merged pull request has **no same-repository closing issue** (direct maintainer work),
+  skip Project reconciliation and report that no governing issue was linked.
+- If the merged pull request has **more than one same-repository closing issue**, preserve the
+  merge and report that Project reconciliation needs maintainer direction.
+- If the merged pull request has **one same-repository closing issue**, converge the closed
+  issue's canonical Project Status directly through the planning-record owner:
 
 ```sh
 HVIR_REPO_TOKEN="$(gh auth token)" \
@@ -91,7 +95,8 @@ under separate explicit authority.
 ## Hand off
 
 Return the pull request, base and head branch, GitHub-recorded head and merge commit SHA, required
-check outcome, native closing issue, issue closure, and compact status. Explicitly report approval
+check outcome, native closing issue (or none for a direct pull request), issue closure, and
+compact status when an issue exists. Explicitly report approval
 granted by this invocation separately from GitHub's pending/failed/merged outcome. The read-only
 status tool reports private approval provenance as unknown; this invocation supplies that fact
 directly, not through a parallel ledger. Identify any post-merge reconciliation failure.
