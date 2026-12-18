@@ -655,4 +655,50 @@ describe('persistent SSH hvir-agent bridge (ADR-099)', () => {
     expect(releaseSpy).toHaveBeenCalledTimes(2)
     expect(await readdir(join(h.rootDir, 'agent-client'))).toEqual([])
   }, 25_000)
+
+  it('awaits abort-triggered close and cached.release before owner.dispose() or owner.settle() resolves', async () => {
+    const h = await createBridgeHarness({ enabled: true, assetVersion: 'v1' })
+    cleanups.push(h.cleanup)
+
+    const releaseGate = deferred<void>()
+    let releaseStarted = false
+    let releaseFinished = false
+    const origAcquire = h.cache.acquire.bind(h.cache)
+    vi.spyOn(h.cache, 'acquire').mockImplementation(async (...args) => {
+      const client = await origAcquire(...args)
+      return {
+        ...client,
+        release: async () => {
+          releaseStarted = true
+          await releaseGate.promise
+          await client.release()
+          releaseFinished = true
+        },
+      }
+    })
+
+    const target = {
+      ownerLineage: h.ownerLineage,
+      terminalId: 'term-abort-dispose',
+      remoteIncarnation: 'inc-abort-dispose',
+    }
+    await h.owner.environment(h.host, new AbortController().signal, target)
+
+    // Abort binding + disconnect triggers close() from listener immediately before dispose().
+    h.disconnect()
+    let disposeResolved = false
+    const disposing = h.owner.dispose().then(() => {
+      disposeResolved = true
+    })
+
+    await vi.waitFor(() => expect(releaseStarted).toBe(true))
+    await new Promise<void>((done) => setTimeout(done, 25))
+    expect(disposeResolved).toBe(false)
+    expect(releaseFinished).toBe(false)
+
+    releaseGate.resolve()
+    await disposing
+    expect(releaseFinished).toBe(true)
+    expect(disposeResolved).toBe(true)
+  }, 25_000)
 })
