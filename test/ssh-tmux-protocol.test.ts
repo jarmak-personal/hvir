@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -10,6 +15,7 @@ import {
   CAPTURE_BEGIN_MARKER,
   CAPTURE_MISMATCH_MARKER,
   META_LINE_PREFIX,
+  REFRESH_DONE_MARKER,
   buildAttachChannelCommand,
   buildAtomicCaptureAndRefreshScript,
   buildCreateScript,
@@ -149,11 +155,11 @@ describe('ssh-tmux-commands and ssh-tmux-parsers', () => {
     expect(() => validateTarget(HOST, baseTarget({ serverPid: 0 }))).toThrow(/serverPid/)
   })
 
-  it('uses single-concat equality without variadic #{&&:...} for atomic incarnation checks', () => {
+  it('uses single-concat equality including paneId without variadic #{&&:...} for atomic incarnation checks', () => {
     const target = baseTarget()
     const cond = buildIncarnationCondition(target)
     expect(cond).toBe(
-      '#{==:#{pid}:#{start_time}:#{session_id}:#{@hvir_owner_lineage}:#{@hvir_session_id}:#{@hvir_incarnation},1001:1700000000:$0:lineage-main-1:term-001:inc-001}',
+      '#{==:#{pid}:#{start_time}:#{session_id}:#{pane_id}:#{@hvir_owner_lineage}:#{@hvir_session_id}:#{@hvir_incarnation},1001:1700000000:$0:%0:lineage-main-1:term-001:inc-001}',
     )
     expect(cond).not.toContain('#{&&:')
   })
@@ -214,6 +220,7 @@ describe('ssh-tmux-commands and ssh-tmux-parsers', () => {
     const target = baseTarget()
     const attach = buildAttachChannelCommand(ENDPOINT, target)
     expect(attach).toContain('exec env -u TMUX -u TMUX_PANE')
+    expect(attach).toContain(`if-shell -t '%0' -F`)
     expect(attach).toContain('attach-session -t $0')
     expect(attach).toContain(buildIncarnationCondition(target))
 
@@ -223,14 +230,19 @@ describe('ssh-tmux-commands and ssh-tmux-parsers', () => {
       4242,
       '/dev/pts/7',
     )
+    expect(capture).toContain(`if-shell -t '%0' -F`)
     expect(capture).toContain(
       `capture-pane -t %0 -p -e -J -S -${PERSISTENT_TERMINAL_CAPTURE_MAX_LINES} -E -1`,
     )
     expect(capture).toContain('refresh-client -t /dev/pts/7')
+    expect(capture).toContain(REFRESH_DONE_MARKER)
     expect(capture).toContain('#{!=:#{history_size},0}')
 
     const term = buildTerminateExactScript(ENDPOINT, target)
+    expect(term).toContain(`if-shell -t '%0' -F`)
     expect(term).toContain('kill-session -t $0 ; display-message -p HVIR_TERMINATED')
+    expect(term).toContain(`"can't find session"`)
+    expect(term).toContain(`"can't find pane"`)
     expect(term).toContain(buildIncarnationCondition(target))
   })
 
@@ -334,15 +346,19 @@ describe('ssh-tmux-commands and ssh-tmux-parsers', () => {
     ).toMatchObject({ available: false, code: 'server-incompatible' })
   })
 
-  it('bounds captured scrollback to 1 MiB / 2000 lines and discloses truncation or unavailability', () => {
-    const bigLine = 'x'.repeat(2048) + '\n'
-    const huge = bigLine.repeat(700) // ~1.4 MiB
+  it('retains the newest <= 1 MiB UTF-8 tail and discloses truncation or missing refresh completion', () => {
+    const pad = 'é'.repeat(1000) // 2000 UTF-8 bytes per line
+    const lines = Array.from(
+      { length: 700 },
+      (_, idx) => `LINE_${String(idx + 1).padStart(4, '0')}_${pad}\n`,
+    )
+    const huge = lines.join('') // ~1.4 MiB UTF-8
     const truncated = parseAtomicCaptureOutput(
       {
         code: 0,
         signal: null,
         stderr: '',
-        stdout: `${META_LINE_PREFIX}2500\t5000\t0\t100\t30\t0\t\t\tmy title\n${CAPTURE_BEGIN_MARKER}\n${huge}`,
+        stdout: `${META_LINE_PREFIX}2500\t5000\t0\t100\t30\t0\t\t\tmy title\n${CAPTURE_BEGIN_MARKER}\n${huge}${REFRESH_DONE_MARKER}\n`,
       },
       false,
     )
@@ -362,7 +378,22 @@ describe('ssh-tmux-commands and ssh-tmux-parsers', () => {
       expect(
         Buffer.byteLength(truncated.hydration.scrollback, 'utf8'),
       ).toBeLessThanOrEqual(PERSISTENT_TERMINAL_CAPTURE_MAX_BYTES)
+      expect(truncated.hydration.scrollback).toContain('LINE_0700_')
+      expect(truncated.hydration.scrollback).not.toContain('LINE_0001_')
+      expect(truncated.hydration.scrollback).not.toContain('\uFFFD')
     }
+
+    expect(
+      parseAtomicCaptureOutput(
+        {
+          code: 0,
+          signal: null,
+          stderr: '',
+          stdout: `${META_LINE_PREFIX}10\t5000\t0\t80\t24\t0\t\t\ttitle\n${CAPTURE_BEGIN_MARKER}\nline1\n`,
+        },
+        false,
+      ),
+    ).toMatchObject({ status: 'unavailable' })
 
     const unavailablePayload = parseAtomicCaptureOutput(
       {
@@ -388,6 +419,88 @@ describe('ssh-tmux-commands and ssh-tmux-parsers', () => {
         false,
       ),
     ).toEqual({ status: 'mismatch' })
+  })
+
+  it('classifies nonzero if-shell can’t-find-session and can’t-find-pane exits accurately in terminateExact script', async () => {
+    const syntheticUid = 990_000 + Math.floor(Math.random() * 9_000)
+    const fakeNsDir = `/tmp/hvir-${syntheticUid}`
+    const fakeSock = `${fakeNsDir}/tmux.sock`
+    const sandbox = await mkdtemp(join(tmpdir(), 'hvir-term-script-'))
+    const shimBin = join(sandbox, 'bin')
+    const fakeTmux = join(shimBin, 'tmux')
+    await mkdir(shimBin, { recursive: true })
+    await mkdir(fakeNsDir, { mode: 0o700, recursive: true })
+    await chmod(fakeNsDir, 0o700)
+    const server = createServer()
+    await new Promise<void>((resolve) => server.listen(fakeSock, resolve))
+
+    try {
+      await writeFile(join(shimBin, 'id'), `#!/bin/sh\necho ${syntheticUid}\n`, 'utf8')
+      await writeFile(
+        join(shimBin, 'stat'),
+        `#!/bin/sh\nif [ "$2" = "%u:%a" ] || [ "$2" = "%u:%Lp" ]; then echo "${syntheticUid}:700"; else echo "${syntheticUid}"; fi\n`,
+        'utf8',
+      )
+      await writeFile(
+        fakeTmux,
+        [
+          '#!/bin/sh',
+          '# Skip -f /dev/null -S <sock>',
+          'while [ $# -gt 0 ]; do',
+          '  case "$1" in',
+          '    -f|-S) shift 2 ;;',
+          '    *) break ;;',
+          '  esac',
+          'done',
+          'case "$1" in',
+          '  if-shell)',
+          '    case "$FAKE_MODE" in',
+          `      missing-session) echo "can't find session: $0" >&2; exit 1 ;;`,
+          `      missing-pane-replaced) echo "can't find pane: %0" >&2; exit 1 ;;`,
+          `      replaced-server) echo "can't find session: $0" >&2; exit 1 ;;`,
+          '      no-server) echo "no server running on /tmp/sock" >&2; exit 1 ;;',
+          '    esac ;;',
+          '  display-message)',
+          '    if [ "$FAKE_MODE" = "replaced-server" ]; then echo "2002:1700009999"; else echo "1001:1700000000"; fi ;;',
+          '  has-session)',
+          '    if [ "$FAKE_MODE" = "missing-pane-replaced" ]; then exit 0; else exit 1; fi ;;',
+          'esac',
+        ].join('\n'),
+        'utf8',
+      )
+      await chmod(join(shimBin, 'id'), 0o755)
+      await chmod(join(shimBin, 'stat'), 0o755)
+      await chmod(fakeTmux, 0o755)
+
+      const script = buildTerminateExactScript(
+        {
+          ...ENDPOINT,
+          tmuxPath: fakeTmux,
+          socketPath: fakeSock,
+          namespaceDir: fakeNsDir,
+        },
+        baseTarget(),
+      )
+      const runMode = (mode: string) => {
+        const stdout = execFileSync('/bin/sh', ['-c', script], {
+          encoding: 'utf8',
+          env: {
+            PATH: `${shimBin}:/usr/bin:/bin`,
+            FAKE_MODE: mode,
+          },
+        })
+        return parseTerminateOutput({ code: 0, signal: null, stdout, stderr: '' })
+      }
+
+      expect(runMode('missing-session')).toEqual({ status: 'already-absent' })
+      expect(runMode('missing-pane-replaced')).toMatchObject({ status: 'mismatch' })
+      expect(runMode('replaced-server')).toMatchObject({ status: 'mismatch' })
+      expect(runMode('no-server')).toEqual({ status: 'already-absent' })
+    } finally {
+      server.close()
+      await rm(fakeNsDir, { recursive: true, force: true })
+      await rm(sandbox, { recursive: true, force: true })
+    }
   })
 
   it('parses create, queryByLaunchOp, queryExact, and terminateExact results accurately', () => {

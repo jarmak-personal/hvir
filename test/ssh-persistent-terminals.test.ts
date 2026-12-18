@@ -3,6 +3,7 @@ import type { Client } from 'ssh2'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  PERSISTENT_TERMINAL_CAPTURE_MAX_BYTES,
   PERSISTENT_TERMINAL_PRE_HYDRATION_MAX_BYTES,
   PtyWriteResourceSettlementError,
   type PersistentTerminalCreateSpec,
@@ -15,6 +16,7 @@ import {
   ATTACH_START_PREFIX,
   CAPTURE_BEGIN_MARKER,
   META_LINE_PREFIX,
+  REFRESH_DONE_MARKER,
 } from '../src/main/project-host/ssh-tmux-commands'
 import { asHostId, hostPath } from '../src/shared'
 import { createTestSshHost } from './ssh-host-test-fixture'
@@ -368,7 +370,7 @@ describe('SshHost persistentTerminals adapter', () => {
             order.push('atomic-capture-refresh')
             return finishExec(
               cb,
-              `${META_LINE_PREFIX}12\t5000\t0\t100\t30\t0\t\t\tcodex\n${CAPTURE_BEGIN_MARKER}\nhist-line-1\nhist-line-2\n`,
+              `${META_LINE_PREFIX}12\t5000\t0\t100\t30\t0\t\t\tcodex\n${CAPTURE_BEGIN_MARKER}\nhist-line-1\nhist-line-2\n${REFRESH_DONE_MARKER}\n`,
             )
           }
           if (cmd.includes('HVIR_EXACT_DONE')) {
@@ -501,7 +503,7 @@ describe('SshHost persistentTerminals adapter', () => {
                   ch.emit(
                     'data',
                     Buffer.from(
-                      `${META_LINE_PREFIX}0\t5000\t0\t80\t24\t0\t\t\tsh\n${CAPTURE_BEGIN_MARKER}\n`,
+                      `${META_LINE_PREFIX}0\t5000\t0\t80\t24\t0\t\t\tsh\n${CAPTURE_BEGIN_MARKER}\n${REFRESH_DONE_MARKER}\n`,
                     ),
                   )
                   ch.emit('exit', 0)
@@ -514,7 +516,7 @@ describe('SshHost persistentTerminals adapter', () => {
             }
             return finishExec(
               cb,
-              `${META_LINE_PREFIX}0\t5000\t0\t80\t24\t0\t\t\tsh\n${CAPTURE_BEGIN_MARKER}\n`,
+              `${META_LINE_PREFIX}0\t5000\t0\t80\t24\t0\t\t\tsh\n${CAPTURE_BEGIN_MARKER}\n${REFRESH_DONE_MARKER}\n`,
             )
           }
           finishExec(cb, '')
@@ -742,7 +744,7 @@ describe('SshHost persistentTerminals adapter', () => {
     }
 
     // Attach to dead pane returns exited cleanly without leaking an open attachment.
-    captureStdout = `${META_LINE_PREFIX}0\t5000\t0\t80\t24\t1\t9\t\tsh\n${CAPTURE_BEGIN_MARKER}\n`
+    captureStdout = `${META_LINE_PREFIX}0\t5000\t0\t80\t24\t1\t9\t\tsh\n${CAPTURE_BEGIN_MARKER}\n${REFRESH_DONE_MARKER}\n`
     expect(await port.attach(baseTarget())).toMatchObject({
       status: 'exited',
       exitCode: 9,
@@ -753,7 +755,7 @@ describe('SshHost persistentTerminals adapter', () => {
     expect(await port.terminateExact(baseTarget())).toMatchObject({ status: 'uncertain' })
 
     // Repeated attach/detach cycles settle with 0 retained channels.
-    captureStdout = `${META_LINE_PREFIX}0\t5000\t0\t80\t24\t0\t\t\tsh\n${CAPTURE_BEGIN_MARKER}\n`
+    captureStdout = `${META_LINE_PREFIX}0\t5000\t0\t80\t24\t0\t\t\tsh\n${CAPTURE_BEGIN_MARKER}\n${REFRESH_DONE_MARKER}\n`
     for (let i = 0; i < 6; i++) {
       const a = await port.attach(baseTarget())
       expect(a.status).toBe('attached')
@@ -764,6 +766,179 @@ describe('SshHost persistentTerminals adapter', () => {
         expect(diag.channels).toBe(0)
         expect(diag.pendingChannels).toBe(0)
       }
+    })
+    await host.dispose()
+  })
+
+  it('streams >1 MiB scrollback keeping the newest UTF-8 tail and confirms refresh-client completion', async () => {
+    let omitRefreshDone = false
+    const host = createTestSshHost({
+      config: aliasConfig(),
+      prompter: { prompt: () => Promise.resolve(undefined) },
+      clientFactory: () =>
+        createFakeClient((cmd, opts, cb) => {
+          if (cmd.includes('inotifywait')) return finishExec(cb, '', 1)
+          if (cmd.includes('HVIR_PROBE_UID')) return finishExec(cb, OK_PROBE_STDOUT)
+          if (opts && typeof opts === 'object' && 'pty' in opts) {
+            const ch = createFakeChannel()
+            cb(undefined, ch)
+            queueMicrotask(() => {
+              ch.emit('data', Buffer.from(`${ATTACH_START_PREFIX}9100:/dev/pts/3\r\n`))
+            })
+            return
+          }
+          if (cmd.includes('refresh-client')) {
+            const ch = createFakeChannel()
+            ch.end = vi.fn(() => {
+              queueMicrotask(() => {
+                ch.emit(
+                  'data',
+                  Buffer.from(
+                    `${META_LINE_PREFIX}900\t5000\t0\t120\t30\t0\t\t\tagent\n${CAPTURE_BEGIN_MARKER}\n`,
+                  ),
+                )
+                // Stream ~1.4 MiB in chunks so the collector drops oldest bytes and retains newest tail.
+                const pad = 'é'.repeat(1000) // 2000 UTF-8 bytes
+                for (let i = 1; i <= 700; i++) {
+                  ch.emit(
+                    'data',
+                    Buffer.from(`TAIL_ROW_${String(i).padStart(4, '0')}_${pad}\n`),
+                  )
+                }
+                if (!omitRefreshDone) {
+                  ch.emit('data', Buffer.from(`${REFRESH_DONE_MARKER}\n`))
+                }
+                ch.emit('exit', 0)
+                ch.closed = true
+                ch.emit('close')
+              })
+            })
+            cb(undefined, ch)
+            return
+          }
+          finishExec(cb, '')
+        }) as unknown as Client,
+    })
+
+    await host.connect()
+    const port = persistentPort(host)
+
+    const attached = await port.attach(baseTarget(), { cols: 120, rows: 30 })
+    expect(attached.status).toBe('attached')
+    if (attached.status !== 'attached') throw new Error('Expected attached')
+    expect(attached.attachment.hydration.available).toBe(true)
+    expect(attached.attachment.hydration.historyTruncated).toBe(true)
+    expect(
+      Buffer.byteLength(attached.attachment.hydration.scrollback, 'utf8'),
+    ).toBeLessThanOrEqual(PERSISTENT_TERMINAL_CAPTURE_MAX_BYTES)
+    expect(attached.attachment.hydration.scrollback).toContain('TAIL_ROW_0700_')
+    expect(attached.attachment.hydration.scrollback).not.toContain('TAIL_ROW_0001_')
+    expect(attached.attachment.hydration.scrollback).not.toContain('\uFFFD')
+    attached.attachment.detach()
+
+    // Missing HVIR_REFRESH_DONE fails closed so truncated refresh-client is never ignored.
+    omitRefreshDone = true
+    expect(await port.attach(baseTarget())).toMatchObject({ status: 'unreachable' })
+    await host.dispose()
+  })
+
+  it('aborts and rejects stale control confirmations across connection-generation reset', async () => {
+    const held: Array<{
+      kind: 'create' | 'queryExact' | 'queryOp' | 'terminate'
+      channel: FakeChannel
+      resolveLate: () => void
+    }> = []
+    let primaryClient!: ReturnType<typeof createFakeClient>
+    let generation = 0
+
+    const host = createTestSshHost({
+      config: aliasConfig(),
+      prompter: { prompt: () => Promise.resolve(undefined) },
+      clientFactory: () => {
+        generation++
+        const currentGen = generation
+        const c = createFakeClient((cmd, _opts, cb) => {
+          if (cmd.includes('inotifywait')) return finishExec(cb, '', 1)
+          if (cmd.includes('HVIR_PROBE_UID')) return finishExec(cb, OK_PROBE_STDOUT)
+          if (currentGen === 1) {
+            const ch = createFakeChannel()
+            const kind = cmd.includes('HVIR_CREATED')
+              ? 'create'
+              : cmd.includes('HVIR_TERMINATED')
+                ? 'terminate'
+                : cmd.includes('HVIR_EXACT_DONE')
+                  ? 'queryExact'
+                  : 'queryOp'
+            const payload =
+              kind === 'create'
+                ? 'HVIR_CREATED\t1001\t1700000000\t$0\t%0\t2002\tlin-1\tterm-1\top-gen\tinc-1\n'
+                : kind === 'terminate'
+                  ? 'HVIR_TERMINATED\n'
+                  : kind === 'queryExact'
+                    ? 'HVIR_SRV:1001:1700000000\nHVIR_PANE\t1001\t1700000000\t$0\t%0\t2002\tlin-1\tterm-1\top-gen\tinc-1\t0\t5000\t0\t80\t24\t0\t\t\tsh\nHVIR_EXACT_DONE:$0\n'
+                    : 'HVIR_PANE\t1001\t1700000000\t$0\t%0\t2002\tlin-1\tterm-1\top-gen\tinc-1\t0\t5000\t0\t80\t24\t0\t\t\tsh\nHVIR_QUERY_DONE:lin-1:op-gen\n'
+            ch.end = vi.fn(() => {
+              held.push({
+                kind,
+                channel: ch,
+                resolveLate: () => {
+                  ch.emit('data', Buffer.from(payload))
+                  ch.emit('exit', 0)
+                  ch.closed = true
+                  ch.emit('close')
+                },
+              })
+            })
+            cb(undefined, ch)
+            return
+          }
+          if (cmd.includes('HVIR_CREATED')) {
+            return finishExec(
+              cb,
+              'HVIR_CREATED\t2001\t1700000555\t$0\t%0\t3003\tlin-1\tterm-1\top-gen\tinc-1\n',
+            )
+          }
+          finishExec(cb, '')
+        })
+        primaryClient = c
+        return c as unknown as Client
+      },
+    })
+
+    await host.connect()
+    const port = persistentPort(host)
+    // Prime probe on generation 1 so all 4 control operations enter dispatch concurrently.
+    expect((await port.probe()).available).toBe(true)
+
+    const createP = port.create(baseSpec({ launchOperationId: 'op-gen' }))
+    const queryExactP = port.queryExact(baseTarget())
+    const queryOpP = port.queryByLaunchOp({
+      hostId: HOST,
+      ownerLineage: 'lin-1',
+      launchOperationId: 'op-gen',
+    })
+    const terminateP = port.terminateExact(baseTarget())
+
+    await vi.waitFor(() => expect(held).toHaveLength(4))
+
+    // Drop generation 1 connection -> triggers resetConnectionGeneration() while ops are in flight!
+    primaryClient.emit('close')
+
+    // Even if old channels emit late confirmations, they MUST NOT return stale success.
+    for (const item of held) item.resolveLate()
+
+    expect(await createP).toMatchObject({ status: 'uncertain' })
+    expect(await terminateP).toMatchObject({ status: 'uncertain' })
+    expect(await queryExactP).toMatchObject({ status: 'unreachable' })
+    expect(await queryOpP).toMatchObject({ status: 'unreachable' })
+
+    // Reconnect on generation 2: cleared inflightCreates allows fresh operation with same launchOp.
+    await host.dispose()
+    await host.connect()
+    const gen2Create = await port.create(baseSpec({ launchOperationId: 'op-gen' }))
+    expect(gen2Create).toMatchObject({
+      status: 'created',
+      identity: { serverPid: 2001 },
     })
     await host.dispose()
   })

@@ -28,6 +28,7 @@ import {
   CAPTURE_MISMATCH_MARKER,
   META_LINE_PREFIX,
   PANE_ID_RE,
+  REFRESH_DONE_MARKER,
   SAFE_TOKEN_RE,
   SESSION_ID_RE,
   type ResolvedTmuxEndpoint,
@@ -491,8 +492,21 @@ export function parseAtomicCaptureOutput(
       },
     }
   }
+  const rawBody = rest.slice(beginSentinel.length)
+  const refreshSuffix = `${REFRESH_DONE_MARKER}\n`
+  const refreshTrimmed = rawBody.endsWith(refreshSuffix)
+    ? rawBody.slice(0, -refreshSuffix.length)
+    : rawBody.endsWith(REFRESH_DONE_MARKER)
+      ? rawBody.slice(0, -REFRESH_DONE_MARKER.length)
+      : undefined
+  if (refreshTrimmed === undefined) {
+    return {
+      status: 'unavailable',
+      reason: 'Atomic capture ended before refresh-client completed.',
+    }
+  }
   const bounded = boundCapturedScrollback(
-    rest.slice(beginSentinel.length),
+    refreshTrimmed,
     Boolean(execResult.outputTruncated) ||
       preHydrationTruncated ||
       metadata.historySize > PERSISTENT_TERMINAL_CAPTURE_MAX_LINES,
@@ -542,7 +556,7 @@ export function parseTerminateOutput(
   }
 }
 
-function boundCapturedScrollback(
+export function boundCapturedScrollback(
   raw: string,
   alreadyTruncated: boolean,
 ): { readonly scrollback: string; readonly truncated: boolean } {
@@ -559,19 +573,25 @@ function boundCapturedScrollback(
   }
   if (Buffer.byteLength(text, 'utf8') > PERSISTENT_TERMINAL_CAPTURE_MAX_BYTES) {
     truncated = true
-    text = sliceUtf8WithinBytes(text, PERSISTENT_TERMINAL_CAPTURE_MAX_BYTES)
+    text = sliceUtf8TailWithinBytes(text, PERSISTENT_TERMINAL_CAPTURE_MAX_BYTES)
   }
   return { scrollback: text, truncated }
 }
 
-function sliceUtf8WithinBytes(text: string, maxBytes: number): string {
+/** Keeps the newest `<= maxBytes` UTF-8 tail cleanly aligned to UTF-8 and line boundaries. */
+export function sliceUtf8TailWithinBytes(text: string, maxBytes: number): string {
   const buf = Buffer.from(text, 'utf8')
   if (buf.length <= maxBytes) return text
-  let end = maxBytes
-  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--
-  const sliced = buf.subarray(0, end).toString('utf8')
-  const lastNewline = sliced.lastIndexOf('\n')
-  return lastNewline >= 0 ? sliced.slice(0, lastNewline + 1) : sliced
+  let start = buf.length - maxBytes
+  // Advance past any UTF-8 continuation bytes (0x80..0xBF) so decoding never splits a code point.
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++
+  const sliced = buf.subarray(start).toString('utf8')
+  const firstNewline = sliced.indexOf('\n')
+  // Drop the partial oldest line when a later complete newline boundary exists.
+  if (firstNewline >= 0 && firstNewline + 1 < sliced.length) {
+    return sliced.slice(firstNewline + 1)
+  }
+  return sliced
 }
 
 function parseIdentityLine(
@@ -627,7 +647,7 @@ function uniqueIdentities(
   return [...bySession.values()]
 }
 
-function parseMetadataFields(
+export function parseMetadataFields(
   fields: readonly string[],
 ): PersistentTerminalSessionMetadata | undefined {
   if (fields.length < 9) return undefined

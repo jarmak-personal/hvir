@@ -130,6 +130,8 @@ export class SshHost implements ProjectHost {
       connectionGeneration: () => this.clientGeneration,
       lifecycleSignal: () => this.lifecycleAbort.signal,
       execControl: (script, execOpts) => this.exec('sh', ['-c', script], execOpts),
+      execControlStream: (script, execOpts) =>
+        this.execStream('sh', ['-c', script], execOpts),
       openAttachChannel: (script, attachOpts, onOpened) =>
         this.openPersistentAttachChannel(script, attachOpts, onOpened),
       onChannelTransportFailure: (channel, cb) =>

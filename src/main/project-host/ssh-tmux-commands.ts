@@ -26,6 +26,7 @@ export const ATTACH_ERR_PREFIX = '__HVIR_ATTACH_ERR__:'
 export const ATTACH_MISMATCH_MARKER = '__HVIR_ATTACH_MISMATCH__'
 export const CAPTURE_MISMATCH_MARKER = '__HVIR_CAPTURE_MISMATCH__'
 export const CAPTURE_BEGIN_MARKER = 'HVIR_CAPTURE_BEGIN'
+export const REFRESH_DONE_MARKER = 'HVIR_REFRESH_DONE'
 export const META_LINE_PREFIX = 'HVIR_META\t'
 
 export interface ResolvedTmuxEndpoint {
@@ -167,11 +168,12 @@ export function buildIncarnationCondition(target: PersistentTerminalTarget): str
     String(target.serverPid),
     String(target.serverStartTime),
     target.sessionId,
+    target.paneId,
     target.ownerLineage,
     target.terminalId,
     target.incarnation,
   ].join(':')
-  return `#{==:#{pid}:#{start_time}:#{session_id}:#{@hvir_owner_lineage}:#{@hvir_session_id}:#{@hvir_incarnation},${expected}}`
+  return `#{==:#{pid}:#{start_time}:#{session_id}:#{pane_id}:#{@hvir_owner_lineage}:#{@hvir_session_id}:#{@hvir_incarnation},${expected}}`
 }
 
 export function buildPaneShellCommand(spec: PersistentTerminalCreateSpec): string {
@@ -401,7 +403,7 @@ export function buildAttachChannelCommand(
     'if [ "$hvir_sowner" != "$hvir_uid" ]; then printf "__HVIR_ATTACH_ERR__:namespace-unsafe\\n"; exit 1; fi',
     'hvir_tty=$(tty 2>/dev/null || true)',
     `printf "${ATTACH_START_PREFIX}%s:%s\\n" "$$" "$hvir_tty"`,
-    `exec env -u TMUX -u TMUX_PANE ${quoteSshArgument(endpoint.tmuxPath)} -f /dev/null -S "$hvir_sock" if-shell -t ${quoteSshArgument(target.sessionId)} -F ${quoteSshArgument(cond)} ${quoteSshArgument(attachBranch)} ${quoteSshArgument(mismatchBranch)}`,
+    `exec env -u TMUX -u TMUX_PANE ${quoteSshArgument(endpoint.tmuxPath)} -f /dev/null -S "$hvir_sock" if-shell -t ${quoteSshArgument(target.paneId)} -F ${quoteSshArgument(cond)} ${quoteSshArgument(attachBranch)} ${quoteSshArgument(mismatchBranch)}`,
   ].join('\n')
 }
 
@@ -422,6 +424,7 @@ export function buildAtomicCaptureAndRefreshScript(
     `display-message -p "${CAPTURE_BEGIN_MARKER}"`,
     `if-shell -t ${target.paneId} -F "#{!=:#{history_size},0}" "capture-pane -t ${target.paneId} -p -e -J -S -${PERSISTENT_TERMINAL_CAPTURE_MAX_LINES} -E -1"`,
     `refresh-client -t ${clientTty}`,
+    `display-message -p "${REFRESH_DONE_MARKER}"`,
   ].join(' ; ')
   const mismatchBranch = `display-message -p ${CAPTURE_MISMATCH_MARKER}`
   return [
@@ -436,7 +439,7 @@ export function buildAtomicCaptureAndRefreshScript(
     '  sleep 0.03',
     'done',
     'if [ "$hvir_ready" -ne 1 ]; then printf "HVIR_CLIENT_NOT_REGISTERED\\n"; exit 0; fi',
-    `${tmux} if-shell -t ${quoteSshArgument(target.sessionId)} -F ${quoteSshArgument(cond)} ${quoteSshArgument(captureChain)} ${quoteSshArgument(mismatchBranch)}`,
+    `${tmux} if-shell -t ${quoteSshArgument(target.paneId)} -F ${quoteSshArgument(cond)} ${quoteSshArgument(captureChain)} ${quoteSshArgument(mismatchBranch)}`,
   ].join('\n')
 }
 
@@ -451,10 +454,20 @@ export function buildTerminateExactScript(
   return [
     namespaceCheckSnippet(false),
     'if [ ! -S "$hvir_sock" ]; then printf "HVIR_ABSENT\\n"; exit 0; fi',
-    `hvir_out=$(${tmux} if-shell -t ${quoteSshArgument(target.sessionId)} -F ${quoteSshArgument(cond)} ${quoteSshArgument(killBranch)} ${quoteSshArgument(notMatchedBranch)} 2>&1)`,
+    `hvir_out=$(${tmux} if-shell -t ${quoteSshArgument(target.paneId)} -F ${quoteSshArgument(cond)} ${quoteSshArgument(killBranch)} ${quoteSshArgument(notMatchedBranch)} 2>&1)`,
     'hvir_rc=$?',
-    'if [ "$hvir_rc" -ne 0 ]; then printf "HVIR_TMUX_ERR:%s\\n" "$(printf "%s" "$hvir_out" | tr "\\r\\n" "  ")"; exit 0; fi',
-    'case "$hvir_out" in *HVIR_TERMINATED*) printf "HVIR_TERMINATED\\n"; exit 0 ;; esac',
+    'if [ "$hvir_rc" -eq 0 ]; then',
+    '  case "$hvir_out" in *HVIR_TERMINATED*) printf "HVIR_TERMINATED\\n"; exit 0 ;; esac',
+    'else',
+    '  case "$hvir_out" in',
+    '    *"no server running"*|*"No such file or directory"*|*"Connection refused"*|*"failed to connect to server"*)',
+    '      printf "HVIR_ABSENT\\n"; exit 0 ;;',
+    `    *"can't find session"*|*"can't find pane"*|*"can't find window"*|*"session not found"*)`,
+    '      ;;',
+    '    *)',
+    '      printf "HVIR_TMUX_ERR:%s\\n" "$(printf "%s" "$hvir_out" | tr "\\r\\n" "  ")"; exit 0 ;;',
+    '  esac',
+    'fi',
     `hvir_srv=$(${tmux} display-message -p "#{pid}:#{start_time}" 2>&1)`,
     'hvir_srv_rc=$?',
     'if [ "$hvir_srv_rc" -ne 0 ]; then printf "HVIR_TMUX_ERR:%s\\n" "$(printf "%s" "$hvir_srv" | tr "\\r\\n" "  ")"; exit 0; fi',

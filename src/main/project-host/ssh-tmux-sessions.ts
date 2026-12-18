@@ -14,7 +14,6 @@ import type { Disposer } from '../../shared/disposer'
 import type { ExecResult } from '../../shared/fs-types'
 import type { HostId } from '../../shared/host-path'
 import {
-  PERSISTENT_TERMINAL_CAPTURE_MAX_BYTES,
   PERSISTENT_TERMINAL_CONTROL_TIMEOUT_MS,
   type PersistentTerminalAttachOptions,
   type PersistentTerminalAttachResult,
@@ -28,11 +27,13 @@ import {
   type PersistentTerminalTarget,
   type PersistentTerminalTerminateResult,
 } from './persistent-terminal-port'
+import type { ExecStreamHandle } from './project-host'
 import { abortError, withAbort } from './ssh-abort'
 import {
   SshTmuxAttachmentChannel,
   type AttachHandshakeOutcome,
 } from './ssh-tmux-attachment'
+import { collectAtomicCaptureStream } from './ssh-tmux-capture-stream'
 import {
   buildAttachChannelCommand,
   buildAtomicCaptureAndRefreshScript,
@@ -48,17 +49,16 @@ import {
 } from './ssh-tmux-commands'
 import {
   isTmuxNoServerMessage,
-  parseAtomicCaptureOutput,
   parseCreateOutput,
   parseProbeOutput,
   parseQueryByLaunchOpOutput,
   parseQueryExactOutput,
   parseTerminateOutput,
+  type ParsedAtomicCapture,
   type ParsedProbeOutput,
 } from './ssh-tmux-parsers'
 
 const CONTROL_SMALL_MAX_BUFFER = 512 * 1024
-const CAPTURE_HEADER_SLACK_BYTES = 16 * 1024
 
 export interface SshTmuxSessionsOwner {
   readonly hostId: HostId
@@ -72,6 +72,10 @@ export interface SshTmuxSessionsOwner {
       readonly allowTruncatedOutput?: boolean
     },
   ): Promise<ExecResult>
+  execControlStream(
+    command: string,
+    opts: { readonly signal?: AbortSignal },
+  ): ExecStreamHandle
   openAttachChannel(
     command: string,
     opts: {
@@ -93,6 +97,7 @@ interface InflightProbe {
 }
 
 interface InflightCreate {
+  readonly generation: number
   readonly terminalId: string
   readonly incarnation: string
   readonly promise: Promise<PersistentTerminalCreateResult>
@@ -106,15 +111,20 @@ export class SshTmuxSessions implements PersistentTerminalPort {
   private inflightProbe?: InflightProbe
   private readonly inflightCreates = new Map<string, InflightCreate>()
   private readonly activeAttachments = new Set<SshTmuxAttachmentChannel>()
+  private generationAbort = new AbortController()
 
   constructor(private readonly owner: SshTmuxSessionsOwner) {}
 
   resetConnectionGeneration(): void {
+    const previousAbort = this.generationAbort
+    this.generationAbort = new AbortController()
+    previousAbort.abort(new Error('SSH connection generation changed'))
     this.cachedProbe = undefined
     if (this.inflightProbe) {
       this.inflightProbe.abort.abort()
       this.inflightProbe = undefined
     }
+    this.inflightCreates.clear()
     this.detachAllLocalAttachments()
   }
 
@@ -124,7 +134,16 @@ export class SshTmuxSessions implements PersistentTerminalPort {
 
   async probe(signal?: AbortSignal): Promise<PersistentTerminalProbeResult> {
     if (signal?.aborted) throw abortError()
-    const parsed = await this.resolveProbe(signal)
+    const opGen = this.owner.connectionGeneration()
+    const genSignal = this.generationAbort.signal
+    const parsed = await this.resolveProbe(opGen, genSignal, signal)
+    if (!this.isGenerationCurrent(opGen, genSignal)) {
+      return {
+        available: false,
+        code: 'transport-unavailable',
+        message: 'SSH connection generation changed during tmux capability probe.',
+      }
+    }
     return parsed.result
   }
 
@@ -134,10 +153,12 @@ export class SshTmuxSessions implements PersistentTerminalPort {
   ): Promise<PersistentTerminalCreateResult> {
     const dims = validateCreateSpec(this.owner.hostId, spec)
     if (signal?.aborted) throw abortError()
+    const opGen = this.owner.connectionGeneration()
+    const genSignal = this.generationAbort.signal
 
     const opKey = `${spec.ownerLineage}:${spec.launchOperationId}`
     const existing = this.inflightCreates.get(opKey)
-    if (existing) {
+    if (existing && existing.generation === opGen) {
       if (
         existing.terminalId !== spec.terminalId ||
         existing.incarnation !== spec.incarnation
@@ -149,7 +170,15 @@ export class SshTmuxSessions implements PersistentTerminalPort {
         }
       }
       try {
-        return await withAbort(existing.promise, signal)
+        const result = await withAbort(existing.promise, signal)
+        if (!this.isGenerationCurrent(opGen, genSignal)) {
+          return {
+            status: 'uncertain',
+            message:
+              'SSH connection generation changed before create confirmation completed.',
+          }
+        }
+        return result
       } catch (reason) {
         if (isAbortError(reason) && signal?.aborted) {
           return {
@@ -164,8 +193,9 @@ export class SshTmuxSessions implements PersistentTerminalPort {
       }
     }
 
-    const run = this.executeCreate(spec, dims, signal)
+    const run = this.executeCreate(spec, dims, opGen, genSignal, signal)
     const entry: InflightCreate = {
+      generation: opGen,
       terminalId: spec.terminalId,
       incarnation: spec.incarnation,
       promise: run,
@@ -183,9 +213,17 @@ export class SshTmuxSessions implements PersistentTerminalPort {
   private async executeCreate(
     spec: PersistentTerminalCreateSpec,
     dims: { readonly cols: number; readonly rows: number },
+    opGen: number,
+    genSignal: AbortSignal,
     signal?: AbortSignal,
   ): Promise<PersistentTerminalCreateResult> {
-    const probe = await this.resolveProbe(signal)
+    const probe = await this.resolveProbe(opGen, genSignal, signal)
+    if (!this.isGenerationCurrent(opGen, genSignal)) {
+      return {
+        status: 'uncertain',
+        message: 'SSH connection generation changed before create completed.',
+      }
+    }
     if (!probe.result.available || !probe.endpoint) {
       return {
         status: 'unavailable',
@@ -199,14 +237,14 @@ export class SshTmuxSessions implements PersistentTerminalPort {
       }
     }
     if (signal?.aborted) throw abortError()
-    if (this.owner.lifecycleSignal().aborted) {
+    if (!this.isGenerationCurrent(opGen, genSignal)) {
       return {
         status: 'uncertain',
-        message: 'SSH host was disposed before create completed.',
+        message: 'SSH connection generation changed before create completed.',
       }
     }
     const script = buildCreateScript(probe.endpoint, spec, dims)
-    return this.dispatchCreate(script, spec, signal)
+    return this.dispatchCreate(script, spec, opGen, genSignal, signal)
   }
 
   async queryByLaunchOp(
@@ -215,7 +253,15 @@ export class SshTmuxSessions implements PersistentTerminalPort {
   ): Promise<PersistentTerminalLaunchOpResult> {
     validateLaunchOpQuery(this.owner.hostId, query)
     if (signal?.aborted) throw abortError()
-    const probe = await this.resolveProbe(signal)
+    const opGen = this.owner.connectionGeneration()
+    const genSignal = this.generationAbort.signal
+    const probe = await this.resolveProbe(opGen, genSignal, signal)
+    if (!this.isGenerationCurrent(opGen, genSignal)) {
+      return {
+        status: 'unreachable',
+        message: 'SSH connection generation changed during launch-operation query.',
+      }
+    }
     if (!probe.result.available || !probe.endpoint) {
       return {
         status: 'unreachable',
@@ -227,8 +273,15 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     try {
       const execResult = await this.runTimedControl(
         buildQueryByLaunchOpScript(probe.endpoint, query),
+        genSignal,
         { signal, maxBuffer: CONTROL_SMALL_MAX_BUFFER },
       )
+      if (!this.isGenerationCurrent(opGen, genSignal)) {
+        return {
+          status: 'unreachable',
+          message: 'SSH connection generation changed during launch-operation query.',
+        }
+      }
       return parseQueryByLaunchOpOutput(execResult, query)
     } catch (reason) {
       if (signal?.aborted && isAbortError(reason)) throw reason
@@ -245,7 +298,15 @@ export class SshTmuxSessions implements PersistentTerminalPort {
   ): Promise<PersistentTerminalQueryResult> {
     validateTarget(this.owner.hostId, target)
     if (signal?.aborted) throw abortError()
-    const probe = await this.resolveProbe(signal)
+    const opGen = this.owner.connectionGeneration()
+    const genSignal = this.generationAbort.signal
+    const probe = await this.resolveProbe(opGen, genSignal, signal)
+    if (!this.isGenerationCurrent(opGen, genSignal)) {
+      return {
+        status: 'unreachable',
+        message: 'SSH connection generation changed during exact session query.',
+      }
+    }
     if (!probe.result.available || !probe.endpoint) {
       return {
         status: 'unreachable',
@@ -257,8 +318,15 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     try {
       const execResult = await this.runTimedControl(
         buildQueryExactScript(probe.endpoint, target),
+        genSignal,
         { signal, maxBuffer: CONTROL_SMALL_MAX_BUFFER },
       )
+      if (!this.isGenerationCurrent(opGen, genSignal)) {
+        return {
+          status: 'unreachable',
+          message: 'SSH connection generation changed during exact session query.',
+        }
+      }
       return parseQueryExactOutput(execResult, target)
     } catch (reason) {
       if (signal?.aborted && isAbortError(reason)) throw reason
@@ -277,8 +345,16 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     validateTarget(this.owner.hostId, target)
     const dims = normalizeDimensions(opts?.cols, opts?.rows)
     if (signal?.aborted) throw abortError()
+    const attachGen = this.owner.connectionGeneration()
+    const genSignal = this.generationAbort.signal
 
-    const probe = await this.resolveProbe(signal)
+    const probe = await this.resolveProbe(attachGen, genSignal, signal)
+    if (!this.isGenerationCurrent(attachGen, genSignal)) {
+      return {
+        status: 'unreachable',
+        message: 'SSH connection changed during attachment.',
+      }
+    }
     if (!probe.result.available || !probe.endpoint) {
       return {
         status: 'unavailable',
@@ -294,14 +370,14 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     if (signal?.aborted) throw abortError()
 
     const endpoint = probe.endpoint
-    const attachGen = this.owner.connectionGeneration()
     const attachmentId = randomUUID()
+    const openSignal = signal ? AbortSignal.any([signal, genSignal]) : genSignal
     let wrapper: SshTmuxAttachmentChannel | undefined
     let openedChannel: ClientChannel
     try {
       openedChannel = await this.owner.openAttachChannel(
         buildAttachChannelCommand(endpoint, target),
-        { cols: dims.cols, rows: dims.rows, signal },
+        { cols: dims.cols, rows: dims.rows, signal: openSignal },
         (channel) => {
           const created = new SshTmuxAttachmentChannel(
             attachmentId,
@@ -337,11 +413,7 @@ export class SshTmuxSessions implements PersistentTerminalPort {
       this.owner.onChannelTransportFailure(openedChannel, cb),
     )
 
-    if (
-      signal?.aborted ||
-      this.owner.lifecycleSignal().aborted ||
-      this.owner.connectionGeneration() !== attachGen
-    ) {
+    if (signal?.aborted || !this.isGenerationCurrent(attachGen, genSignal)) {
       wrapper.abortBeforePromote()
       if (signal?.aborted) throw abortError()
       return {
@@ -352,7 +424,11 @@ export class SshTmuxSessions implements PersistentTerminalPort {
 
     let handshake: AttachHandshakeOutcome
     try {
-      handshake = await this.awaitWithTimeoutAndAbort(wrapper.handshake, signal)
+      handshake = await this.awaitWithTimeoutAndAbort(
+        wrapper.handshake,
+        genSignal,
+        signal,
+      )
     } catch (reason) {
       wrapper.abortBeforePromote()
       if (signal?.aborted && isAbortError(reason)) throw reason
@@ -375,6 +451,12 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     }
     if (handshake.status === 'closed') {
       wrapper.abortBeforePromote()
+      if (!this.isGenerationCurrent(attachGen, genSignal)) {
+        return {
+          status: 'unreachable',
+          message: 'SSH connection changed during attachment.',
+        }
+      }
       return this.classifyClosedAttach(
         target,
         handshake.mismatch,
@@ -384,27 +466,27 @@ export class SshTmuxSessions implements PersistentTerminalPort {
       )
     }
 
-    // Channel opened and registered; run one atomic single-turn metadata + scrollback
-    // capture + refresh-client over control capacity, aborted immediately if channel closes.
+    // Channel opened and registered; run one atomic single-turn metadata + bounded
+    // tail scrollback capture + refresh-client over streaming control capacity.
     const captureAbort = new AbortController()
     const stopEarlyClose = wrapper.onEarlyClose(() => captureAbort.abort())
     const combinedSignal = signal
       ? AbortSignal.any([signal, captureAbort.signal])
       : captureAbort.signal
 
-    let captureExec: ExecResult
+    let parsedCapture: ParsedAtomicCapture
     try {
-      captureExec = await this.runTimedControl(
+      parsedCapture = await this.runTimedAtomicCapture(
         buildAtomicCaptureAndRefreshScript(
           endpoint,
           target,
           handshake.clientPid,
           handshake.clientTty,
         ),
+        genSignal,
         {
           signal: combinedSignal,
-          maxBuffer: PERSISTENT_TERMINAL_CAPTURE_MAX_BYTES + CAPTURE_HEADER_SLACK_BYTES,
-          allowTruncatedOutput: true,
+          preHydrationTruncated: wrapper.isPreHydrationTruncated,
         },
       )
     } catch (reason) {
@@ -412,6 +494,13 @@ export class SshTmuxSessions implements PersistentTerminalPort {
       if (signal?.aborted) {
         wrapper.abortBeforePromote()
         throw abortError()
+      }
+      if (!this.isGenerationCurrent(attachGen, genSignal)) {
+        wrapper.abortBeforePromote()
+        return {
+          status: 'unreachable',
+          message: 'SSH connection changed during attachment.',
+        }
       }
       if (wrapper.isClosed) {
         wrapper.abortBeforePromote()
@@ -434,11 +523,7 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     }
     void stopEarlyClose()
 
-    if (
-      signal?.aborted ||
-      this.owner.lifecycleSignal().aborted ||
-      this.owner.connectionGeneration() !== attachGen
-    ) {
+    if (signal?.aborted || !this.isGenerationCurrent(attachGen, genSignal)) {
       wrapper.abortBeforePromote()
       if (signal?.aborted) throw abortError()
       return {
@@ -457,10 +542,6 @@ export class SshTmuxSessions implements PersistentTerminalPort {
       )
     }
 
-    const parsedCapture = parseAtomicCaptureOutput(
-      captureExec,
-      wrapper.isPreHydrationTruncated,
-    )
     if (parsedCapture.status === 'mismatch') {
       wrapper.abortBeforePromote()
       return {
@@ -507,7 +588,15 @@ export class SshTmuxSessions implements PersistentTerminalPort {
   ): Promise<PersistentTerminalTerminateResult> {
     validateTarget(this.owner.hostId, target)
     if (signal?.aborted) throw abortError()
-    const probe = await this.resolveProbe(signal)
+    const opGen = this.owner.connectionGeneration()
+    const genSignal = this.generationAbort.signal
+    const probe = await this.resolveProbe(opGen, genSignal, signal)
+    if (!this.isGenerationCurrent(opGen, genSignal)) {
+      return {
+        status: 'uncertain',
+        message: 'SSH connection generation changed before termination completed.',
+      }
+    }
     if (!probe.result.available || !probe.endpoint) {
       return {
         status: 'uncertain',
@@ -520,8 +609,16 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     try {
       const execResult = await this.runTimedControl(
         buildTerminateExactScript(probe.endpoint, target),
+        genSignal,
         { signal, maxBuffer: CONTROL_SMALL_MAX_BUFFER },
       )
+      if (!this.isGenerationCurrent(opGen, genSignal)) {
+        return {
+          status: 'uncertain',
+          message:
+            'SSH connection generation changed before termination confirmation completed.',
+        }
+      }
       return parseTerminateOutput(execResult)
     } catch (reason) {
       // Once dispatched, cancellation or transport loss leaves termination uncertain.
@@ -535,13 +632,22 @@ export class SshTmuxSessions implements PersistentTerminalPort {
   private async dispatchCreate(
     script: string,
     spec: PersistentTerminalCreateSpec,
+    opGen: number,
+    genSignal: AbortSignal,
     signal?: AbortSignal,
   ): Promise<PersistentTerminalCreateResult> {
     try {
-      const execResult = await this.runTimedControl(script, {
+      const execResult = await this.runTimedControl(script, genSignal, {
         signal,
         maxBuffer: CONTROL_SMALL_MAX_BUFFER,
       })
+      if (!this.isGenerationCurrent(opGen, genSignal)) {
+        return {
+          status: 'uncertain',
+          message:
+            'SSH connection generation changed before create confirmation completed.',
+        }
+      }
       return parseCreateOutput(execResult, spec)
     } catch (reason) {
       // Never kill an unacknowledged session after dispatch; #1083 reconciles via launchOperationId.
@@ -598,9 +704,21 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     }
   }
 
-  private async resolveProbe(signal?: AbortSignal): Promise<ParsedProbeOutput> {
+  private async resolveProbe(
+    generation: number,
+    genSignal: AbortSignal,
+    signal?: AbortSignal,
+  ): Promise<ParsedProbeOutput> {
     if (signal?.aborted) throw abortError()
-    const generation = this.owner.connectionGeneration()
+    if (!this.isGenerationCurrent(generation, genSignal)) {
+      return {
+        result: {
+          available: false,
+          code: 'transport-unavailable',
+          message: 'SSH connection generation changed before tmux probe completed.',
+        },
+      }
+    }
     if (this.cachedProbe && this.cachedProbe.generation === generation) {
       return this.cachedProbe.parsed
     }
@@ -608,7 +726,7 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     if (!inflight || inflight.generation !== generation) {
       const abort = new AbortController()
       const waiters = new Set<symbol>()
-      const promise = this.runProbeForGeneration(generation, abort.signal)
+      const promise = this.runProbeForGeneration(generation, genSignal, abort.signal)
       inflight = { generation, abort, waiters, promise }
       this.inflightProbe = inflight
       void promise.finally(() => {
@@ -632,21 +750,27 @@ export class SshTmuxSessions implements PersistentTerminalPort {
 
   private async runProbeForGeneration(
     generation: number,
+    genSignal: AbortSignal,
     signal: AbortSignal,
   ): Promise<ParsedProbeOutput> {
     try {
-      const execResult = await this.runTimedControl(buildProbeScript(), {
+      const execResult = await this.runTimedControl(buildProbeScript(), genSignal, {
         signal,
         maxBuffer: 64 * 1024,
       })
+      if (!this.isGenerationCurrent(generation, genSignal)) {
+        return {
+          result: {
+            available: false,
+            code: 'transport-unavailable',
+            message: 'SSH connection generation changed during tmux probe.',
+          },
+        }
+      }
       const parsed = parseProbeOutput(execResult)
       const cacheable =
         parsed.result.available || parsed.result.code !== 'transport-unavailable'
-      if (
-        cacheable &&
-        this.owner.connectionGeneration() === generation &&
-        !this.owner.lifecycleSignal().aborted
-      ) {
+      if (cacheable && this.isGenerationCurrent(generation, genSignal)) {
         this.cachedProbe = { generation, parsed }
       }
       return parsed
@@ -661,8 +785,17 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     }
   }
 
+  private isGenerationCurrent(generation: number, genSignal: AbortSignal): boolean {
+    return (
+      !genSignal.aborted &&
+      !this.owner.lifecycleSignal().aborted &&
+      this.owner.connectionGeneration() === generation
+    )
+  }
+
   private async runTimedControl(
     script: string,
+    genSignal: AbortSignal,
     opts: {
       readonly signal?: AbortSignal
       readonly maxBuffer?: number
@@ -673,7 +806,7 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     const timer = setTimeout(() => {
       timeout.abort(new Error('Remote tmux control command timed out'))
     }, PERSISTENT_TERMINAL_CONTROL_TIMEOUT_MS)
-    const signals = [this.owner.lifecycleSignal(), timeout.signal]
+    const signals = [this.owner.lifecycleSignal(), genSignal, timeout.signal]
     if (opts.signal) signals.push(opts.signal)
     const combined = AbortSignal.any(signals)
     try {
@@ -687,15 +820,42 @@ export class SshTmuxSessions implements PersistentTerminalPort {
     }
   }
 
+  private async runTimedAtomicCapture(
+    script: string,
+    genSignal: AbortSignal,
+    opts: {
+      readonly signal?: AbortSignal
+      readonly preHydrationTruncated: boolean
+    },
+  ): Promise<ParsedAtomicCapture> {
+    const timeout = new AbortController()
+    const timer = setTimeout(() => {
+      timeout.abort(new Error('Remote tmux scrollback capture timed out'))
+    }, PERSISTENT_TERMINAL_CONTROL_TIMEOUT_MS)
+    const signals = [this.owner.lifecycleSignal(), genSignal, timeout.signal]
+    if (opts.signal) signals.push(opts.signal)
+    const combined = AbortSignal.any(signals)
+    try {
+      const stream = this.owner.execControlStream(script, { signal: combined })
+      return await collectAtomicCaptureStream(stream, {
+        signal: combined,
+        preHydrationTruncated: opts.preHydrationTruncated,
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   private awaitWithTimeoutAndAbort<T>(
     task: Promise<T>,
+    genSignal: AbortSignal,
     signal?: AbortSignal,
   ): Promise<T> {
     const timeout = new AbortController()
     const timer = setTimeout(() => {
       timeout.abort(new Error('Remote tmux attach handshake timed out'))
     }, PERSISTENT_TERMINAL_CONTROL_TIMEOUT_MS)
-    const signals = [this.owner.lifecycleSignal(), timeout.signal]
+    const signals = [this.owner.lifecycleSignal(), genSignal, timeout.signal]
     if (signal) signals.push(signal)
     const combined = AbortSignal.any(signals)
     return withAbort(task, combined).finally(() => clearTimeout(timer))
