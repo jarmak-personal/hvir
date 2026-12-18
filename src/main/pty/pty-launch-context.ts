@@ -95,27 +95,31 @@ export function connectPreparedPtyTerminal(
     readonly parsed: (bytes: number) => void
     readonly repliesDispatched: (bytes: number) => void
     readonly writeConfirmed: (bytes: PtyWriteData) => Promise<void>
+    readonly hydrating?: boolean
   },
 ): void {
-  prepared?.connect({
-    get live() {
-      return callbacks.canReply()
-    },
-    parsed: callbacks.parsed,
-    repliesDispatched: callbacks.repliesDispatched,
-    writeReply: async (bytes) => {
-      if (!callbacks.canReply()) return
-      try {
+  prepared?.connect(
+    {
+      get live() {
+        return callbacks.canReply()
+      },
+      parsed: callbacks.parsed,
+      repliesDispatched: callbacks.repliesDispatched,
+      writeReply: async (bytes) => {
+        if (!callbacks.canReply()) return
+        try {
+          await callbacks.writeConfirmed(bytes)
+        } catch (error) {
+          if (callbacks.canReply()) throw error
+        }
+      },
+      writeControl: async (bytes) => {
+        if (!callbacks.canReply()) return
         await callbacks.writeConfirmed(bytes)
-      } catch (error) {
-        if (callbacks.canReply()) throw error
-      }
+      },
     },
-    writeControl: async (bytes) => {
-      if (!callbacks.canReply()) return
-      await callbacks.writeConfirmed(bytes)
-    },
-  })
+    callbacks.hydrating ? { hydrating: true } : undefined,
+  )
 }
 
 export function assertValidPreparedGeometry(prepared: PtyPreparedTerminal): void {

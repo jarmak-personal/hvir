@@ -67,6 +67,7 @@ import {
   missingPersistentPortError,
   missingPersistentPortOutcome,
   ptyLifetimeBucket,
+  startPersistentPtyLifetime,
   supersededPersistentAttachError,
   supersededPersistentAttachOutcome,
   type PersistentAttachLease,
@@ -889,48 +890,29 @@ export class PtySupervisor {
         parsed: (bytes) => terminal!.parsed(bytes),
         repliesDispatched: (bytes) => terminal!.repliesDispatched(bytes),
         writeConfirmed: (bytes) => entry.lifetime.writeConfirmed(bytes),
+        hydrating: persistent !== undefined && terminal !== undefined,
       })
+      if (lifetime instanceof PtyPersistentLifetime) {
+        await startPersistentPtyLifetime({
+          lifetime,
+          target: persistent!.target,
+          attachment: persistent!.attachment,
+          info: () => entry.info,
+          terminal,
+          stream,
+          handleExit,
+          publishPersistentLifecycle: (event) => this.publishPersistentLifecycle(event),
+          afterClose,
+          isCurrent,
+        })
+      } else {
+        lifetime.start(handleExit, afterClose)
+      }
       stream.start(
         ptySource,
         (data) => lifetime.recordLaunchOutput(data),
         terminal ? (data) => terminal.output(data) : undefined,
       )
-      if (lifetime instanceof PtyPersistentLifetime) {
-        const target = persistent!.target
-        lifetime.start({
-          onRemoteExit: (exit, rawSignal, launchOutput) => {
-            handleExit(exit, launchOutput)
-            this.publishPersistentLifecycle({
-              kind: 'confirmed-exited',
-              info: entry.info,
-              target,
-              exitCode: exit.exitCode,
-              signal: rawSignal,
-            })
-          },
-          onDetached: (reason) => {
-            void terminal?.dispose().catch(() => undefined)
-            stream.publishDetached(reason)
-            this.publishPersistentLifecycle({
-              kind: 'detached',
-              info: entry.info,
-              target,
-              reason,
-            })
-          },
-          onSessionEnded: () => {
-            void terminal?.dispose().catch(() => undefined)
-            this.publishPersistentLifecycle({
-              kind: 'confirmed-absent',
-              info: entry.info,
-              target,
-            })
-          },
-          afterClose,
-        })
-      } else {
-        lifetime.start(handleExit, afterClose)
-      }
     } catch (error) {
       this.disposeEntry(sessionId, entry)
       throw error

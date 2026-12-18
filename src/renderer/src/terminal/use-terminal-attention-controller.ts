@@ -144,8 +144,13 @@ export function useTerminalAttentionController({
   const pauseDetachedSession = useCallback(
     (id: string): void => {
       clearTimer(id)
-      if (idleStates.current.get(id) === 'armed') {
+      const currentState = idleStates.current.get(id)
+      if (currentState === 'armed') {
         pausedDetached.current.add(id)
+      } else if (currentState === 'settled') {
+        // A settled turn has already completed; reset to initial so a later
+        // reattachment screen repaint cannot manufacture a spurious Working state.
+        idleStates.current.set(id, 'initial')
       }
       updateRef.current(id, (session) =>
         session.attention === 'working' ? { ...session, attention: undefined } : session,

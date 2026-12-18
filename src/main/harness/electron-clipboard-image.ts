@@ -1,5 +1,6 @@
 import { clipboard, nativeImage } from 'electron'
 
+import type { WorkbenchRuntime } from '../workbench-runtime'
 import {
   REMOTE_IMAGE_PASTE_MAX_BYTES,
   REMOTE_IMAGE_PASTE_MAX_DIMENSION,
@@ -58,4 +59,15 @@ export function createElectronRemoteImagePasteCoordinator(
     ...options,
     clipboard: new ElectronClipboardPngSource(),
   })
+}
+
+export function installRemoteImagePaste(
+  runtime: Pick<WorkbenchRuntime, 'own'>,
+  options: Omit<RemoteImagePasteCoordinatorOptions, 'clipboard'>,
+): RemoteImagePasteCoordinator {
+  return runtime.own(
+    'remote image paste coordinator',
+    createElectronRemoteImagePasteCoordinator(options),
+    (coordinator) => coordinator.dispose(),
+  )
 }

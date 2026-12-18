@@ -1,6 +1,10 @@
 import { NATIVE_TERMINAL_LIMITS } from '../../shared/native-terminal'
 import type { PtyExit, PtyProcess } from '../project-host/project-host'
-import type { PtyPreparedTerminal, PtyTerminalInputPrefix } from './pty-contract'
+import type {
+  PtyPreparedTerminal,
+  PtyTerminalHydrationInput,
+  PtyTerminalInputPrefix,
+} from './pty-contract'
 
 const SESSION_BYTES = 128 * 1024
 const TOTAL_BYTES = SESSION_BYTES * NATIVE_TERMINAL_LIMITS.states
@@ -52,6 +56,7 @@ export class PtyTerminalOutput {
   private failed = false
   private disposing = false
   private paused = false
+  private isHydrating = false
   private bytes = 0
   private text = ''
   private textBytes = 0
@@ -78,6 +83,33 @@ export class PtyTerminalOutput {
   }
   get queuedBytes(): number {
     return this.bytes
+  }
+  get hydrating(): boolean {
+    return this.isHydrating
+  }
+  /** Feeds bounded persistent-SSH hydration under serialized ingress before live output. */
+  hydrate(input: PtyTerminalHydrationInput): Promise<void> {
+    if (!this.accepting || this.failed || this.disposing) {
+      return Promise.reject(new Error('pty-native-output-closed'))
+    }
+    if (this.active || this.isHydrating || this.accepted > 0) {
+      return Promise.reject(new Error('pty-native-hydration-order'))
+    }
+    if (!this.terminal.hydrate) return Promise.resolve()
+    this.isHydrating = true
+    const task = Promise.resolve().then(() =>
+      this.disposing ? undefined : this.terminal.hydrate!(input),
+    )
+    this.active = task
+      .catch((error: unknown) => this.fail(error))
+      .finally(() => {
+        this.isHydrating = false
+        this.active = undefined
+        this.start()
+        if (!this.active && !this.text) this.resume()
+        this.settleIdle()
+      })
+    return task
   }
   output(decoded: string): void {
     if (!this.accepting || this.failed || !decoded) return

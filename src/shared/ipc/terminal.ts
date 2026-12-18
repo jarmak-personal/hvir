@@ -102,6 +102,10 @@ export type StartPtyResponse =
       readonly identityDiverged?: true
       readonly capabilities: import('../harness-provider').HarnessProviderCapabilities
       readonly persistence?: TerminalPersistenceSummary
+      /** Discloses bounded scrollback truncation during persistent SSH hydration (ADR-098). */
+      readonly historyTruncated?: true
+      /** Discloses unavailable pre-attach scrollback capture without implying process exit. */
+      readonly hydrationUnavailable?: true
     }
   | {
       readonly outcome: 'resume-unavailable'

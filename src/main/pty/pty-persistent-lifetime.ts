@@ -54,6 +54,7 @@ export interface PersistentLifetimeHandlers {
 export class PtyPersistentLifetime {
   readonly persistent = true as const
   private closed = false
+  private hydrating = false
   private launchDiagnostic = ''
   private readonly disposers: Disposer[] = []
 
@@ -68,7 +69,11 @@ export class PtyPersistentLifetime {
   }
 
   get inputClosed(): boolean {
-    return this.closed || this.attachment.pty.inputClosed === true
+    return this.closed || this.hydrating || this.attachment.pty.inputClosed === true
+  }
+
+  setHydrating(hydrating: boolean): void {
+    this.hydrating = hydrating
   }
 
   own(dispose: Disposer): void {
@@ -118,15 +123,16 @@ export class PtyPersistentLifetime {
   }
 
   write(data: PtyWriteData): void {
-    if (!this.current) throw new Error('Persistent SSH terminal attachment is detached')
+    if (!this.current || this.hydrating)
+      throw new Error('Persistent SSH terminal attachment is not ready for input')
     this.attachment.pty.write(data)
   }
 
   writeConfirmed(data: PtyWriteData): Promise<void> {
-    if (!this.current) {
+    if (!this.current || this.hydrating) {
       return Promise.reject(
         new PtyWriteConfirmedRevokedError(
-          'Persistent SSH terminal attachment is detached',
+          'Persistent SSH terminal attachment is not ready for input',
         ),
       )
     }
@@ -134,7 +140,7 @@ export class PtyPersistentLifetime {
   }
 
   resize(cols: number, rows: number): void {
-    if (!this.current) return
+    if (!this.current || this.hydrating) return
     this.attachment.pty.resize(cols, rows)
   }
 
@@ -158,6 +164,71 @@ export class PtyPersistentLifetime {
 
   private releaseChildren(): void {
     for (const dispose of this.disposers.splice(0).reverse()) void dispose()
+  }
+}
+
+export async function startPersistentPtyLifetime(input: {
+  readonly lifetime: PtyPersistentLifetime
+  readonly target: PersistentTerminalTarget
+  readonly attachment: PersistentTerminalAttachment
+  readonly info: () => import('./pty-contract').ManagedPty
+  readonly terminal?: {
+    hydrate(input: import('./pty-contract').PtyTerminalHydrationInput): Promise<void>
+    dispose(): Promise<void>
+  }
+  readonly stream: { publishDetached(reason: PersistentTerminalDetachedReason): void }
+  readonly handleExit: (exit: PtyExit, launchOutput: string) => void
+  readonly publishPersistentLifecycle: (
+    event: import('./pty-contract').PtyPersistentLifecycleNotification,
+  ) => void
+  readonly afterClose: () => void
+  readonly isCurrent: () => boolean
+}): Promise<void> {
+  const { lifetime, target, attachment, terminal, stream } = input
+  lifetime.start({
+    onRemoteExit: (exit, rawSignal, launchOutput) => {
+      input.handleExit(exit, launchOutput)
+      input.publishPersistentLifecycle({
+        kind: 'confirmed-exited',
+        info: input.info(),
+        target,
+        exitCode: exit.exitCode,
+        signal: rawSignal,
+      })
+    },
+    onDetached: (reason) => {
+      void terminal?.dispose().catch(() => undefined)
+      stream.publishDetached(reason)
+      input.publishPersistentLifecycle({
+        kind: 'detached',
+        info: input.info(),
+        target,
+        reason,
+      })
+    },
+    onSessionEnded: () => {
+      void terminal?.dispose().catch(() => undefined)
+      input.publishPersistentLifecycle({
+        kind: 'confirmed-absent',
+        info: input.info(),
+        target,
+      })
+    },
+    afterClose: input.afterClose,
+  })
+  if (!terminal) return
+  lifetime.setHydrating(true)
+  try {
+    await terminal.hydrate({
+      scrollback: attachment.hydration.available ? attachment.hydration.scrollback : '',
+      title: attachment.metadata.title,
+      historyTruncated: attachment.hydration.historyTruncated,
+    })
+    if (!input.isCurrent()) {
+      throw new Error('Persistent SSH attachment ended during hydration')
+    }
+  } finally {
+    lifetime.setHydrating(false)
   }
 }
 

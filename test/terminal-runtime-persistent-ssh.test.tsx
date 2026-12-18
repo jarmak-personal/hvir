@@ -603,4 +603,39 @@ describe('WorkspaceCatalogDialogs SSH vs local close copy', () => {
     expect(activeContainer.textContent).toContain('2 hvir terminals will be terminated.')
     expect(activeContainer.textContent).not.toContain('unresolved sessions')
   })
+
+  it('discloses bounded hydration truncation and unavailability without implying process exit', async () => {
+    let call = 0
+    installHvirMock((channel) => {
+      if (channel === 'terminal:reattach-persistent') {
+        call += 1
+        return Promise.resolve({
+          ...startedPersistentResponse('ssh-trunc', `pty-trunc-${call}`),
+          ...(call === 1
+            ? { historyTruncated: true as const }
+            : { hydrationUnavailable: true as const }),
+        })
+      }
+      return Promise.resolve({ ok: true })
+    })
+    const registry = new TerminalRuntimeRegistry()
+    const runtime = registry.acquire(
+      runtimeOptions('ssh-trunc', {
+        persistence: { state: 'unknown' },
+        connectionState: 'connected',
+        presentation: 'visible',
+      }),
+    )
+    const container = sizedContainer()
+    runtime.attach(container)
+    await waitUntil(() => runtime.live)
+    expect(runtime.snapshot()).toMatchObject({
+      exited: false,
+      detached: false,
+      historyTruncated: true,
+      status: 'Reattached · pid 4242 · history truncated',
+    })
+    registry.dispose()
+    container.remove()
+  })
 })

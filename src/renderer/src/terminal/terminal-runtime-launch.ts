@@ -188,7 +188,12 @@ export function terminalStartedStatus(
   result: Extract<StartPtyResponse, { outcome: 'started' }>,
   context: TerminalLaunchStatusContext,
 ): string {
-  if (result.reattached) return `Reattached · pid ${result.pid}`
+  if (result.reattached) {
+    const base = `Reattached · pid ${result.pid}`
+    if (result.hydrationUnavailable) return `${base} · history unavailable`
+    if (result.historyTruncated) return `${base} · history truncated`
+    return base
+  }
   if (result.resumed) return `Resumed · pid ${result.pid}`
   if (context.replacement) return `New session · pid ${result.pid}`
   if (context.fork) return `Forked · pid ${result.pid}`
@@ -338,6 +343,7 @@ export async function runTerminalStartOrReattach(context: {
         snapshot(),
         status,
         result.persistence?.state ?? options().persistence?.state,
+        result.historyTruncated,
       ),
     )
     publishTerminalStarted(options(), result, status, Boolean(replacement))

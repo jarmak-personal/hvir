@@ -140,8 +140,8 @@ function dependencyDirectionRules(
 }
 
 const PTY_PREPARATION_DIRECTIONS = dependencyDirectionRules(
-  '(^|/)terminal/native-terminal[^/]*(\\.[cm]?[jt]sx?)?$|(^|/)(?<!shared/)agent(/|$)',
-  'The PTY supervisor consumes neutral preparation contracts, never concrete native terminal or agent-access owners.',
+  '(^|/)terminal/native-terminal[^/]*(\\.[cm]?[jt]sx?)?$|(^|/)(?<!shared/)agent(/|$)|(^|/)remote-image-paste[^/]*(\\.[cm]?[jt]sx?)?$',
+  'The PTY supervisor consumes neutral preparation contracts, never concrete native terminal, agent-access, or image-paste owners.',
 )
 
 export default tseslint.config(
@@ -318,8 +318,8 @@ export default tseslint.config(
     ignores: ['src/main/pty/pty-supervisor.ts'],
     rules: dependencyDirectionRules(
       HARNESS_IMPLEMENTATION_IMPORT_BAN +
-        '|(^|/)pty-supervisor(\\.[cm]?[jt]sx?)?$|(^|/)pty-(launch-admission|session-lifetime|session-observation|stream-attachment)(\\.[cm]?[jt]sx?)?$|(^|/)(?<!shared/)agent(/|$)',
-      'PTY internal owners import leaf contracts, never the supervisor, sibling owners, concrete harness implementations, or agent-access owners.',
+        '|(^|/)pty-supervisor(\\.[cm]?[jt]sx?)?$|(^|/)pty-(launch-admission|session-lifetime|session-observation|stream-attachment)(\\.[cm]?[jt]sx?)?$|(^|/)(?<!shared/)agent(/|$)|(^|/)remote-image-paste[^/]*(\\.[cm]?[jt]sx?)?$',
+      'PTY internal owners import leaf contracts, never the supervisor, sibling owners, concrete harness implementations, agent-access, or image-paste owners.',
     ),
   },
 
@@ -391,7 +391,16 @@ export default tseslint.config(
       'Agent-access and bridge subscribers consume leaf contracts (terminal-lifecycle-contract, pty-contract, project-host), never concrete publishers, PtySupervisor, TerminalSessionRegistry, or SSH implementations.',
     ),
   },
-  // Terminal registry and lifecycle publication never import agent-access or bridge owners.
+  // Remote image paste coordination consumes leaf contracts, never concrete terminal/SSH owners.
+  {
+    files: ['src/main/harness/remote-image-paste*.ts'],
+    rules: dependencyDirectionRules(
+      HARNESS_FACADE_IMPORT_BAN +
+        '|(^|/)(terminal-lifecycle-publication|pty-supervisor|session-registry|session-persistence-store|persistent-ssh-lifecycle)(\\.[cm]?[jt]sx?)?$|(^|/)project-host/ssh-|(^|/)ssh-(host|tmux|transport|client|file|watch|pty|stream|auth|config|command|abort|buffered|exclusive|identity|sftp|text)',
+      'Remote image paste coordination consumes leaf contracts (terminal-lifecycle-contract, pty-contract, project-host), never concrete publishers, PtySupervisor, TerminalSessionRegistry, or SSH implementations.',
+    ),
+  },
+  // Terminal registry and lifecycle publication never import agent-access, bridge, or image-paste owners.
   {
     files: [
       'src/main/terminal/terminal-lifecycle-publication.ts',
@@ -400,8 +409,8 @@ export default tseslint.config(
       'src/main/terminal/persistent-ssh-lifecycle.ts',
     ],
     rules: dependencyDirectionRules(
-      '(^|/)(?<!shared/)agent(/|$)',
-      'Terminal supervisor, registry, and lifecycle publication cannot import agent-access or bridge policy owners (runtime or type-only); composition wiring connects leaf ports.',
+      '(^|/)(?<!shared/)agent(/|$)|(^|/)remote-image-paste[^/]*(\\.[cm]?[jt]sx?)?$',
+      'Terminal supervisor, registry, and lifecycle publication cannot import agent-access, bridge, or image-paste policy owners (runtime or type-only); composition wiring connects leaf ports.',
     ),
   },
   // Concrete catalogs implement host capabilities without project persistence/workflows.
