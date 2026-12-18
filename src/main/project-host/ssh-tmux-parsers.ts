@@ -31,6 +31,7 @@ import {
   REFRESH_DONE_MARKER,
   SAFE_TOKEN_RE,
   SESSION_ID_RE,
+  TMUX_FIELD_SEP,
   type ResolvedTmuxEndpoint,
 } from './ssh-tmux-commands'
 
@@ -472,9 +473,9 @@ export function parseAtomicCaptureOutput(
   if (metaEnd < 0) {
     return { status: 'unavailable', reason: 'Remote metadata header was truncated.' }
   }
-  const metadata = parseMetadataFields(
-    stdout.slice(metaIndex + META_LINE_PREFIX.length, metaEnd).split('\t'),
-  )
+  const metaLine = stdout.slice(metaIndex + META_LINE_PREFIX.length, metaEnd)
+  const metaSep = fieldSeparator(metaLine)
+  const metadata = parseMetadataFields(metaLine.split(metaSep), metaSep)
   if (!metadata) {
     return { status: 'unavailable', reason: 'Remote metadata header was malformed.' }
   }
@@ -594,11 +595,15 @@ export function sliceUtf8TailWithinBytes(text: string, maxBytes: number): string
   return sliced
 }
 
+function fieldSeparator(line: string): string {
+  return line.includes(TMUX_FIELD_SEP) ? TMUX_FIELD_SEP : '\t'
+}
+
 function parseIdentityLine(
   line: string,
   hostId: HostId,
 ): PersistentTerminalRemoteIdentity | undefined {
-  const parts = line.split('\t')
+  const parts = line.split(fieldSeparator(line))
   if (parts.length < 9) return undefined
   const [sp, st, sid, pid, ppid, lin, tid, lop, inc] = parts
   const serverPid = Number(sp)
@@ -649,6 +654,7 @@ function uniqueIdentities(
 
 export function parseMetadataFields(
   fields: readonly string[],
+  separator = TMUX_FIELD_SEP,
 ): PersistentTerminalSessionMetadata | undefined {
   if (fields.length < 9) return undefined
   const [
@@ -683,7 +689,7 @@ export function parseMetadataFields(
     deadStatus !== undefined && /^\d+$/.test(deadStatus) ? Number(deadStatus) : undefined
   const signal = deadSig && deadSig.length > 0 ? deadSig : undefined
   return {
-    title: titleParts.join('\t'),
+    title: titleParts.join(separator),
     alternateScreen: altOn === '1',
     historySize,
     historyLimit,
@@ -704,11 +710,12 @@ function parseQueryPaneRow(
       readonly metadata: PersistentTerminalSessionMetadata
     }
   | undefined {
-  const parts = line.split('\t')
+  const sep = fieldSeparator(line)
+  const parts = line.split(sep)
   if (parts.length < 18) return undefined
-  const identity = parseIdentityLine(parts.slice(0, 9).join('\t'), hostId)
+  const identity = parseIdentityLine(parts.slice(0, 9).join(sep), hostId)
   if (!identity) return undefined
-  const metadata = parseMetadataFields(parts.slice(9))
+  const metadata = parseMetadataFields(parts.slice(9), sep)
   if (!metadata) return undefined
   return { identity, metadata }
 }
