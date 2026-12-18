@@ -26,20 +26,31 @@ requests.** Do not add progress checklists, status logs, or test-run evidence to
 [`docs/plan/`](docs/plan/00-overview.md) is frozen historical implementation context, not
 an active tracker; do not update its checkboxes or status tables to record new work.
 
-**Start substantive implementation from a governing GitHub issue.** Align on the problem,
-product fit, architecture questions, and acceptance there before editing. A PR to `main` uses
-`Closes #N`; an epic-child PR uses the exact contribution relationships documented in
-[`CONTRIBUTING.md`](CONTRIBUTING.md). Broad epics should be decomposed into independently
-reviewable child issues.
+**Prefer issue-driven development, with direct maintainer mode when authorized.** Issue-first is
+the default for features, architectural or ADR changes, cross-feature work, epics, and tracked
+roadmap items: align on the problem, product fit, architecture questions, and acceptance in a
+governing GitHub issue before editing, and link a PR to `main` with `Closes #N` (or the
+epic-child relationships documented in [`CONTRIBUTING.md`](CONTRIBUTING.md)). Broad epics should
+be decomposed into independently reviewable child issues.
+
+**Direct maintainer direction overrides the issue-first default.** An issue is not required for
+localized bug fixes, CI/release/tooling maintenance, dependency updates, small refactors, or any
+change the maintainer explicitly directs in the active conversation. If a direct request without
+an issue is broad, ambiguous, or crosses core product or ADR boundaries, briefly offer
+`hvir-create-issue` once; if the maintainer confirms to proceed directly, implement on a normal
+branch or worktree without blocking on an issue. Direct work still obeys every hard constraint,
+architecture boundary, ADR, and verification gate, and skips issue-only tooling (`issue:start`,
+`issue:context`, `project:record`/`status`/`pr`, and `Closes #N`).
 
 **Final acceptance is separately authorized.** `hvir-implement-issue` and
 `hvir-implement-epic` stop at verified, pushed pull-request handoffs. A maintainer invokes
 `hvir-merge-pr` to approve one final pull request; an explicit pull-request number wins, while an
 omitted number may reuse only one pull request from the latest verified lifecycle handoff in the
 active interaction. The skill requests GitHub's protected merge directly, then uses the focused
-Project owners to converge the native closing issue. Epic-child integration remains owned by
-`hvir-implement-epic`; ordinary and cumulative final pull requests share the small acceptance
-path.
+Project owners to converge the native closing issue when one exists (skipping Project
+reconciliation for direct pull requests with no closing issue). Epic-child integration remains
+owned by `hvir-implement-epic`; ordinary and cumulative final pull requests share the small
+acceptance path.
 
 **Do not spend effort drafting or creating an issue without the user's go-ahead.** An agent may
 briefly propose using `hvir-create-issue`, but must wait for explicit approval before invoking
@@ -49,8 +60,9 @@ it. After drafting, it must show the exact issue and receive separate approval b
 Project or repository reconciliation behavior, use the interfaces documented in
 [`docs/project-management.md`](docs/project-management.md): `project:record` for Project
 membership and Status, `project:kind` for label-derived Kind reconciliation, and `project:pr`
-for PR relationships and lifecycle reconciliation. Before implementation, use `issue:context` to
-read the normalized issue, parent, base, branch, worktree, planning state, open PRs, and conflicts.
+for PR relationships and lifecycle reconciliation. Before issue-driven implementation, use
+`issue:context` to read the normalized issue, parent, base, branch, worktree, planning state,
+open PRs, and conflicts.
 Mutating commands default to dry-run; review the plan before passing `--apply`. Invoke only the
 capability the task needs, not every command ceremonially. Final pull-request acceptance is the
 deliberate exception: explicit `hvir-merge-pr` invocation is the approval, so it uses GitHub's

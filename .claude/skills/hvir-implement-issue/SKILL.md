@@ -1,6 +1,6 @@
 ---
 name: hvir-implement-issue
-description: Implement one already-aligned hvir GitHub issue with product and architectural diligence. Use for an ordinary issue or one direct epic child when the user wants code or documentation changes, especially work that crosses features, touches established seams, risks duplicating behavior, or could enlarge composition roots and god classes. Use hvir-implement-epic instead for top-level epic coordination.
+description: Implement one already-aligned hvir GitHub issue with product and architectural diligence. Use only when implementing an existing GitHub issue number or one direct epic child. Do not invoke for direct/ad-hoc maintainer requests with no governing issue — handle those directly on a normal branch/worktree under AGENTS.md. Use hvir-implement-epic instead for top-level epic coordination.
 ---
 
 # Implement an hvir issue
@@ -11,10 +11,18 @@ before editing; raise material concerns while they are still cheap to resolve.
 
 ## Require an aligned issue
 
-Start from an issue number plus its current, aligned problem statement, desired outcome,
-and acceptance criteria. If no governing issue exists, stop and use `hvir-create-issue`
-before implementation. Run a large epic through `hvir-implement-epic`, which coordinates
-independently deliverable child issues instead of producing one giant implementation pull request.
+This skill owns the issue-driven workflow. Start from an issue number plus its current, aligned
+problem statement, desired outcome, and acceptance criteria.
+
+If the maintainer asked for a direct change without an issue, do not use this skill and do not
+block on creating an issue — work directly on a normal branch or worktree under `AGENTS.md`
+(offering `hvir-create-issue` once only when the request is broad, ambiguous, or crosses core
+product or ADR boundaries and the maintainer has not already confirmed direct mode).
+
+When working in issue-driven mode without an aligned issue yet, stop and offer
+`hvir-create-issue` before implementation. Run a large epic through `hvir-implement-epic`, which
+coordinates independently deliverable child issues instead of producing one giant implementation
+pull request.
 
 Read `AGENTS.md`, `docs/design.md`, the relevant `CONTRIBUTING.md` sections and ADRs, and the
 governing issue. Reuse unchanged context already read in this interaction; a correction needs

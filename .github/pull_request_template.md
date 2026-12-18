@@ -3,7 +3,10 @@
 Closes #
 
 <!--
-For an ordinary PR to main, keep one native `Closes #N` relationship above.
+For an issue-driven PR to main, keep one native `Closes #N` relationship above.
+
+For direct maintainer work with no governing issue, replace `Closes #` with
+`None (direct maintainer work)` or omit the line.
 
 For an epic-child PR, replace the `Closes` line with one exact whole-line trailer outside this
 comment. Automation derives the direct epic parent. Example spelling:

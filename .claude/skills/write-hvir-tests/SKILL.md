@@ -10,13 +10,14 @@ file. Preserve hvir's real Electron, Chromium, node-pty, system Git, packaging, 
 contracts while keeping pure policy cheap and direct.
 
 This skill owns test-design procedure. It does not select Git branches, worktrees, issue scope, or
-pull-request lifecycle; use `hvir-implement-issue` for those implementation responsibilities.
+pull-request lifecycle; use `hvir-implement-issue` for issue-driven implementation or follow
+`AGENTS.md` for direct maintainer work.
 
 ## Establish the behavior and owner
 
 Before choosing a test file or framework:
 
-1. Read `AGENTS.md`, `docs/design.md`, the governing issue, and the ADRs that own the behavior.
+1. Read `AGENTS.md`, `docs/design.md`, the governing issue (if any), and the ADRs that own the behavior.
 2. State the user or contributor-visible contract in one sentence. Separate it from the current
    implementation and from incidental DOM, log, class-name, timing, or call-order observations.
 3. Trace the production path through its actual owners. Inspect renderer models and effects,
