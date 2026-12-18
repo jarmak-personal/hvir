@@ -1,8 +1,6 @@
 name: Reconcile PR planning relationships
 
 on:
-  pull_request_target:
-    types: [opened, reopened, converted_to_draft, ready_for_review, edited, closed]
   issues:
     types: [reopened]
   workflow_dispatch:
@@ -26,11 +24,7 @@ concurrency:
 
 jobs:
   relationship-event:
-    if: >-
-      (github.event_name == 'pull_request_target' &&
-       (github.event.pull_request.base.ref == 'main' ||
-        startsWith(github.event.pull_request.base.ref, 'epic/'))) ||
-      (github.event_name == 'issues' && github.event.action == 'reopened')
+    if: github.event_name == 'issues' && github.event.action == 'reopened'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:

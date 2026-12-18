@@ -64,8 +64,8 @@ describe('PR planning workflow security', () => {
   it('gates every secret-bearing job on trusted default-branch automation', () => {
     expect(matches(/^\s+name: project-automation$/gm)).toHaveLength(2)
     expect(matches(/^\s+deployment: false$/gm)).toHaveLength(2)
-    expect(workflow).toContain("github.event.pull_request.base.ref == 'main'")
-    expect(workflow).toContain("startsWith(github.event.pull_request.base.ref, 'epic/')")
+    expect(workflow).not.toMatch(/pull_request_target:/)
+    expect(workflow).toContain("github.event_name == 'issues'")
     expect(workflow).toContain("github.ref == 'refs/heads/main'")
   })
 })
