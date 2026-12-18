@@ -390,3 +390,37 @@ describe('focused native client verification', () => {
       expect(selected.test(path)).toBe(false)
   })
 })
+
+describe('auto-update auto-merge PR workflow', () => {
+  it('advances one behind same-repo auto-merge PR from trusted main without checking out PR code', () => {
+    const source = readFileSync(
+      new URL('../.github/workflows/auto-update-prs.yml', import.meta.url),
+      'utf8',
+    )
+    const parsed = parse(source) as {
+      on: { push?: { branches?: string[] }; workflow_dispatch?: unknown }
+      concurrency: { group: string; 'cancel-in-progress': boolean }
+      jobs: Record<
+        string,
+        WorkflowJob & { environment?: { name: string; deployment: boolean } }
+      >
+    }
+    expect(parsed.on.push?.branches).toEqual(['main'])
+    expect(parsed.on).toHaveProperty('workflow_dispatch')
+    expect(parsed.concurrency['cancel-in-progress']).toBe(false)
+
+    const job = parsed.jobs['update-next-pr']
+    expect(job?.if).toBe("github.ref == 'refs/heads/main'")
+    expect(job?.environment).toEqual({ name: 'project-automation', deployment: false })
+    expect(source).not.toMatch(/actions\/checkout|gh pr checkout/)
+    expect(source).not.toMatch(/^\s+run:.*\$\{\{/m)
+
+    const run = job?.steps[0]?.run ?? ''
+    expect(run).toContain('select(.isDraft == false)')
+    expect(run).toContain('select(.autoMergeRequest != null)')
+    expect(run).toContain(
+      'select(.headRepositoryOwner.login == env.GITHUB_REPOSITORY_OWNER)',
+    )
+    expect(run).toContain('gh pr update-branch "$pr" --repo "$GITHUB_REPOSITORY"')
+  })
+})
