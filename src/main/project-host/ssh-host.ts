@@ -22,6 +22,7 @@ import {
   type Disposer,
   type ExecOptions,
   type ExecStreamHandle,
+  type PersistentTerminalPort,
   type ProjectHost,
   type ProjectFileTransferPort,
   type PtyProcess,
@@ -45,6 +46,7 @@ import { startBufferedSshExec } from './ssh-buffered-exec'
 import { remoteCommand } from './ssh-command'
 import { SshStreamLocalOwner } from './ssh-stream-local'
 import { createSshPtyProcess, type SshPtyProcess } from './ssh-pty-process'
+import { SshTmuxSessions } from './ssh-tmux-sessions'
 
 export {
   SSH_CONTROL_CHANNEL_BUDGET,
@@ -111,6 +113,7 @@ export class SshHost implements ProjectHost {
   }> = []
   private readonly transportPool: SshTransportPool
   private readonly streamLocalOwner: SshStreamLocalOwner
+  private readonly tmuxSessions: SshTmuxSessions
   private readonly files: SshFileAccess
   private readonly watches: SshWatchService
   constructor(private readonly options: SshHostOptions) {
@@ -122,6 +125,17 @@ export class SshHost implements ProjectHost {
       lifecycleSignal: () => this.lifecycleAbort.signal,
     })
     this.streamLocalOwner = new SshStreamLocalOwner(this.transportPool)
+    this.tmuxSessions = new SshTmuxSessions({
+      hostId: this.hostId,
+      connectionGeneration: () => this.clientGeneration,
+      lifecycleSignal: () => this.lifecycleAbort.signal,
+      execControl: (script, execOpts) => this.exec('sh', ['-c', script], execOpts),
+      openAttachChannel: (script, attachOpts, onOpened) =>
+        this.openPersistentAttachChannel(script, attachOpts, onOpened),
+      onChannelTransportFailure: (channel, cb) =>
+        this.transportPool.onChannelTransportFailure(channel, cb),
+      allocatePid: () => nextRemotePid--,
+    })
     this.files = new SshFileAccess(
       {
         hostId: this.hostId,
@@ -166,6 +180,9 @@ export class SshHost implements ProjectHost {
           : SSH_DEFAULT_MAX_CONCURRENT_EXECS,
       ),
     )
+  }
+  get persistentTerminals(): PersistentTerminalPort {
+    return this.tmuxSessions
   }
   get streamLocal() {
     const client = this.client,
@@ -223,6 +240,7 @@ export class SshHost implements ProjectHost {
     this.lifecycleAbort.abort()
     this.promptAbort?.abort()
     this.streamLocalOwner.revoke()
+    this.tmuxSessions.dispose()
     this.clientGeneration++
     this.cancelConnecting?.(new Error('SSH connection cancelled'))
     this.cancelConnecting = undefined
@@ -502,6 +520,7 @@ export class SshHost implements ProjectHost {
     this.pendingClients.add(client)
     this.streamLocalOwner.revoke()
     const generation = ++this.clientGeneration
+    this.tmuxSessions.resetConnectionGeneration()
     const previousClient = this.client
     this.client = client
     this.files.advanceGeneration()
@@ -537,6 +556,7 @@ export class SshHost implements ProjectHost {
         const current = this.client === client && this.clientGeneration === generation
         if (current) {
           this.streamLocalOwner.revoke()
+          this.tmuxSessions.resetConnectionGeneration()
           this.client = undefined
           this.files.advanceGeneration()
         }
@@ -790,6 +810,47 @@ export class SshHost implements ProjectHost {
       opts.signal,
     )
     return { channel }
+  }
+
+  private async openPersistentAttachChannel(
+    script: string,
+    opts: { readonly cols: number; readonly rows: number; readonly signal?: AbortSignal },
+    opened: (channel: ClientChannel) => void,
+  ): Promise<ClientChannel> {
+    return this.transportPool.openChannel(
+      'terminal',
+      (client) =>
+        new Promise<ClientChannel>((resolve, reject) => {
+          try {
+            client.exec(
+              remoteCommand('sh', ['-c', script], {}),
+              {
+                pty: {
+                  term: 'xterm-256color',
+                  cols: opts.cols,
+                  rows: opts.rows,
+                },
+              },
+              (error, stream) => {
+                if (error) {
+                  reject(error)
+                  return
+                }
+                try {
+                  opened(stream)
+                  resolve(stream)
+                } catch (reason) {
+                  stream.close()
+                  reject(asError(reason))
+                }
+              },
+            )
+          } catch (error) {
+            reject(asError(error))
+          }
+        }),
+      opts.signal,
+    )
   }
 
   private async openTerminalPtyChannel(
