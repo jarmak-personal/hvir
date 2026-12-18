@@ -12,12 +12,13 @@ Do not modify the candidate during the external review.
 
 Prepare these inputs before review:
 
-- the governing issue number that owns the candidate;
+- the governing issue number that owns the candidate (or `NONE` for direct maintainer work);
 - the exact base commit SHA;
 - the exact candidate commit SHA;
-- a trusted summary of the governing issue outcome;
-- the issue constraints and non-goals; and
-- the issue acceptance criteria.
+- a trusted summary of the governing issue outcome (or the maintainer-agreed task outcome when no
+  issue exists);
+- the constraints and non-goals; and
+- the acceptance criteria.
 
 Use `NONE` for an empty input. Confirm that the candidate contains no uncommitted changes.
 Confirm that `npm run verify` passed for the candidate.
@@ -198,6 +199,7 @@ or modify the candidate before the caller decides. After the caller responds, re
 evidence for rejected findings and integrate only the findings the caller selects. Do not ask the
 reviewer to inspect corrections.
 
-If the caller directs code changes, use `hvir-implement-issue` for the correction, focused checks,
-fresh `npm run verify`, commit, and push. The pre-push hook, CI, and epic acceptance tests remain
-the integration gates. Do not ask the reviewer to inspect corrections.
+If the caller directs code changes, apply the correction (using `hvir-implement-issue` when
+working from a governing issue), run focused checks, fresh `npm run verify`, commit, and push.
+The pre-push hook, CI, and epic acceptance tests remain the integration gates. Do not ask the
+reviewer to inspect corrections.

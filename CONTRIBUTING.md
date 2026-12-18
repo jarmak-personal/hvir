@@ -48,13 +48,27 @@ maintainer-authored synthesis enters the issue workflow.
 ## Maintainer development workflow
 
 The remainder of this guide describes the maintainer workflow, not an outside issue or pull-request
-path. Substantive implementation starts with a governing GitHub issue. Use the issue to align on
-the problem, product fit, constraints, architecture questions, and acceptance criteria before an
-agent or human writes the implementation. A pull request without a governing issue spends review
-time rediscovering decisions after code has made them expensive.
+path. Issue-driven development is the preferred default for features, architectural or ADR
+changes, cross-feature work, epics, and work tracked in the Project. Use a governing GitHub issue
+to align on the problem, product fit, constraints, architecture questions, and acceptance criteria
+before an agent or human writes the implementation. A large or architectural pull request without
+an issue spends review time rediscovering decisions after code has made them expensive.
 
-Small typo fixes and automated dependency updates may be obvious maintainer exceptions. For
-everything else:
+Direct maintainer work without an issue is explicitly permitted when appropriate — including
+localized bug fixes, CI/release/tooling changes, small refactors, typo fixes, dependency updates,
+or any change the maintainer directs in the active session:
+
+- **Small, localized, or operational changes:** proceed directly on a branch or worktree without
+  creating an issue.
+- **Broad, ambiguous, or architectural changes without an issue:** briefly suggest
+  `hvir-create-issue` once. If the maintainer prefers to proceed directly, respect that decision
+  and implement without blocking on an issue.
+- **Invariants in both modes:** direct work still follows the product boundaries, ADRs, seams,
+  verification gates (`npm run verify` and `.githooks/pre-push`), and focused pull-request
+  standards. Skip issue-only tooling (`issue:start`, `issue:context`, `project:record`,
+  `project:status`, `project:pr`, and `Closes #N`) when no issue governs the change.
+
+For issue-driven work:
 
 1. Create or identify the issue.
 2. Resolve product and design questions in the issue.
@@ -167,8 +181,10 @@ uses `--admin`. GitHub's ruleset, required checks, review state, base freshness,
 remain authoritative. Auto-merge allows a candidate to wait for those requirements without a
 second maintainer turn or a repository-owned dry-run classifier.
 
-After GitHub records the merge, the skill reads the native closing relationship and converges the
-one issue through the existing `project:record` owner, then reads `project:status`. A strict-base refresh
+After GitHub records the merge, the skill reads the native closing relationship and, when one
+exists, converges that issue through the existing `project:record` owner, then reads
+`project:status`. For a direct pull request with no closing issue, it skips Project reconciliation
+cleanly. A strict-base refresh
 or changed final head does not prevent that post-merge Project reconciliation. The skill creates
 no merge-phase measurement and infers no review usage. A Project failure never rolls back a
 successful merge; retry only the failed focused reconciliation operation.
@@ -601,8 +617,8 @@ evidence and any environment you could not verify; never imply a check ran when 
 
 ## Open a focused pull request
 
-Use the pull-request template. Keep the diff scoped to the governing issue, preserve unrelated
-work, and explain:
+Use the pull-request template. Keep the diff scoped to the governing issue or agreed task,
+preserve unrelated work, and explain:
 
 - why the outcome belongs in hvir;
 - the owner, seams, dependency direction, and reuse decisions;
