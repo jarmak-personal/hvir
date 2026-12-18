@@ -395,7 +395,9 @@ export function bindTerminalRuntimePaneAndPtyEvents(input: {
   const paneDisposers = paneListeners(pane, options, onEvent, surface)
   surface.mountPane(pane, input.target)
   const eventRoute = input.router.register(input.sessionId, surface.presentation, {
-    onData: () => options().onOutput(),
+    onData: () => {
+      if (input.isStarted()) options().onOutput()
+    },
     onExit: (exitCode) => {
       pane.setReadonly()
       input.onExit(exitCode)

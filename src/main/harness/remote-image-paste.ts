@@ -10,18 +10,22 @@ import type {
 } from '../renderer-resource-scopes'
 import type {
   TerminalLifecycleEvent,
+  TerminalLifecyclePhase,
   TerminalLifecycleSource,
 } from '../terminal/terminal-lifecycle-contract'
 import { harnessProvider } from './bundled-harness-providers'
 import type { HarnessRemoteImagePasteContract } from './harness-provider-contract'
 import {
   RemoteImagePasteStorage,
+  type RemoteImagePasteLeaseMetadata,
   type RemoteImagePasteReconcileEntry,
+  type RemoteImagePasteStageOptions,
   type RemoteImagePasteStoragePort,
 } from './remote-image-paste-storage'
 
 export {
   RemoteImagePasteStorage,
+  type RemoteImagePasteLeaseMetadata,
   type RemoteImagePasteReconcileEntry,
   type RemoteImagePasteReconcileSummary,
   type RemoteImagePasteStageOptions,
@@ -37,6 +41,7 @@ export const REMOTE_IMAGE_PASTE_MAX_HOST_BYTES = 64 * 1024 * 1024
 export const REMOTE_IMAGE_PASTE_TRANSFER_TIMEOUT_MS = 15_000
 export const REMOTE_IMAGE_PASTE_TTL_MS = 24 * 60 * 60_000
 const REMOTE_IMAGE_PASTE_SHUTDOWN_TIMEOUT_MS = 2_000
+const MAX_RETIRED_EVENTS_PER_HOST = 256
 
 export interface ClipboardPng {
   readonly width: number
@@ -127,10 +132,13 @@ export class RemoteImagePasteCoordinator {
   private readonly states = new Set<ImagePasteState>()
   private readonly activeTerminals = new Set<string>()
   private readonly reconciledHosts = new Set<string>()
+  private readonly reconcileTasks = new Map<string, Promise<void>>()
   private readonly reconciledEntries = new Map<
     string,
     Map<string, ReconciledImageRecord>
   >()
+  private readonly retiredEvents = new Map<string, Map<string, TerminalLifecycleEvent>>()
+  private readonly pendingLifecycleReconcile = new Set<ProjectHost>()
   private readonly pendingCleanup = new Map<ProjectHost, Set<HostPath>>()
   private readonly hostDisposers = new Map<ProjectHost, () => void | Promise<void>>()
   private readonly disposePtyExit: () => void | Promise<void>
@@ -146,6 +154,14 @@ export class RemoteImagePasteCoordinator {
     this.disposeLifecycle = options.lifecycle?.subscribe((event) =>
       this.handleLifecycleEvent(event),
     )
+    const snapshot = options.lifecycle?.snapshot()
+    if (snapshot) {
+      for (const event of snapshot.sessions) {
+        if (isReleaseLifecyclePhase(event.phase)) {
+          this.handleLifecycleEvent(event)
+        }
+      }
+    }
   }
 
   async paste(
@@ -234,17 +250,30 @@ export class RemoteImagePasteCoordinator {
     try {
       void this.drainPendingCleanup(target.host)
       if (needsReconcile && this.storage.reconcile) {
-        const summary = await withTimeout(
-          this.storage.reconcile(target.host, state.controller.signal, {
-            persistent: target.persistent,
-          }),
-          REMOTE_IMAGE_PASTE_TRANSFER_TIMEOUT_MS,
-          () => state.controller.abort(),
-          this.setTimer,
-          this.clearTimer,
-        )
-        this.reconciledHosts.add(hostKey)
-        this.recordReconciledEntries(target.host, summary.entries)
+        const inflight = this.reconcileTasks.get(hostKey)
+        if (inflight) {
+          await withTimeout(
+            inflight,
+            REMOTE_IMAGE_PASTE_TRANSFER_TIMEOUT_MS,
+            () => state.controller.abort(),
+            this.setTimer,
+            this.clearTimer,
+          )
+        }
+        if (!this.reconciledHosts.has(hostKey)) {
+          const summary = await withTimeout(
+            this.storage.reconcile(target.host, state.controller.signal, {
+              persistent: target.persistent,
+            }),
+            REMOTE_IMAGE_PASTE_TRANSFER_TIMEOUT_MS,
+            () => state.controller.abort(),
+            this.setTimer,
+            this.clearTimer,
+          )
+          this.reconciledHosts.add(hostKey)
+          this.pendingLifecycleReconcile.delete(target.host)
+          this.recordReconciledEntries(target.host, summary.entries)
+        }
         if (!this.isCurrent(state)) {
           return { outcome: 'failed', reason: 'target-changed' }
         }
@@ -252,7 +281,21 @@ export class RemoteImagePasteCoordinator {
           return { outcome: 'failed', reason: 'busy' }
         }
       }
-      const stageOptions = target.persistent ? { persistent: true } : undefined
+      const stageOptions: RemoteImagePasteStageOptions | undefined = target.persistent
+        ? {
+            persistent: true,
+            ...(target.remoteIncarnation
+              ? {
+                  lease: {
+                    hostId: target.host.hostId,
+                    terminalId: target.terminalId,
+                    remoteIncarnation: target.remoteIncarnation,
+                    workspaceRoot: target.workspaceRoot,
+                  },
+                }
+              : {}),
+          }
+        : undefined
       state.stageTask = (
         stageOptions
           ? this.storage.stage(
@@ -358,6 +401,9 @@ export class RemoteImagePasteCoordinator {
     for (const dispose of this.hostDisposers.values()) void dispose()
     this.hostDisposers.clear()
     this.pendingCleanup.clear()
+    this.pendingLifecycleReconcile.clear()
+    this.reconcileTasks.clear()
+    this.retiredEvents.clear()
   }
 
   private resolveTarget(
@@ -424,7 +470,12 @@ export class RemoteImagePasteCoordinator {
     if (this.disposed) return
     if (event.phase === 'attached') {
       const host = this.options.getHost(event.hostId)
-      if (host?.connectionState === 'connected') void this.drainPendingCleanup(host)
+      if (host?.connectionState === 'connected') {
+        if (this.pendingLifecycleReconcile.has(host)) {
+          void this.reconcilePersistentForLifecycle(host)
+        }
+        void this.drainPendingCleanup(host)
+      }
       return
     }
     if (event.phase === 'detached') {
@@ -445,14 +496,122 @@ export class RemoteImagePasteCoordinator {
     }
     // termination-pending | terminated | confirmed-exited | confirmed-absent |
     // workspace-removed | host-removed
+    this.rememberRetiredEvent(event)
     for (const state of [...this.states]) {
       if (state.target.persistent && matchesIncarnation(state.target, event)) {
         void this.retire(state, false, event.phase === 'host-removed')
       }
     }
+    this.retireReconciledForEvent(event)
+    const hostKey = reconcileKey(event.hostId, true)
+    if (this.storage.reconcile !== undefined && !this.reconciledHosts.has(hostKey)) {
+      const host = this.options.getHost(event.hostId)
+      if (host?.connectionState === 'connected') {
+        void this.reconcilePersistentForLifecycle(host)
+      } else if (host && event.phase !== 'host-removed') {
+        this.pendingLifecycleReconcile.add(host)
+        this.observeHost(host)
+      }
+    }
     if (event.phase === 'host-removed') {
       this.clearHostObserversIfRemoved(event.hostId)
     }
+  }
+
+  private rememberRetiredEvent(event: TerminalLifecycleEvent): void {
+    let byIncarnation = this.retiredEvents.get(event.hostId)
+    if (!byIncarnation) {
+      byIncarnation = new Map()
+      this.retiredEvents.set(event.hostId, byIncarnation)
+    }
+    const key = `${event.terminalId}:${event.remoteIncarnation}`
+    byIncarnation.set(key, event)
+    if (byIncarnation.size > MAX_RETIRED_EVENTS_PER_HOST) {
+      const oldest = byIncarnation.keys().next().value
+      if (oldest !== undefined) byIncarnation.delete(oldest)
+    }
+  }
+
+  private retireReconciledForEvent(event: TerminalLifecycleEvent): void {
+    const records = this.reconciledEntries.get(event.hostId)
+    if (!records) return
+    const hostRemoved = event.phase === 'host-removed'
+    for (const [rawPath, record] of [...records.entries()]) {
+      if (!record.entry.lease || !matchesLeaseEvent(record.entry.lease, event)) {
+        continue
+      }
+      if (record.timer) this.clearTimer(record.timer)
+      records.delete(rawPath)
+      const host = this.options.getHost(event.hostId) ?? record.host
+      if (!hostRemoved || host.connectionState === 'connected') {
+        void this.cleanupPath(host, record.entry.path, !hostRemoved)
+      }
+    }
+    if (records.size === 0) this.reconciledEntries.delete(event.hostId)
+  }
+
+  private reconcilePersistentForLifecycle(host: ProjectHost): Promise<void> {
+    if (
+      this.disposed ||
+      !this.storage.reconcile ||
+      host.connectionState !== 'connected'
+    ) {
+      return Promise.resolve()
+    }
+    const hostKey = reconcileKey(host.hostId, true)
+    if (this.reconciledHosts.has(hostKey)) {
+      this.pendingLifecycleReconcile.delete(host)
+      this.releaseIdleHostObserver(host)
+      return Promise.resolve()
+    }
+    const existing = this.reconcileTasks.get(hostKey)
+    if (existing) return existing
+    const controller = new AbortController()
+    const task = withTimeout(
+      this.storage.reconcile(host, controller.signal, { persistent: true }),
+      REMOTE_IMAGE_PASTE_TRANSFER_TIMEOUT_MS,
+      () => controller.abort(),
+      this.setTimer,
+      this.clearTimer,
+    )
+      .then((summary) => {
+        if (this.disposed) return
+        this.reconciledHosts.add(hostKey)
+        this.pendingLifecycleReconcile.delete(host)
+        this.recordReconciledEntries(host, summary.entries)
+        this.releaseIdleHostObserver(host)
+      })
+      .catch(() => {
+        // Keep pending lifecycle reconciliation for a subsequent reconnect or paste.
+      })
+      .finally(() => {
+        if (this.reconcileTasks.get(hostKey) === task) {
+          this.reconcileTasks.delete(hostKey)
+        }
+      })
+    this.reconcileTasks.set(hostKey, task)
+    return task
+  }
+
+  private findMatchingReleaseEvent(
+    lease: RemoteImagePasteLeaseMetadata | undefined,
+  ): TerminalLifecycleEvent | undefined {
+    if (!lease) return undefined
+    const remembered = this.retiredEvents.get(lease.hostId)
+    if (remembered) {
+      for (const event of remembered.values()) {
+        if (matchesLeaseEvent(lease, event)) return event
+      }
+    }
+    const snapshot = this.options.lifecycle?.snapshot()
+    if (snapshot) {
+      for (const event of snapshot.sessions) {
+        if (isReleaseLifecyclePhase(event.phase) && matchesLeaseEvent(lease, event)) {
+          return event
+        }
+      }
+    }
+    return undefined
   }
 
   private clearHostObserversIfRemoved(hostId: string): void {
@@ -462,7 +621,11 @@ export class RemoteImagePasteCoordinator {
       if (host.hostId !== hostId) continue
       this.hostDisposers.delete(host)
       this.pendingCleanup.delete(host)
+      this.pendingLifecycleReconcile.delete(host)
       void dispose()
+    }
+    for (const host of [...this.pendingLifecycleReconcile]) {
+      if (host.hostId === hostId) this.pendingLifecycleReconcile.delete(host)
     }
     const records = this.reconciledEntries.get(hostId)
     if (records) {
@@ -471,6 +634,7 @@ export class RemoteImagePasteCoordinator {
       }
       this.reconciledEntries.delete(hostId)
     }
+    this.retiredEvents.delete(hostId)
   }
 
   private retireTerminal(info: ManagedPty): void {
@@ -510,6 +674,14 @@ export class RemoteImagePasteCoordinator {
     const now = this.now()
     for (const entry of entries) {
       if (trackedPaths.has(entry.path.path) || records.has(entry.path.path)) continue
+      const releaseEvent = this.findMatchingReleaseEvent(entry.lease)
+      if (releaseEvent) {
+        const retryOnReconnect = releaseEvent.phase !== 'host-removed'
+        if (retryOnReconnect || host.connectionState === 'connected') {
+          void this.cleanupPath(host, entry.path, retryOnReconnect)
+        }
+        continue
+      }
       const remainingMs = Math.min(
         REMOTE_IMAGE_PASTE_TTL_MS,
         Math.max(0, entry.mtimeMs + REMOTE_IMAGE_PASTE_TTL_MS - now),
@@ -524,6 +696,7 @@ export class RemoteImagePasteCoordinator {
       }, remainingMs)
       records.set(entry.path.path, record)
     }
+    if (records.size === 0) this.reconciledEntries.delete(host.hostId)
   }
 
   private expireReconciledEntry(hostId: string, rawPath: string): void {
@@ -639,7 +812,11 @@ export class RemoteImagePasteCoordinator {
     this.hostDisposers.set(
       host,
       host.onConnectionState((state) => {
-        if (state === 'connected') void this.drainPendingCleanup(host)
+        if (state !== 'connected') return
+        if (this.pendingLifecycleReconcile.has(host)) {
+          void this.reconcilePersistentForLifecycle(host)
+        }
+        void this.drainPendingCleanup(host)
       }),
     )
   }
@@ -657,15 +834,45 @@ export class RemoteImagePasteCoordinator {
     }
     if (paths.size === 0) {
       this.pendingCleanup.delete(host)
-      const dispose = this.hostDisposers.get(host)
-      this.hostDisposers.delete(host)
-      try {
-        await dispose?.()
-      } catch {
-        // Removing an idle observer is best effort.
-      }
+      this.releaseIdleHostObserver(host)
     }
   }
+
+  private releaseIdleHostObserver(host: ProjectHost): void {
+    if (this.pendingCleanup.has(host) || this.pendingLifecycleReconcile.has(host)) return
+    const dispose = this.hostDisposers.get(host)
+    if (!dispose) return
+    this.hostDisposers.delete(host)
+    void Promise.resolve(dispose()).catch(() => undefined)
+  }
+}
+
+function isReleaseLifecyclePhase(phase: TerminalLifecyclePhase): boolean {
+  return (
+    phase === 'termination-pending' ||
+    phase === 'terminated' ||
+    phase === 'confirmed-exited' ||
+    phase === 'confirmed-absent' ||
+    phase === 'workspace-removed' ||
+    phase === 'host-removed'
+  )
+}
+
+function matchesLeaseEvent(
+  lease: RemoteImagePasteLeaseMetadata,
+  event: TerminalLifecycleEvent,
+): boolean {
+  if (
+    lease.hostId !== event.hostId ||
+    lease.terminalId !== event.terminalId ||
+    lease.remoteIncarnation !== event.remoteIncarnation
+  ) {
+    return false
+  }
+  if (event.phase === 'workspace-removed') {
+    return hostPathEquals(lease.workspaceRoot, event.workspaceRoot)
+  }
+  return true
 }
 
 function reconcileKey(hostId: string, persistent: boolean): string {

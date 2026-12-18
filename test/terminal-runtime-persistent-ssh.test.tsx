@@ -606,7 +606,7 @@ describe('WorkspaceCatalogDialogs SSH vs local close copy', () => {
 
   it('discloses bounded hydration truncation and unavailability without implying process exit', async () => {
     let call = 0
-    installHvirMock((channel) => {
+    const mock = installHvirMock((channel) => {
       if (channel === 'terminal:reattach-persistent') {
         call += 1
         return Promise.resolve({
@@ -635,6 +635,20 @@ describe('WorkspaceCatalogDialogs SSH vs local close copy', () => {
       historyTruncated: true,
       status: 'Reattached · pid 4242 · history truncated',
     })
+
+    // Detach and reattach when hydration is unavailable: discloses non-exit unavailability.
+    mock.emit('pty:detached', { id: 'ssh-trunc', reason: 'transport-lost' })
+    await waitUntil(() => !runtime.live)
+    const secondOutcome = await runtime.reattach(false)
+    expect(secondOutcome).toEqual({ outcome: 'attached', instanceId: 'pty-trunc-2' })
+    expect(runtime.live).toBe(true)
+    expect(call).toBe(2)
+    expect(runtime.snapshot()).toMatchObject({
+      exited: false,
+      detached: false,
+      status: 'Reattached · pid 4242 · history unavailable',
+    })
+    expect(runtime.snapshot().historyTruncated).toBeUndefined()
     registry.dispose()
     container.remove()
   })

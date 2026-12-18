@@ -11,6 +11,13 @@ import {
 } from './terminal-attention'
 import type { TerminalSession } from './terminal-workspace-model'
 
+/**
+ * Bounded initial-repaint suppression window after same-app persistent SSH
+ * reattachment so tmux's initial screen redraw never manufactures Working on an
+ * armed turn (ADR-098).
+ */
+export const PERSISTENT_REATTACH_REPAINT_WINDOW_MS = 250
+
 export function useTerminalAttentionController({
   idleThresholdMs,
   onUpdateSession,
@@ -28,6 +35,7 @@ export function useTerminalAttentionController({
   const idleTimers = useRef(new Map<string, number>())
   const idleStates = useRef(new Map<string, TerminalIdleAttentionState>())
   const pausedDetached = useRef(new Set<string>())
+  const reattachRepaintUntil = useRef(new Map<string, number>())
   updateRef.current = onUpdateSession
   idleThresholdRef.current = idleThresholdMs
 
@@ -42,6 +50,7 @@ export function useTerminalAttentionController({
     idleTimers.current.clear()
     idleStates.current.clear()
     pausedDetached.current.clear()
+    reattachRepaintUntil.current.clear()
     focusedTerminal.current = undefined
   }, [])
 
@@ -90,6 +99,7 @@ export function useTerminalAttentionController({
     (id: string): void => {
       clearTimer(id)
       pausedDetached.current.delete(id)
+      reattachRepaintUntil.current.delete(id)
       focusedTerminal.current = id
     },
     [clearTimer],
@@ -100,6 +110,7 @@ export function useTerminalAttentionController({
       clearTimer(id)
       idleStates.current.delete(id)
       pausedDetached.current.delete(id)
+      reattachRepaintUntil.current.delete(id)
       if (focusedTerminal.current === id) focusedTerminal.current = undefined
     },
     [clearTimer],
@@ -116,6 +127,7 @@ export function useTerminalAttentionController({
   }, [])
 
   const recordInput = useCallback((id: string, data: string): void => {
+    reattachRepaintUntil.current.delete(id)
     const current = idleStates.current.get(id) ?? 'initial'
     idleStates.current.set(id, terminalIdleAttentionAfterInput(current, data))
   }, [])
@@ -127,6 +139,7 @@ export function useTerminalAttentionController({
         id,
         window.setTimeout(() => {
           idleTimers.current.delete(id)
+          reattachRepaintUntil.current.delete(id)
           idleStates.current.set(id, 'settled')
           if (focusedTerminal.current !== id || !appFocused.current) {
             raiseAttention(id, 'idle')
@@ -144,6 +157,7 @@ export function useTerminalAttentionController({
   const pauseDetachedSession = useCallback(
     (id: string): void => {
       clearTimer(id)
+      reattachRepaintUntil.current.delete(id)
       const currentState = idleStates.current.get(id)
       if (currentState === 'armed') {
         pausedDetached.current.add(id)
@@ -161,12 +175,22 @@ export function useTerminalAttentionController({
 
   /**
    * ADR-098: resume live idle observation on same-app reattach so a turn that
-   * became quiet during the outage raises Ready once.
+   * became quiet during the outage raises Ready once without letting tmux's
+   * initial attach repaint manufacture a Working transition.
    */
   const resumeReattachedSession = useCallback(
     (id: string): void => {
       if (!pausedDetached.current.delete(id)) return
       if (idleStates.current.get(id) !== 'armed') return
+      const repaintWindowMs = Math.min(
+        PERSISTENT_REATTACH_REPAINT_WINDOW_MS,
+        Math.floor(idleThresholdRef.current / 2),
+      )
+      if (repaintWindowMs > 0) {
+        reattachRepaintUntil.current.set(id, Date.now() + repaintWindowMs)
+      } else {
+        reattachRepaintUntil.current.delete(id)
+      }
       if (focusedTerminal.current === id && appFocused.current) return
       scheduleIdleTimer(id)
     },
@@ -175,9 +199,22 @@ export function useTerminalAttentionController({
 
   const recordOutput = useCallback(
     (id: string): void => {
+      if (pausedDetached.current.has(id)) {
+        // Flushed attach bytes arriving while the detached turn is still paused
+        // cannot manufacture Working or clear the paused armed turn.
+        return
+      }
+      const repaintUntil = reattachRepaintUntil.current.get(id)
+      if (repaintUntil !== undefined) {
+        if (Date.now() < repaintUntil) {
+          // Suppress initial tmux attach repaint so an armed turn that went
+          // quiet during the outage settles to Ready once without Working.
+          return
+        }
+        reattachRepaintUntil.current.delete(id)
+      }
       const focused = focusedTerminal.current === id && appFocused.current
       clearTimer(id)
-      pausedDetached.current.delete(id)
       const decision = terminalOutputAttentionDecision(
         idleStates.current.get(id) ?? 'initial',
       )

@@ -1,5 +1,14 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readFile,
+  rm,
+  stat as fsStat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -11,9 +20,11 @@ import {
   REMOTE_IMAGE_PASTE_MAX_HOST_BYTES,
   REMOTE_IMAGE_PASTE_MAX_HOST_ITEMS,
   type ClipboardPngSource,
+  type RemoteImagePasteLeaseMetadata,
   type RemoteImagePasteReconcileEntry,
   type RemoteImagePasteStoragePort,
 } from '../src/main/harness/remote-image-paste'
+import { leasePathFor } from '../src/main/harness/remote-image-paste-storage'
 import type { ProjectHost, PtyExit } from '../src/main/project-host/project-host'
 import type { ManagedPty } from '../src/main/pty/pty-contract'
 import type {
@@ -282,10 +293,130 @@ describe('RemoteImagePasteStorage persistent SSH root and cross-restart reconcil
     expect(summary.entries[0]?.path).toEqual(hostPath(REMOTE_ID, freshImg))
     expect(summary.entries[0]?.byteLength).toBe(1234)
     // Verify expired file was removed while unrelated file and fresh image survived.
-    const { stat } = await import('node:fs/promises')
-    await expect(stat(expiredImg)).rejects.toThrow()
-    await expect(stat(freshImg)).resolves.toBeDefined()
-    await expect(stat(unrelatedFile)).resolves.toBeDefined()
+    await expect(fsStat(expiredImg)).rejects.toThrow()
+    await expect(fsStat(freshImg)).resolves.toBeDefined()
+    await expect(fsStat(unrelatedFile)).resolves.toBeDefined()
+  })
+
+  it('persists private 0600 lease.json metadata, restores it on reconcile, fails closed on tampered metadata, and removes leaf cleanly', async () => {
+    const fakeTmp = await mkdtemp(join(tmpdir(), 'hvir-img-lease-'))
+    tempDirs.push(fakeTmp)
+    const host = {
+      hostId: REMOTE_ID,
+      exec: async (cmd: string, args: readonly string[]) => {
+        const { stdout, stderr } = await execFileAsync(cmd, [...args], {
+          env: {
+            ...process.env,
+            TMPDIR: fakeTmp,
+            XDG_RUNTIME_DIR: '/should/not/be/used',
+          },
+        })
+        return { code: 0, signal: null, stdout, stderr }
+      },
+      writeFile: async (path: HostPath, bytes: Uint8Array) => {
+        await writeFile(path.path, bytes)
+      },
+      stat: async (path: HostPath) => {
+        const info = await fsStat(path.path)
+        return {
+          type: info.isFile() ? ('file' as const) : ('other' as const),
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          mode: info.mode,
+        }
+      },
+      removeFile: async (path: HostPath) => {
+        await rm(path.path, { force: true })
+      },
+    } as unknown as ProjectHost
+
+    const lease: RemoteImagePasteLeaseMetadata = {
+      hostId: REMOTE_ID,
+      terminalId: 'term-persisted',
+      remoteIncarnation: 'inc-persisted-1',
+      workspaceRoot: REMOTE_ROOT,
+    }
+    const writerStorage = new RemoteImagePasteStorage()
+    const stagedPath = await writerStorage.stage(
+      host,
+      new Uint8Array([9, 8, 7, 6]),
+      new AbortController().signal,
+      { persistent: true, lease },
+    )
+    const stagedLeasePath = leasePathFor(stagedPath)
+    const leaseInfo = await fsStat(stagedLeasePath.path)
+    expect(leaseInfo.mode & 0o777).toBe(0o600)
+    expect(JSON.parse(await readFile(stagedLeasePath.path, 'utf8'))).toEqual({
+      hostId: REMOTE_ID,
+      terminalId: 'term-persisted',
+      remoteIncarnation: 'inc-persisted-1',
+      workspaceRoot: { hostId: REMOTE_ID, path: REMOTE_ROOT.path },
+    })
+
+    // Add a foreign-host lease, corrupt lease, non-0600 lease, and expired lease to verify fail-closed parsing & reaping.
+    const uid = process.getuid!()
+    const root = join(fakeTmp, `hvir-${uid}`, 'image-paste')
+    const corruptLeaf = join(root, 'paste.corrupt1')
+    const foreignLeaf = join(root, 'paste.foreign1')
+    const laxModeLeaf = join(root, 'paste.laxmode1')
+    const expiredLeaf = join(root, 'paste.expired1')
+    for (const dir of [corruptLeaf, foreignLeaf, laxModeLeaf, expiredLeaf]) {
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await writeFile(join(dir, 'image.png'), Buffer.alloc(12, 1), { mode: 0o600 })
+    }
+    await writeFile(join(corruptLeaf, 'lease.json'), '{not-json', { mode: 0o600 })
+    await writeFile(
+      join(foreignLeaf, 'lease.json'),
+      JSON.stringify({
+        hostId: 'ssh:other-box',
+        terminalId: 'term-foreign',
+        remoteIncarnation: 'inc-foreign',
+        workspaceRoot: { hostId: 'ssh:other-box', path: '/srv/other' },
+      }),
+      { mode: 0o600 },
+    )
+    await writeFile(
+      join(laxModeLeaf, 'lease.json'),
+      JSON.stringify({
+        hostId: REMOTE_ID,
+        terminalId: 'term-lax',
+        remoteIncarnation: 'inc-lax',
+        workspaceRoot: { hostId: REMOTE_ID, path: '/srv/repo' },
+      }),
+      { mode: 0o600 },
+    )
+    await chmod(join(laxModeLeaf, 'lease.json'), 0o644)
+    await writeFile(
+      join(expiredLeaf, 'lease.json'),
+      JSON.stringify({
+        hostId: REMOTE_ID,
+        terminalId: 'term-old',
+        remoteIncarnation: 'inc-old',
+        workspaceRoot: { hostId: REMOTE_ID, path: '/srv/repo' },
+      }),
+      { mode: 0o600 },
+    )
+    const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60_000)
+    await utimes(join(expiredLeaf, 'image.png'), twoDaysAgo, twoDaysAgo)
+
+    // Fresh storage instance (simulating app restart) reconciles and restores exact lease metadata.
+    const restartedStorage = new RemoteImagePasteStorage()
+    const summary = await restartedStorage.reconcile(host, new AbortController().signal, {
+      persistent: true,
+    })
+    const byPath = new Map(summary.entries.map((entry) => [entry.path.path, entry]))
+    expect(byPath.get(stagedPath.path)?.lease).toEqual(lease)
+    expect(byPath.get(join(corruptLeaf, 'image.png'))?.lease).toBeUndefined()
+    expect(byPath.get(join(foreignLeaf, 'image.png'))?.lease).toBeUndefined()
+    expect(byPath.get(join(laxModeLeaf, 'image.png'))?.lease).toBeUndefined()
+    expect(byPath.has(join(expiredLeaf, 'image.png'))).toBe(false)
+    await expect(fsStat(expiredLeaf)).rejects.toThrow()
+
+    // Removing the staged path cleans up image.png, lease.json, and the leaf directory.
+    await restartedStorage.remove(host, stagedPath)
+    await expect(fsStat(stagedPath.path)).rejects.toThrow()
+    await expect(fsStat(stagedLeasePath.path)).rejects.toThrow()
+    await expect(fsStat(stagedPath.path.slice(0, -'/image.png'.length))).rejects.toThrow()
   })
 })
 
@@ -301,7 +432,15 @@ describe('RemoteImagePasteCoordinator persistent SSH leases and cross-restart bo
       fixture.host,
       expect.any(Uint8Array),
       expect.any(AbortSignal),
-      { persistent: true },
+      {
+        persistent: true,
+        lease: {
+          hostId: REMOTE_ID,
+          terminalId: terminal.id,
+          remoteIncarnation: 'inc-term-survive',
+          workspaceRoot: REMOTE_ROOT,
+        },
+      },
     )
     expect(fixture.remove).not.toHaveBeenCalled()
 
@@ -549,5 +688,241 @@ describe('RemoteImagePasteCoordinator persistent SSH leases and cross-restart bo
     })
     expect(fixture.stage).not.toHaveBeenCalled()
     await fixture.coordinator.dispose()
+  })
+
+  it('releases surviving cross-restart leases on explicit termination, confirmed loss, and workspace removal while preserving unrelated sessions', async () => {
+    const now = Date.now()
+    const otherRoot = hostPath(REMOTE_ID, '/srv/other-repo')
+    const survivingEntries: RemoteImagePasteReconcileEntry[] = [
+      {
+        path: persistentPath('surv1'),
+        byteLength: 1024,
+        mtimeMs: now - 60_000,
+        lease: {
+          hostId: REMOTE_ID,
+          terminalId: 'term-term',
+          remoteIncarnation: 'inc-term',
+          workspaceRoot: REMOTE_ROOT,
+        },
+      },
+      {
+        path: persistentPath('surv2'),
+        byteLength: 1024,
+        mtimeMs: now - 60_000,
+        lease: {
+          hostId: REMOTE_ID,
+          terminalId: 'term-lost',
+          remoteIncarnation: 'inc-lost',
+          workspaceRoot: REMOTE_ROOT,
+        },
+      },
+      {
+        path: persistentPath('surv3'),
+        byteLength: 1024,
+        mtimeMs: now - 60_000,
+        lease: {
+          hostId: REMOTE_ID,
+          terminalId: 'term-ws',
+          remoteIncarnation: 'inc-ws',
+          workspaceRoot: REMOTE_ROOT,
+        },
+      },
+      {
+        path: persistentPath('keep1'),
+        byteLength: 1024,
+        mtimeMs: now - 60_000,
+        lease: {
+          hostId: REMOTE_ID,
+          terminalId: 'term-keep',
+          remoteIncarnation: 'inc-keep',
+          workspaceRoot: otherRoot,
+        },
+      },
+      {
+        path: persistentPath('anon1'),
+        byteLength: 512,
+        mtimeMs: now - 60_000,
+      },
+    ]
+
+    // Fresh coordinator after restart — NO post-restart paste has occurred yet!
+    const fixture = createFixture({
+      terminals: [],
+      reconciledEntries: survivingEntries,
+      now: () => now,
+    })
+
+    // 1. Explicit termination triggers persistent reconciliation and deletes only matching lease.
+    fixture.lifecycle.publish({
+      hostId: REMOTE_ID,
+      terminalId: 'term-term',
+      ownerLineage: 'lineage-a',
+      remoteIncarnation: 'inc-term',
+      workspaceRoot: REMOTE_ROOT,
+      phase: 'terminated',
+      occurredAt: now,
+    })
+    await vi.waitFor(() =>
+      expect(fixture.remove).toHaveBeenCalledWith(fixture.host, persistentPath('surv1')),
+    )
+    expect(fixture.reconcile).toHaveBeenCalledOnce()
+
+    // 2. Confirmed loss releases matching reconciled lease (retrying on reconnect if offline).
+    fixture.emitConnection('disconnected')
+    fixture.remove.mockRejectedValueOnce(new Error('offline'))
+    fixture.lifecycle.publish({
+      hostId: REMOTE_ID,
+      terminalId: 'term-lost',
+      ownerLineage: 'lineage-a',
+      remoteIncarnation: 'inc-lost',
+      workspaceRoot: REMOTE_ROOT,
+      phase: 'confirmed-absent',
+      occurredAt: now,
+    })
+    await vi.waitFor(() => expect(fixture.connectionListenerCount()).toBe(1))
+    fixture.emitConnection('connected')
+    await vi.waitFor(() =>
+      expect(fixture.remove).toHaveBeenCalledWith(fixture.host, persistentPath('surv2')),
+    )
+    await vi.waitFor(() => expect(fixture.connectionListenerCount()).toBe(0))
+
+    // 3. Workspace removal with mismatched workspaceRoot cannot delete term-ws; exact workspaceRoot does.
+    fixture.lifecycle.publish({
+      hostId: REMOTE_ID,
+      terminalId: 'term-ws',
+      ownerLineage: 'lineage-a',
+      remoteIncarnation: 'inc-ws',
+      workspaceRoot: otherRoot,
+      phase: 'workspace-removed',
+      occurredAt: now,
+    })
+    expect(fixture.remove).not.toHaveBeenCalledWith(fixture.host, persistentPath('surv3'))
+    fixture.lifecycle.publish({
+      hostId: REMOTE_ID,
+      terminalId: 'term-ws',
+      ownerLineage: 'lineage-a',
+      remoteIncarnation: 'inc-ws',
+      workspaceRoot: REMOTE_ROOT,
+      phase: 'workspace-removed',
+      occurredAt: now,
+    })
+    await vi.waitFor(() =>
+      expect(fixture.remove).toHaveBeenCalledWith(fixture.host, persistentPath('surv3')),
+    )
+
+    // Unrelated session lease and anonymous lease remain completely untouched.
+    expect(fixture.remove).not.toHaveBeenCalledWith(fixture.host, persistentPath('keep1'))
+    expect(fixture.remove).not.toHaveBeenCalledWith(fixture.host, persistentPath('anon1'))
+    await fixture.coordinator.dispose()
+  })
+
+  it('applies lifecycle snapshot release phases and offline pre-reconcile events once connected after restart', async () => {
+    const now = Date.now()
+    const survivingEntries: RemoteImagePasteReconcileEntry[] = [
+      {
+        path: persistentPath('snap1'),
+        byteLength: 512,
+        mtimeMs: now - 30_000,
+        lease: {
+          hostId: REMOTE_ID,
+          terminalId: 'term-snap',
+          remoteIncarnation: 'inc-snap',
+          workspaceRoot: REMOTE_ROOT,
+        },
+      },
+      {
+        path: persistentPath('offline1'),
+        byteLength: 512,
+        mtimeMs: now - 30_000,
+        lease: {
+          hostId: REMOTE_ID,
+          terminalId: 'term-offline',
+          remoteIncarnation: 'inc-offline',
+          workspaceRoot: REMOTE_ROOT,
+        },
+      },
+      {
+        path: persistentPath('keep2'),
+        byteLength: 512,
+        mtimeMs: now - 30_000,
+        lease: {
+          hostId: REMOTE_ID,
+          terminalId: 'term-alive',
+          remoteIncarnation: 'inc-alive',
+          workspaceRoot: REMOTE_ROOT,
+        },
+      },
+    ]
+
+    const lifecycle = new TerminalLifecyclePublication()
+    // Pre-populate snapshot before coordinator constructs (e.g., workspace already marked removed).
+    lifecycle.publish({
+      hostId: REMOTE_ID,
+      terminalId: 'term-snap',
+      ownerLineage: 'lineage-a',
+      remoteIncarnation: 'inc-snap',
+      workspaceRoot: REMOTE_ROOT,
+      phase: 'workspace-removed',
+      occurredAt: now,
+    })
+
+    let connectionState: HostConnectionState = 'disconnected'
+    const connectionListeners = new Set<(state: HostConnectionState) => void>()
+    const host = {
+      hostId: REMOTE_ID,
+      get connectionState() {
+        return connectionState
+      },
+      onConnectionState: (listener: (state: HostConnectionState) => void) => {
+        connectionListeners.add(listener)
+        return () => connectionListeners.delete(listener)
+      },
+    } as unknown as ProjectHost
+    const reconcile = vi.fn<NonNullable<RemoteImagePasteStoragePort['reconcile']>>(() =>
+      Promise.resolve({ entries: survivingEntries }),
+    )
+    const remove = vi.fn<RemoteImagePasteStoragePort['remove']>(() => Promise.resolve())
+    const coordinator = new RemoteImagePasteCoordinator({
+      clipboard: { read: vi.fn(() => undefined) },
+      storage: {
+        reconcile,
+        stage: vi.fn(),
+        remove,
+      },
+      getHost: (hostId) => (hostId === REMOTE_ID ? host : undefined),
+      resources: { assertCurrent: vi.fn(), register: vi.fn() },
+      lifecycle,
+      now: () => now,
+      ptys: {
+        get: () => undefined,
+        isOwnedBy: () => false,
+        write: vi.fn(),
+        onExit: () => () => undefined,
+      },
+    })
+
+    // Confirmed loss arrives while host is still offline after restart.
+    lifecycle.publish({
+      hostId: REMOTE_ID,
+      terminalId: 'term-offline',
+      ownerLineage: 'lineage-a',
+      remoteIncarnation: 'inc-offline',
+      workspaceRoot: REMOTE_ROOT,
+      phase: 'confirmed-exited',
+      occurredAt: now,
+    })
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(connectionListeners.size).toBe(1)
+
+    // Host reconnects -> coordinator reconciles once and deletes both snap1 and offline1 while preserving keep2.
+    connectionState = 'connected'
+    for (const listener of [...connectionListeners]) listener('connected')
+    await vi.waitFor(() => {
+      expect(remove).toHaveBeenCalledWith(host, persistentPath('snap1'))
+      expect(remove).toHaveBeenCalledWith(host, persistentPath('offline1'))
+    })
+    expect(remove).not.toHaveBeenCalledWith(host, persistentPath('keep2'))
+    await vi.waitFor(() => expect(connectionListeners.size).toBe(0))
+    await coordinator.dispose()
   })
 })

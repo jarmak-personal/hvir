@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  PERSISTENT_REATTACH_REPAINT_WINDOW_MS,
   useTerminalAttentionController,
   useTerminalAttentionRollup,
 } from '../src/renderer/src/terminal/use-terminal-attention-controller'
@@ -154,6 +155,84 @@ describe('terminal attention controller', () => {
     expect(session.attention).toBe('working')
     act(() => {
       vi.advanceTimersByTime(1_000)
+    })
+    expect(session.attention).toBe('idle')
+  })
+
+  it('does not raise Working from initial tmux attach repaint on an armed turn and still fires Ready once', () => {
+    const transitions: Array<TerminalSession['attention']> = []
+    act(() => {
+      root.render(
+        <AttentionControllerProbe
+          onUpdateSession={(id, update) => {
+            if (id !== session.id) return
+            const next = update(session)
+            if (next !== session) {
+              session = next
+              transitions.push(next.attention)
+            }
+          }}
+        />,
+      )
+    })
+
+    act(() => {
+      controller?.recordInput(session.id, '\r')
+      controller?.recordOutput(session.id)
+    })
+    expect(session.attention).toBe('working')
+
+    // Detach while remote turn is armed; remote agent finishes during the outage.
+    act(() => {
+      controller?.pauseDetachedSession(session.id)
+    })
+    expect(session.attention).toBeUndefined()
+    transitions.length = 0
+
+    // Initial tmux attach repaint arrives both right before and immediately after reattach.
+    act(() => {
+      controller?.recordOutput(session.id)
+      controller?.resumeReattachedSession(session.id)
+      controller?.recordOutput(session.id)
+      vi.advanceTimersByTime(PERSISTENT_REATTACH_REPAINT_WINDOW_MS - 1)
+      controller?.recordOutput(session.id)
+    })
+    expect(session.attention).toBeUndefined()
+    expect(transitions).toEqual([])
+
+    // Resumed idle timer fires Ready once at the threshold without ever raising Working.
+    act(() => {
+      vi.advanceTimersByTime(1_000 - (PERSISTENT_REATTACH_REPAINT_WINDOW_MS - 1))
+    })
+    expect(session.attention).toBe('idle')
+    expect(transitions).toEqual(['idle'])
+  })
+
+  it('still resumes Working when genuine post-repaint live output arrives after same-app reattach', () => {
+    act(() => {
+      controller?.recordInput(session.id, '\r')
+      controller?.recordOutput(session.id)
+      controller?.pauseDetachedSession(session.id)
+      controller?.resumeReattachedSession(session.id)
+      // Initial attach repaint is suppressed.
+      controller?.recordOutput(session.id)
+    })
+    expect(session.attention).toBeUndefined()
+
+    // Genuine live output after the repaint window resumes Working and settles to Ready once quiet.
+    act(() => {
+      vi.advanceTimersByTime(PERSISTENT_REATTACH_REPAINT_WINDOW_MS)
+      controller?.recordOutput(session.id)
+    })
+    expect(session.attention).toBe('working')
+
+    act(() => {
+      vi.advanceTimersByTime(999)
+    })
+    expect(session.attention).toBe('working')
+
+    act(() => {
+      vi.advanceTimersByTime(1)
     })
     expect(session.attention).toBe('idle')
   })
