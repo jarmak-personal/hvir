@@ -1,0 +1,69 @@
+name: Native terminal dev cache
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - scripts/native-terminal/**
+      - packages/native-terminal/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-terminal-cache
+  cancel-in-progress: true
+
+jobs:
+  warm-cache:
+    name: Warm native Ghostty cache (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-24.04
+          - name: macOS arm64
+            os: macos-15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Cache native Ghostty development runtime
+        id: native-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            packages/native-terminal/build/development
+            packages/native-terminal/build/Release
+          key: native-terminal-dev-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/native-terminal/**', 'packages/native-terminal/**') }}
+
+      - name: Install native renderer prerequisites (Linux)
+        if: steps.native-cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes pkg-config libegl-dev libgl1-mesa-dri
+
+      - name: Require macOS shader compiler
+        if: steps.native-cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
+        run: |
+          if ! xcrun metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcrun metal --version
+
+      - name: Install dependencies
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Prepare native Ghostty development runtime
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: npm run native:prepare

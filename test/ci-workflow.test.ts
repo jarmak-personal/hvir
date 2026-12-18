@@ -291,18 +291,28 @@ describe('CI workflow', () => {
   })
 
   it('keeps cancellation scoped to the current pull request', () => {
-    expect(workflow.jobs['electron-smoke']?.steps).toContainEqual(
-      expect.objectContaining({
-        name: 'Cache native Ghostty development runtime',
-        uses: 'actions/cache@v6',
-      }),
+    const linuxCache = workflow.jobs['electron-smoke']?.steps.find(
+      (step) => step.name === 'Cache native Ghostty development runtime',
     )
-    expect(workflow.jobs['macos-electron-smoke']?.steps).toContainEqual(
-      expect.objectContaining({
-        name: 'Cache native Ghostty development runtime',
-        uses: 'actions/cache@v6',
-      }),
+    const macosCache = workflow.jobs['macos-electron-smoke']?.steps.find(
+      (step) => step.name === 'Cache native Ghostty development runtime',
     )
+    const cacheWarmer = parse(
+      readFileSync(
+        new URL('../.github/workflows/native-terminal-cache.yml', import.meta.url),
+        'utf8',
+      ),
+    ) as { jobs: Record<string, WorkflowJob> }
+    const warmCache = cacheWarmer.jobs['warm-cache']?.steps.find(
+      (step) => step.name === 'Cache native Ghostty development runtime',
+    )
+    expect(linuxCache).toMatchObject({ uses: 'actions/cache@v6' })
+    expect(macosCache).toMatchObject({ uses: 'actions/cache@v6' })
+    expect(warmCache).toMatchObject({
+      uses: 'actions/cache@v6',
+      with: linuxCache?.with,
+    })
+    expect(macosCache?.with).toEqual(linuxCache?.with)
     expect(workflow.concurrency).toEqual({
       group: 'ci-${{ github.event.pull_request.number || github.ref }}',
       'cancel-in-progress': true,
