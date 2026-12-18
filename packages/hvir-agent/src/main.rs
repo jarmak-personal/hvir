@@ -1,4 +1,7 @@
 //! Transport only. The application owns every command and authorization decision.
+mod discovery;
+
+use discovery::{resolve_endpoint, ClientError, CONTRACT};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::env;
@@ -8,7 +11,6 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-const CONTRACT: &str = "1.0";
 const FRAME_BYTES: usize = 256 * 1024;
 const STDIN_BYTES: usize = 128 * 1024;
 const DEADLINE: Duration = Duration::from_secs(191);
@@ -38,44 +40,19 @@ struct Response {
     exit_status: u8,
 }
 
-fn selected_endpoint(argv: &[String], inherited: Option<String>) -> Result<(String, bool), String> {
-    let mut explicit = None;
-    let mut index = 0;
-    while index < argv.len() {
-        if argv[index] == "--instance" {
-            index += 1;
-            explicit = Some(
-                argv.get(index)
-                    .ok_or("Missing --instance endpoint")?
-                    .clone(),
-            );
-        } else if let Some(value) = argv[index].strip_prefix("--instance=") {
-            explicit = Some(value.to_owned());
-        }
-        index += 1;
-    }
-    let defaults = explicit.is_none() || explicit == inherited;
-    let endpoint = explicit
-        .or(inherited)
-        .ok_or("No hvir SSH endpoint; use an hvir terminal or select --instance")?;
-    if !endpoint.starts_with('/') || endpoint.len() >= 104 || endpoint.contains('\0') {
-        return Err(
-            "Instance selection must be an absolute socket endpoint shorter than 104 bytes".into(),
-        );
-    }
-    Ok((endpoint, defaults))
-}
-
-fn read_input<R: Read>(input: R) -> Result<String, String> {
+fn read_input<R: Read>(input: R) -> Result<String, ClientError> {
     let mut bytes = Vec::new();
     input
         .take((STDIN_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|_| "Could not read command stdin")?;
+        .map_err(|_| ClientError::Unavailable("Could not read command stdin".into()))?;
     if bytes.len() > STDIN_BYTES {
-        return Err("Command stdin exceeds its bound".into());
+        return Err(ClientError::Unavailable(
+            "Command stdin exceeds its bound".into(),
+        ));
     }
-    String::from_utf8(bytes).map_err(|_| "Command stdin must be UTF-8".into())
+    String::from_utf8(bytes)
+        .map_err(|_| ClientError::Unavailable("Command stdin must be UTF-8".into()))
 }
 
 fn connect(endpoint: &std::path::Path, timeout: Duration) -> io::Result<UnixStream> {
@@ -83,23 +60,26 @@ fn connect(endpoint: &std::path::Path, timeout: Duration) -> io::Result<UnixStre
     socket.connect_timeout(&SockAddr::unix(endpoint)?, timeout)?;
     Ok(UnixStream::from(std::os::fd::OwnedFd::from(socket)))
 }
-fn remaining(deadline: Instant) -> Result<Duration, String> {
+fn remaining(deadline: Instant) -> Result<Duration, ClientError> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|value| !value.is_zero())
         .ok_or_else(|| {
-            "Connection deadline ended; execution may be uncertain; request was not replayed".into()
+            ClientError::Unavailable(
+                "Connection deadline ended; execution may be uncertain; request was not replayed"
+                    .into(),
+            )
         })
 }
 #[cfg(test)]
-fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Response, String> {
+fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Response, ClientError> {
     exchange_until(stream, request, Instant::now() + DEADLINE)
 }
 fn exchange_until(
     stream: &mut UnixStream,
     request: &Request,
     deadline: Instant,
-) -> Result<Response, String> {
+) -> Result<Response, ClientError> {
     send_request_until(stream, request, deadline)?;
     receive_response_until(stream, deadline)
 }
@@ -107,27 +87,33 @@ fn send_request_until(
     stream: &mut UnixStream,
     request: &Request,
     deadline: Instant,
-) -> Result<(), String> {
-    let mut frame = serde_json::to_vec(request).map_err(|_| "Could not frame command")?;
+) -> Result<(), ClientError> {
+    let mut frame = serde_json::to_vec(request)
+        .map_err(|_| ClientError::Unavailable("Could not frame command".into()))?;
     frame.push(b'\n');
     if frame.len() > FRAME_BYTES {
-        return Err("Command frame exceeds its bound".into());
+        return Err(ClientError::Unavailable(
+            "Command frame exceeds its bound".into(),
+        ));
     }
     let mut offset = 0;
     while offset < frame.len() {
         stream
             .set_write_timeout(Some(remaining(deadline)?))
-            .map_err(|_| INTERRUPTED)?;
+            .map_err(|_| ClientError::Unavailable(INTERRUPTED.into()))?;
         match stream.write(&frame[offset..]) {
-            Ok(0) => return Err(INTERRUPTED.into()),
+            Ok(0) => return Err(ClientError::Unavailable(INTERRUPTED.into())),
             Ok(bytes) => offset += bytes,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(INTERRUPTED.into()),
+            Err(_) => return Err(ClientError::Unavailable(INTERRUPTED.into())),
         }
     }
     Ok(())
 }
-fn receive_response_until(stream: &mut UnixStream, deadline: Instant) -> Result<Response, String> {
+fn receive_response_until(
+    stream: &mut UnixStream,
+    deadline: Instant,
+) -> Result<Response, ClientError> {
     let mut response = Vec::new();
     let mut queued_only = false;
     loop {
@@ -135,44 +121,62 @@ fn receive_response_until(stream: &mut UnixStream, deadline: Instant) -> Result<
         if !queued_only && stream.set_read_timeout(Some(timeout)).is_err() {
             // Darwin can reject timeout configuration after close with a result still queued.
             // Drain only immediately available bytes; never block without a configured bound.
-            stream.set_nonblocking(true).map_err(|_| INTERRUPTED)?;
+            stream
+                .set_nonblocking(true)
+                .map_err(|_| ClientError::Unavailable(INTERRUPTED.into()))?;
             queued_only = true;
         }
         let mut chunk = [0; 4096];
         let bytes = match stream.read(&mut chunk) {
-            Ok(0) => return Err("Connection ended without a result; execution may be uncertain; request was not replayed".into()),
+            Ok(0) => {
+                return Err(ClientError::Unavailable(
+                    "Connection ended without a result; execution may be uncertain; request was not replayed"
+                        .into(),
+                ))
+            }
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(INTERRUPTED.into()),
+            Err(_) => return Err(ClientError::Unavailable(INTERRUPTED.into())),
         };
         response.extend_from_slice(&chunk[..bytes]);
         if response.len() > FRAME_BYTES {
-            return Err("Application result exceeds its framing bound".into());
+            return Err(ClientError::Unavailable(
+                "Application result exceeds its framing bound".into(),
+            ));
         }
         if let Some(newline) = response.iter().position(|byte| *byte == b'\n') {
             if newline != response.len() - 1 {
-                return Err("Application returned multiple result frames".into());
+                return Err(ClientError::Unavailable(
+                    "Application returned multiple result frames".into(),
+                ));
             }
             break;
         }
     }
-    let value: Response = serde_json::from_slice(&response)
-        .map_err(|_| "Application returned an invalid agent contract")?;
+    let value: Response = serde_json::from_slice(&response).map_err(|_| {
+        ClientError::Unavailable("Application returned an invalid agent contract".into())
+    })?;
     if value.contract != CONTRACT {
-        return Err("Application returned an unsupported agent contract".into());
+        return Err(ClientError::Incompatible(format!(
+            "Incompatible hvir-agent bridge contract; this client supports contract {CONTRACT}. Restart the terminal or update hvir-agent"
+        )));
     }
     Ok(value)
 }
 
-fn command() -> Result<Response, String> {
+fn command() -> Result<Response, ClientError> {
     let argv: Vec<String> = env::args_os()
         .skip(1)
         .map(|arg| {
             arg.into_string()
-                .map_err(|_| "Arguments must be UTF-8".to_owned())
+                .map_err(|_| ClientError::Unavailable("Arguments must be UTF-8".to_owned()))
         })
         .collect::<Result<_, _>>()?;
-    let (endpoint, use_defaults) = selected_endpoint(&argv, env::var("HVIR_AGENT_ENDPOINT").ok())?;
+    let (endpoint, use_defaults) = resolve_endpoint(
+        &argv,
+        env::var("HVIR_AGENT_DISCOVERY").ok(),
+        env::var("HVIR_AGENT_ENDPOINT").ok(),
+    )?;
     let stdin = if argv.iter().any(|arg| arg == "--stdin") {
         read_input(io::stdin().lock())?
     } else {
@@ -194,7 +198,10 @@ fn command() -> Result<Response, String> {
     let deadline = Instant::now() + DEADLINE;
     let mut stream =
         connect(std::path::Path::new(&endpoint), Duration::from_secs(8)).map_err(|_| {
-            "SSH agent endpoint is unavailable; stale endpoints never select another connection"
+            ClientError::Unavailable(
+                "SSH agent endpoint is unavailable; stale endpoints never select another connection"
+                    .into(),
+            )
         })?;
     exchange_until(&mut stream, &request, deadline)
 }
@@ -239,8 +246,8 @@ fn main() {
                 response.exit_status
             }
         }
-        Err(message) => {
-            let value = serde_json::json!({"contract": CONTRACT, "ok": false, "error": {"code": "unavailable", "message": message}});
+        Err(error) => {
+            let value = serde_json::json!({"contract": CONTRACT, "ok": false, "error": {"code": error.code(), "message": error.message()}});
             println!("{value}");
             69
         }
@@ -255,11 +262,24 @@ mod tests {
     fn endpoint_selection_never_inherits_a_different_instances_context() {
         let argv = vec!["report".into(), "--instance".into(), "/other.sock".into()];
         assert_eq!(
-            selected_endpoint(&argv, Some("/terminal.sock".into())).unwrap(),
+            resolve_endpoint(&argv, None, Some("/terminal.sock".into())).unwrap(),
             ("/other.sock".into(), false)
         );
-        assert!(selected_endpoint(&[], None).is_err());
-        assert!(selected_endpoint(&[], Some("relative".into())).is_err());
+        assert!(resolve_endpoint(&[], None, None).is_err());
+        assert!(resolve_endpoint(&[], None, Some("relative".into())).is_err());
+    }
+    #[test]
+    fn mismatched_response_contract_reports_bounded_incompatibility() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        server
+            .write_all(b"{\"contract\":\"2.0\",\"stdout\":\"\",\"stderr\":\"\",\"exitStatus\":0}\n")
+            .unwrap();
+        drop(server);
+        let error = receive_response_until(&mut client, Instant::now() + DEADLINE)
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), "incompatible-client");
+        assert!(error.message().contains("contract 1.0"));
     }
     #[test]
     fn input_is_bounded_utf8() {
@@ -317,8 +337,8 @@ mod tests {
         .err()
         .unwrap();
         thread.join().unwrap();
-        assert!(error.contains("uncertain"), "{error}");
-        assert!(error.contains("not replayed"), "{error}");
+        assert!(error.message().contains("uncertain"), "{error:?}");
+        assert!(error.message().contains("not replayed"), "{error:?}");
     }
     #[test]
     fn peer_closed_before_response_deadline_preserves_uncertainty() {
@@ -339,8 +359,8 @@ mod tests {
         // Peer closure precedes timeout configuration; macOS may reject the
         // socket option itself before the response read can observe EOF.
         let error = receive_response_until(&mut client, deadline).err().unwrap();
-        assert!(error.contains("uncertain"), "{error}");
-        assert!(error.contains("not replayed"), "{error}");
+        assert!(error.message().contains("uncertain"), "{error:?}");
+        assert!(error.message().contains("not replayed"), "{error:?}");
     }
     #[test]
     fn complete_result_queued_before_peer_close_is_accepted() {
@@ -372,8 +392,8 @@ mod tests {
             let error = receive_response_until(&mut client, Instant::now() + DEADLINE)
                 .err()
                 .unwrap();
-            assert!(error.contains("uncertain"), "{error}");
-            assert!(error.contains("not replayed"), "{error}");
+            assert!(error.message().contains("uncertain"), "{error:?}");
+            assert!(error.message().contains("not replayed"), "{error:?}");
         }
     }
     #[test]
@@ -391,8 +411,8 @@ mod tests {
             Instant::now() + DEADLINE,
         )
         .unwrap_err();
-        assert!(error.contains("uncertain"), "{error}");
-        assert!(error.contains("not replayed"), "{error}");
+        assert!(error.message().contains("uncertain"), "{error:?}");
+        assert!(error.message().contains("not replayed"), "{error:?}");
     }
     #[test]
     fn fragments_cannot_renew_the_absolute_exchange_deadline() {

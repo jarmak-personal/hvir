@@ -743,4 +743,47 @@ describe('resolved adapter for existing dependency direction policy', () => {
       ),
     ).toEqual([])
   })
+
+  it('rejects reverse imports from terminal supervisor, registry, and lifecycle publication to agent owners', async () => {
+    for (const owner of [
+      'src/main/pty/pty-supervisor.ts',
+      'src/main/pty/pty-contract.ts',
+      'src/main/terminal/terminal-lifecycle-publication.ts',
+      'src/main/terminal/session-registry.ts',
+      'src/main/terminal/session-persistence-store.ts',
+      'src/main/terminal/persistent-ssh-lifecycle.ts',
+    ]) {
+      for (const [target, specifier] of [
+        ['src/main/agent/remote-client-owner.ts', '../agent/remote-client-owner'],
+        ['src/main/agent/agent-application.ts', '../agent/agent-application'],
+        ['src/main/agent/remote-client-cache.ts', '../agent/remote-client-cache'],
+        ['src/main/agent/remote-agent-discovery.ts', '../agent/remote-agent-discovery'],
+      ] as const) {
+        for (const source of [
+          `import { x } from '${specifier}'`,
+          `import type { X } from '${specifier}'`,
+          `type X = import('${specifier}').X`,
+          `void import('${specifier}')`,
+        ]) {
+          const violations = await checkModuleDirections(
+            graph(owner, target, source),
+            root,
+          )
+          expect(violations.length).toBeGreaterThan(0)
+        }
+      }
+      expect(
+        await checkModuleDirections(
+          graph(
+            owner,
+            'src/main/terminal/terminal-lifecycle-contract.ts',
+            owner.startsWith('src/main/terminal/')
+              ? "import type { TerminalLifecycleEvent } from './terminal-lifecycle-contract'"
+              : "import type { TerminalLifecycleEvent } from '../terminal/terminal-lifecycle-contract'",
+          ),
+          root,
+        ),
+      ).toEqual([])
+    }
+  })
 })
