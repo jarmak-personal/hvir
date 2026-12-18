@@ -1,8 +1,9 @@
 # ADR-096: Native terminal as the sole engine
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-086](ADR-086-native-terminal-state-and-presentation.md) | partial | Retention of the web engine as a compatibility route.
 > Supersedes: [ADR-095](ADR-095-native-terminal-development-setup.md) | partial | Legacy development command and packaged engine selection.
+> Superseded by: [ADR-098](ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Prohibition on reconstructing terminal state from partial output only for bounded pre-attach normal-screen scrollback hydration into a fresh native libghostty state on persistent SSH reattachment to a surviving remote tmux process; sole libghostty engine ownership, verified packaging, and no crash reconstruction after native-host loss remain unchanged.
 
 ## Context
 

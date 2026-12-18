@@ -8,6 +8,7 @@
 > Superseded by: [ADR-053](ADR-053-local-agent-workbench-access.md) | partial | Protected terminal environment vocabulary only: add instance endpoint and exact workspace/session targeting.
 > Superseded by: [ADR-058](ADR-058-explicit-command-once-terminal-handoff.md) | partial | Explicit fresh ordinary-shell command handoff only; persistent profiles, trusted providers, protected environment, and exact harness recovery remain unchanged.
 > Superseded by: [ADR-086](ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane as the named provider-blind terminal boundary.
+> Superseded by: [ADR-097](ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Matching-launch-revision requirement only for exact live attachment to a surviving persistent SSH process; fresh launches, confirmed-loss provider resume, host/trust checks, and provider-owned composition remain unchanged.
 
 ## Context
 

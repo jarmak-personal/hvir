@@ -4,6 +4,7 @@
 > Superseded by: [ADR-045](ADR-045-explicit-outside-project-viewing.md) | partial | Temporary document viewing addendum: location, document-type, and automatic image-read scope.
 > Superseded by: [ADR-051](ADR-051-approved-finite-connector-execution.md) | partial | Registered-root requirement for explicit approved connector execution and its application-local working context only.
 > Superseded by: [ADR-055](ADR-055-connection-scoped-remote-agent-client.md) | partial | Prohibition on cached remote helper files, only for the bundled connection-scoped hvir-agent client; no remote service or daemon is authorized.
+> Superseded by: [ADR-097](ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Approved installed remote tmux >= 3.4 prerequisite, optional SSH-only persistentTerminals port on ProjectHost, and SSH transport detachment semantics; host-qualified paths, LocalHost direct PTYs, role-aware transport pooling, and no remote hvir server or daemon remain unchanged.
 
 ## Context
 
