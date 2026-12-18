@@ -123,6 +123,16 @@ export interface PtyPersistentSpawnCallbacks {
   readonly confirmCreated: (
     identity: PersistentTerminalRemoteIdentity,
   ) => Promise<{ readonly terminationPending: boolean }>
+  /** Durably transition and publish authoritative exit/absence observed during initial attach. */
+  readonly confirmLostDuringAttach?: (
+    outcome:
+      | {
+          readonly status: 'confirmed-exited'
+          readonly exitCode?: number
+          readonly signal?: string
+        }
+      | { readonly status: 'confirmed-absent' },
+  ) => Promise<void>
 }
 
 export interface PtyPersistentAttachRequest {
@@ -188,6 +198,18 @@ export class PtyPersistentUnavailableError extends Error {
   ) {
     super(message)
     this.name = 'PtyPersistentUnavailableError'
+  }
+}
+
+export class PtyPersistentLossError extends Error {
+  constructor(
+    readonly status: 'confirmed-exited' | 'confirmed-absent',
+    message: string,
+    readonly exitCode?: number,
+    readonly signal?: string,
+  ) {
+    super(message)
+    this.name = 'PtyPersistentLossError'
   }
 }
 

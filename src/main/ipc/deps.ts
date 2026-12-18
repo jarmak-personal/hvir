@@ -165,7 +165,12 @@ export interface IpcDeps extends IpcRouterAuthorityPort {
   readonly ptySupervisor: PtySupervisor
   readonly persistentSsh?: Pick<
     PersistentSshLifecycleCoordinator,
-    'buildSpawnCallbacks' | 'reattach' | 'terminate' | 'abandon' | 'listUnresolved'
+    | 'authorizeReattach'
+    | 'buildSpawnCallbacks'
+    | 'reattach'
+    | 'terminate'
+    | 'abandon'
+    | 'listUnresolved'
   >
   readonly terminalHandoffs?: TerminalCommandHandoffOwner
   readonly terminalSessions: TerminalSessionStore

@@ -294,6 +294,48 @@ export function buildPersistentCreateSpec(input: {
   }
 }
 
+export function buildSpawnEntryInput(input: {
+  readonly req: PtySpawnRequest
+  readonly sessionId: string
+  readonly instanceId: string
+  readonly resolved: ReturnType<typeof resolveSpawnRequest>
+  readonly startedAt: number
+  readonly discoverySnapshot: unknown
+  readonly discoveryReady: boolean
+  readonly localPty?: PtyProcess
+  readonly persistent?: InstallPtyEntryInput['persistent']
+  readonly prepared?: PtyPreparedTerminal
+}): InstallPtyEntryInput {
+  const { req, resolved } = input
+  return {
+    sessionId: input.sessionId,
+    instanceId: input.instanceId,
+    ownerId: req.ownerId,
+    ownerGeneration: req.ownerGeneration ?? 0,
+    host: req.host,
+    cwd: req.cwd,
+    workspaceRoot: req.workspaceRoot ?? req.cwd,
+    provider: req.provider,
+    effectiveCapabilities: resolved.effectiveCapabilities,
+    artifact: resolved.artifact,
+    profileId: req.profileId,
+    launchRevision: req.launchRevision,
+    providerContractVersion: req.providerContractVersion,
+    composerSubmitMode: req.composerSubmitMode,
+    startedAt: input.startedAt,
+    resumed: resolved.resumed,
+    harnessSessionId: resolved.harnessSessionId,
+    discovery: resolved.discovery,
+    discoverySnapshot: input.discoverySnapshot,
+    discoveryReady: input.discoveryReady,
+    localPty: input.localPty,
+    persistent: input.persistent,
+    prepared: input.prepared,
+    diagnosticContext: resolved.diagnosticContext,
+    onClassifiedLaunchFailure: req.onClassifiedLaunchFailure,
+  }
+}
+
 export function buildManagedPtyInfo(input: {
   readonly sessionId: string
   readonly instanceId: string

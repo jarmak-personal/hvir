@@ -434,4 +434,231 @@ describe('Persistent SSH application lifecycle and renderer-resource separation'
     await scopes.dispose()
     expect(asHarnessProviderId('plain-shell')).toBe('plain-shell')
   })
+
+  it('claims rolled-over persistent SSH PTY leases even after the profile changed or was deleted, and surfaces initial-attach loss', async () => {
+    const storage = createMemoryStorageHost()
+    const sessions = await TerminalSessionRegistry.load(storage, STORAGE_FILE)
+    const profiles = await HarnessProfileStore.load(storage, PROFILES_FILE)
+    const createdProfile = await profiles.save({
+      input: {
+        providerId: asHarnessProviderId('plain-shell'),
+        displayName: 'Custom Remote Shell',
+        scope: { kind: 'global' },
+        executable: { kind: 'provider-default' },
+        args: [{ parts: [{ kind: 'literal', value: '-l' }] }],
+        environment: [],
+        pathBindings: [],
+        order: 10,
+      },
+    })
+    const probes = new HarnessProbeManager()
+    const scopes = new RendererResourceScopes()
+    const supervisor = new PtySupervisor()
+    const lifecycle = new TerminalLifecyclePublication()
+    const ssh = createFakePersistentHost()
+
+    const persistentSsh = new PersistentSshLifecycleCoordinator({
+      ptySupervisor: supervisor,
+      sessions,
+      lifecycle,
+      getHost: (id) => (id === SSH_HOST ? ssh.host : undefined),
+    })
+
+    const handlers = new Map<string, (req: unknown, ctx: unknown) => unknown>()
+    const ipc = {
+      authority: {
+        workspaceRoot: (root: HostPath) => root,
+        projectRoot: (root: HostPath) => root,
+      },
+      handle: (channel: string, handler: (req: unknown, ctx: unknown) => unknown) => {
+        handlers.set(channel, handler)
+      },
+      handleSend: () => undefined,
+    } as unknown as IpcRegistrar
+    const fakeSender = {
+      isDestroyed: () => false,
+      mainFrame: { isDestroyed: () => false, postMessage: () => undefined },
+      send: () => undefined,
+    } as unknown as WebContents
+
+    registerTerminalIpc(ipc, {
+      getHost: (id) => (id === SSH_HOST ? ssh.host : undefined),
+      emit: () => undefined,
+      terminalSessions: sessions,
+      harnessProfiles: profiles,
+      harnessProbes: probes,
+      rendererResources: scopes,
+      ptySupervisor: supervisor,
+      persistentSsh,
+      terminalMoves: {} as IpcDeps['terminalMoves'],
+    })
+
+    const startHandler = handlers.get('pty:start')!
+    const reattachHandler = handlers.get('terminal:reattach-persistent')!
+
+    const owner1 = scopes.activateOwner(300)
+    const started = (await startHandler(
+      {
+        sessionId: 'ssh-rollover-1',
+        profileId: createdProfile.id,
+        launchRevision: createdProfile.launchRevision,
+        workspaceRoot: SSH_ROOT,
+        cwd: SSH_ROOT,
+        cols: 80,
+        rows: 24,
+        title: 'Custom Remote Shell',
+        position: 0,
+        active: true,
+        composerSubmitMode: 'enter',
+      },
+      { owner: () => owner1, sender: fakeSender },
+    )) as { outcome: string }
+    expect(started.outcome).toBe('started')
+    expect(ssh.createSpy).toHaveBeenCalledTimes(1)
+
+    // 1. Mutate profile (launchRevision changes 1 -> 2), rollover renderer, and claim via pty:start with old revision.
+    await profiles.save({
+      id: createdProfile.id,
+      expectedLaunchRevision: createdProfile.launchRevision,
+      expectedMetadataRevision: createdProfile.metadataRevision,
+      input: {
+        providerId: createdProfile.providerId,
+        displayName: 'Custom Remote Shell Updated',
+        scope: createdProfile.scope,
+        executable: createdProfile.executable,
+        args: [{ parts: [{ kind: 'literal', value: '-i' }] }],
+        environment: [],
+        pathBindings: [],
+        order: createdProfile.order,
+      },
+    })
+    const rollover1 = scopes.rolloverOwner(300)
+    scopes.resumeOwnerIpc(rollover1.owner)
+    await rollover1.cleanup
+    const claimedAfterEdit = (await startHandler(
+      {
+        sessionId: 'ssh-rollover-1',
+        profileId: createdProfile.id,
+        launchRevision: 1,
+        workspaceRoot: SSH_ROOT,
+        cwd: SSH_ROOT,
+        cols: 80,
+        rows: 24,
+        title: 'Custom Remote Shell',
+        position: 0,
+        active: true,
+        composerSubmitMode: 'enter',
+      },
+      { owner: () => rollover1.owner, sender: fakeSender },
+    )) as { outcome: string; reattached?: boolean }
+    expect(claimedAfterEdit.outcome).toBe('started')
+    expect(claimedAfterEdit.reattached).toBe(true)
+    expect(ssh.createSpy).toHaveBeenCalledTimes(1)
+
+    // 2. Delete profile completely, rollover renderer, and claim via pty:start with deleted profile id.
+    await profiles.delete(createdProfile.id)
+    const rollover2 = scopes.rolloverOwner(300)
+    scopes.resumeOwnerIpc(rollover2.owner)
+    await rollover2.cleanup
+    const claimedAfterDelete = (await startHandler(
+      {
+        sessionId: 'ssh-rollover-1',
+        profileId: createdProfile.id,
+        launchRevision: 1,
+        workspaceRoot: SSH_ROOT,
+        cwd: SSH_ROOT,
+        cols: 80,
+        rows: 24,
+        title: 'Custom Remote Shell',
+        position: 0,
+        active: true,
+        composerSubmitMode: 'enter',
+      },
+      { owner: () => rollover2.owner, sender: fakeSender },
+    )) as { outcome: string; reattached?: boolean }
+    expect(claimedAfterDelete.outcome).toBe('started')
+    expect(claimedAfterDelete.reattached).toBe(true)
+
+    // 3. Rollover again and claim directly via terminal:reattach-persistent (no duplicate registration error).
+    const rollover3 = scopes.rolloverOwner(300)
+    scopes.resumeOwnerIpc(rollover3.owner)
+    await rollover3.cleanup
+    const claimedViaReattach = (await reattachHandler(
+      {
+        id: 'ssh-rollover-1',
+        workspaceRoot: SSH_ROOT,
+        cols: 100,
+        rows: 30,
+      },
+      { owner: () => rollover3.owner, sender: fakeSender },
+    )) as { outcome: string; reattached?: boolean }
+    expect(claimedViaReattach.outcome).toBe('started')
+    expect(claimedViaReattach.reattached).toBe(true)
+
+    // 4. Rollover, detach SSH attachment while transferred, then reattach via terminal:reattach-persistent.
+    const rollover4 = scopes.rolloverOwner(300)
+    scopes.resumeOwnerIpc(rollover4.owner)
+    await rollover4.cleanup
+    ssh.detachedEmitters[0]!('transport-lost')
+    await Promise.resolve()
+    const reattachedAfterDrop = (await reattachHandler(
+      {
+        id: 'ssh-rollover-1',
+        workspaceRoot: SSH_ROOT,
+        cols: 100,
+        rows: 30,
+      },
+      { owner: () => rollover4.owner, sender: fakeSender },
+    )) as { outcome: string; reattached?: boolean }
+    expect(reattachedAfterDrop.outcome).toBe('started')
+    expect(reattachedAfterDrop.reattached).toBe(true)
+
+    // 5. Initial attach returning authoritative exited status surfaces persistent-loss from pty:start.
+    vi.spyOn(ssh.port, 'attach').mockResolvedValueOnce({
+      status: 'exited',
+      metadata: {
+        title: 'shell',
+        alternateScreen: false,
+        historySize: 0,
+        historyLimit: 5000,
+        cols: 80,
+        rows: 24,
+        paneDead: true,
+        exitCode: 13,
+        signal: 'HUP',
+      },
+      exitCode: 13,
+      signal: 'HUP',
+    })
+    const lossStart = (await startHandler(
+      {
+        sessionId: 'ssh-init-loss-1',
+        profileId: PROFILE_SHELL,
+        launchRevision: 1,
+        workspaceRoot: SSH_ROOT,
+        cwd: SSH_ROOT,
+        cols: 80,
+        rows: 24,
+        title: 'Remote Shell',
+        position: 1,
+        active: false,
+        composerSubmitMode: 'enter',
+      },
+      { owner: () => rollover4.owner, sender: fakeSender },
+    )) as { outcome: string; status?: string; exitCode?: number; signal?: string }
+    expect(lossStart).toEqual({
+      outcome: 'persistent-loss',
+      status: 'confirmed-exited',
+      exitCode: 13,
+      signal: 'HUP',
+    })
+    expect(sessions.getPersistentSession('ssh-init-loss-1')?.persistence.state).toBe(
+      'confirmed-exited',
+    )
+
+    persistentSsh.dispose()
+    probes.dispose()
+    await scopes.dispose()
+    await supervisor.disposeAllAndWait()
+  })
 })

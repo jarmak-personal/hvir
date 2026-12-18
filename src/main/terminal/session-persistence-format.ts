@@ -133,6 +133,9 @@ export function countProtectedPersistentSsh(
 export function trimStoredSessions<
   T extends { readonly persistence?: StoredPersistentSshState },
 >(sessions: readonly T[], maxSessions: number): T[] {
+  if (countProtectedPersistentSsh(sessions) > maxSessions) {
+    throw new PersistentSshCapacityError(maxSessions)
+  }
   if (sessions.length <= maxSessions) return [...sessions]
   let excess = sessions.length - maxSessions
   const kept: T[] = []

@@ -1,12 +1,21 @@
-import { hostPathEquals, isTerminalTitleText } from '../../../shared'
+import {
+  LOCAL_HOST_ID,
+  hostPathEquals,
+  isTerminalTitleText,
+  type HostPath,
+  type StartPtyResponse,
+} from '../../../shared'
+import type { WebContents } from 'electron'
 import { resolveHarnessLaunch } from '../../harness/harness-launch'
 import { harnessProvider, selectHarnessLaunch } from '../../harness/harness-provider'
 import {
   attachRendererPty,
+  canAttachRetainedPersistentRendererPty,
   canAttachRetainedRendererPty,
   registerRendererPty,
   rendererPtyQualifier,
 } from '../../terminal/renderer-pty-lifecycle'
+import type { RendererOwner } from '../../renderer-resource-scopes'
 import {
   isAuthorizedTerminalFork,
   isHarnessSessionId,
@@ -16,6 +25,7 @@ import {
 import { terminalStartedResponse } from '../../terminal/terminal-start-response'
 import { PersistentSshCapacityError } from '../../terminal/session-registry'
 import {
+  PtyPersistentLossError,
   PtyPersistentUnavailableError,
   PtyStartUnavailableError,
 } from '../../pty/pty-supervisor'
@@ -181,6 +191,24 @@ export function registerTerminalIpc(ipc: IpcRegistrar, deps: TerminalIpcDeps): v
     }
     const cols = terminalDimension(req.cols)
     const rows = terminalDimension(req.rows)
+    const qualifier = rendererPtyQualifier(root, req.id)
+    if (deps.rendererResources.hasTransferredResource(owner, qualifier)) {
+      const claimed = tryClaimRetainedPersistentRendererPty(deps, {
+        owner,
+        sender: context.sender,
+        root,
+        sessionId: req.id,
+        qualifier,
+      })
+      if (claimed) return claimed
+      if (
+        !deps.ptySupervisor.get(req.id) &&
+        deps.persistentSsh.authorizeReattach({ id: req.id, workspaceRoot: root })
+      ) {
+        const stale = deps.rendererResources.claimTransferredResource(owner, qualifier)
+        stale?.release()
+      }
+    }
     const ptyLease = registerRendererPty(deps, owner, root, req.id)
     let result
     try {
@@ -302,6 +330,27 @@ export function registerTerminalIpc(ipc: IpcRegistrar, deps: TerminalIpcDeps): v
       throw new Error('Native terminal runtime requires an initial viewport')
     const cols = terminalDimension(req.cols)
     const rows = terminalDimension(req.rows)
+    const qualifier = rendererPtyQualifier(root, req.sessionId)
+    let hasTransferred: boolean | undefined
+    if (
+      !req.commandTicket &&
+      !req.replacesSessionId &&
+      requestedMode !== 'fork' &&
+      deps.persistentSsh
+    ) {
+      hasTransferred = deps.rendererResources.hasTransferredResource(owner, qualifier)
+      if (hasTransferred) {
+        const claimed = tryClaimRetainedPersistentRendererPty(deps, {
+          owner,
+          sender: context.sender,
+          root,
+          cwd,
+          sessionId: req.sessionId,
+          qualifier,
+        })
+        if (claimed) return claimed
+      }
+    }
     const profile = deps.harnessProfiles.get(req.profileId)
     if (!profile) throw new Error(`Unknown harness profile '${req.profileId}'`)
     if (
@@ -430,8 +479,10 @@ export function registerTerminalIpc(ipc: IpcRegistrar, deps: TerminalIpcDeps): v
       ) {
         throw new Error('Terminal replacement is not authorized for this project')
       }
-      const qualifier = rendererPtyQualifier(root, req.sessionId)
-      if (deps.rendererResources.hasTransferredResource(owner, qualifier)) {
+      if (
+        hasTransferred ??
+        deps.rendererResources.hasTransferredResource(owner, qualifier)
+      ) {
         if (
           !deps.terminalSessions.authorizeReattach({
             id: req.sessionId,
@@ -564,7 +615,10 @@ export function registerTerminalIpc(ipc: IpcRegistrar, deps: TerminalIpcDeps): v
           signal: handoff?.signal,
           beforeDispatch: handoff?.prepareDispatch,
           onDispatch: handoff?.dispatched,
-          persistent: deps.persistentSsh?.buildSpawnCallbacks(preSpawnRecord),
+          persistent:
+            host.hostId !== LOCAL_HOST_ID
+              ? deps.persistentSsh?.buildSpawnCallbacks(preSpawnRecord)
+              : undefined,
           prepareTerminal: req.nativeViewport
             ? deps.nativeTerminals!.preparation(req.nativeViewport)
             : undefined,
@@ -608,6 +662,13 @@ export function registerTerminalIpc(ipc: IpcRegistrar, deps: TerminalIpcDeps): v
             reason: reason.code,
             message: reason.message,
             retryable: false,
+          }
+        if (reason instanceof PtyPersistentLossError)
+          return {
+            outcome: 'persistent-loss',
+            status: reason.status,
+            exitCode: reason.exitCode,
+            signal: reason.signal,
           }
         if (reason instanceof PtyPersistentUnavailableError)
           return {
@@ -698,6 +759,42 @@ export function registerTerminalIpc(ipc: IpcRegistrar, deps: TerminalIpcDeps): v
       }
     }
   })
+}
+
+function tryClaimRetainedPersistentRendererPty(
+  deps: Pick<
+    TerminalIpcDeps,
+    'rendererResources' | 'ptySupervisor' | 'persistentSsh' | 'nativeTerminals'
+  >,
+  input: {
+    readonly owner: RendererOwner
+    readonly sender: WebContents
+    readonly root: HostPath
+    readonly cwd?: HostPath
+    readonly sessionId: string
+    readonly qualifier: ReturnType<typeof rendererPtyQualifier>
+  },
+): StartPtyResponse | undefined {
+  const { owner, sender, root, cwd, sessionId, qualifier } = input
+  const retained = deps.ptySupervisor.get(sessionId)
+  if (!retained?.persistent) return undefined
+  if (
+    !deps.persistentSsh?.authorizeReattach({
+      id: sessionId,
+      workspaceRoot: root,
+      cwd,
+    })
+  ) {
+    throw new Error('Terminal reattachment is not authorized for this project')
+  }
+  if (!canAttachRetainedPersistentRendererPty(deps, retained, { owner, root, cwd })) {
+    throw new Error('Retained terminal identity changed during reattachment')
+  }
+  const ptyLease = deps.rendererResources.claimTransferredResource(owner, qualifier)
+  if (!ptyLease) throw new Error('Retained terminal was already reattached')
+  deps.rendererResources.assertCurrent(owner)
+  attachRendererPty(deps, retained, ptyLease, owner, sender)
+  return terminalStartedResponse(retained, true)
 }
 
 function recoveryDecisionIds(value: unknown): readonly string[] {

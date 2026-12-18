@@ -13,6 +13,7 @@ import {
   PersistentSshCapacityError,
   TerminalSessionRegistry,
 } from '../src/main/terminal/session-registry'
+import { trimStoredSessions } from '../src/main/terminal/session-persistence-format'
 
 const STORAGE_FILE = localPath('/user-data/terminal-sessions.json')
 const SSH_HOST = asHostId('ssh-dev')
@@ -440,5 +441,120 @@ describe('TerminalSessionRegistry persistent SSH v7 lifecycle and bounds', () =>
       await registry.completePersistentSshTermination('ssh-stop', 'inc-ssh-stop'),
     ).toBe(true)
     expect(registry.get('ssh-stop')).toBeUndefined()
+  })
+
+  it('rejects v7 registry files exceeding MAX_PROTECTED_SSH_SESSIONS at load time and enforces bounds in trimStoredSessions', async () => {
+    const makeProtectedStored = (i: number) => ({
+      id: `ssh-over-${i}`,
+      providerId: PROVIDER_CLAUDE,
+      profileId: PROFILE_DEFAULT,
+      launchRevision: 1,
+      recoverySkipCount: 0,
+      hostId: SSH_HOST,
+      workspaceRoot: SSH_WORKSPACE,
+      cwd: SSH_WORKSPACE,
+      title: `Remote ${i}`,
+      position: i % 500,
+      active: false,
+      updatedAt: 1000 + i,
+      persistence: {
+        kind: 'ssh-tmux' as const,
+        ownerLineage: 'lineage-over-cap',
+        launchOperationId: `op-${i}`,
+        incarnation: `inc-${i}`,
+        state: 'unknown' as const,
+        remote: {
+          serverPid: 1000 + i,
+          serverStartTime: 1700000000,
+          sessionId: `$${i}`,
+          paneId: `%${i}`,
+        },
+        updatedAt: 1000 + i,
+      },
+    })
+
+    // 129 protected persistent SSH records (> MAX_PROTECTED_SSH_SESSIONS = 128) rejected at load.
+    const diagnostics129: Array<{ kind: string; reason?: string }> = []
+    const over128Host = createMemoryHost(
+      JSON.stringify({
+        version: 7,
+        ownerLineage: 'lineage-over-cap',
+        sessions: Array.from({ length: MAX_PROTECTED_SSH_SESSIONS + 1 }, (_, i) =>
+          makeProtectedStored(i),
+        ),
+      }),
+    )
+    const loaded129 = await TerminalSessionRegistry.load(
+      over128Host.host,
+      STORAGE_FILE,
+      (event) => diagnostics129.push(event),
+    )
+    expect(loaded129.observationSnapshot()).toHaveLength(0)
+    expect(diagnostics129).toContainEqual({
+      kind: 'load-failed',
+      reason: 'invalid-schema',
+    })
+
+    // 501 protected records (> MAX_SESSIONS = 500) also rejected at load.
+    const diagnostics501: Array<{ kind: string; reason?: string }> = []
+    const over500Host = createMemoryHost(
+      JSON.stringify({
+        version: 7,
+        ownerLineage: 'lineage-over-cap',
+        sessions: Array.from({ length: 501 }, (_, i) => makeProtectedStored(i)),
+      }),
+    )
+    const loaded501 = await TerminalSessionRegistry.load(
+      over500Host.host,
+      STORAGE_FILE,
+      (event) => diagnostics501.push(event),
+    )
+    expect(loaded501.observationSnapshot()).toHaveLength(0)
+    expect(diagnostics501).toContainEqual({
+      kind: 'load-failed',
+      reason: 'invalid-schema',
+    })
+
+    // 128 protected + 400 unprotected (528 total) is valid and trims cleanly to 500 preserving all 128 protected.
+    const diagnosticsValid: Array<{ kind: string; reason?: string }> = []
+    const validMixedHost = createMemoryHost(
+      JSON.stringify({
+        version: 7,
+        ownerLineage: 'lineage-valid-mixed',
+        sessions: [
+          ...Array.from({ length: 128 }, (_, i) => makeProtectedStored(i)),
+          ...Array.from({ length: 400 }, (_, i) => ({
+            id: `local-mix-${i}`,
+            providerId: PROVIDER_CLAUDE,
+            profileId: PROFILE_DEFAULT,
+            launchRevision: 1,
+            recoverySkipCount: 0,
+            hostId: 'local',
+            workspaceRoot: LOCAL_WORKSPACE,
+            cwd: LOCAL_WORKSPACE,
+            title: `Local ${i}`,
+            position: i,
+            active: false,
+            updatedAt: 2000 + i,
+          })),
+        ],
+      }),
+    )
+    const loadedMixed = await TerminalSessionRegistry.load(
+      validMixedHost.host,
+      STORAGE_FILE,
+      (event) => diagnosticsValid.push(event),
+    )
+    expect(diagnosticsValid).toEqual([])
+    expect(loadedMixed.protectedPersistentSshCount()).toBe(128)
+    expect(loadedMixed.observationSnapshot()).toHaveLength(500)
+
+    // Direct trimStoredSessions never emits more than maxSessions entries.
+    expect(() =>
+      trimStoredSessions(
+        Array.from({ length: 6 }, (_, i) => makeProtectedStored(i)),
+        5,
+      ),
+    ).toThrow(PersistentSshCapacityError)
   })
 })

@@ -52,6 +52,7 @@ import {
   buildManagedPtyInfo,
   buildPersistentAttachEntryInput,
   buildPersistentCreateSpec,
+  buildSpawnEntryInput,
   composeSpawnEnvironment,
   connectPreparedPtyTerminal,
   resolveSpawnRequest,
@@ -62,7 +63,12 @@ import {
   PtyPersistentLifetime,
   createAndAttachPersistentSession,
   isClassifiedEarlyPtyExit,
+  missingPersistentPortError,
+  missingPersistentPortOutcome,
   ptyLifetimeBucket,
+  supersededPersistentAttachError,
+  supersededPersistentAttachOutcome,
+  type PersistentAttachLease,
 } from './pty-persistent-lifetime'
 
 export * from './pty-contract'
@@ -109,6 +115,7 @@ export class PtySupervisor {
   async spawn(req: PtySpawnRequest): Promise<ManagedPty> {
     const sessionId = req.sessionId ?? randomUUID()
     const instanceId = randomUUID()
+    const resolvedSpawn = resolveSpawnRequest(req, sessionId)
     const {
       effectiveCapabilities,
       launchMode,
@@ -117,7 +124,7 @@ export class PtySupervisor {
       artifact,
       harnessSessionId,
       discovery,
-    } = resolveSpawnRequest(req, sessionId)
+    } = resolvedSpawn
     if (this.entries.has(sessionId) || this.admission.has(sessionId)) {
       this.reportDiagnostic({ kind: 'pty-spawn-failed', ...diagnosticContext })
       throw new Error(`PTY session '${sessionId}' is already active`)
@@ -147,14 +154,20 @@ export class PtySupervisor {
       | {
           readonly target: PersistentTerminalTarget
           readonly attachment: PersistentTerminalAttachment
+          readonly attachmentGeneration: number
         }
       | undefined
+    let persistentLease: PersistentAttachLease | undefined
     let prepared: PtyPreparedTerminal | undefined
     let columns = req.cols,
       rows = req.rows
     let launchedAtMs: number
-    const persistentPort = req.persistent ? req.host.persistentTerminals : undefined
+    const persistentPort = req.host.persistentTerminals
     try {
+      if (req.persistent && !persistentPort) throw missingPersistentPortError()
+      if (req.persistent) {
+        persistentLease = this.persistentAttaches.begin(sessionId, pending.signal)
+      }
       if (req.admission === 'bulk') {
         releaseStartAdmission = await this.admission.acquireBulk(
           req.host.hostId,
@@ -222,11 +235,11 @@ export class PtySupervisor {
         cols: columns,
         rows,
       })
-      if (persistentPort && req.persistent) {
+      if (req.persistent) {
         const callbacks = req.persistent
         launchedAtMs = Date.now()
         persistentCreated = await createAndAttachPersistentSession({
-          port: persistentPort,
+          port: persistentPort!,
           spec: buildPersistentCreateSpec({
             host: req.host,
             sessionId,
@@ -238,6 +251,7 @@ export class PtySupervisor {
           }),
           callbacks,
           signal: pending.signal,
+          attachLease: persistentLease!,
           beforeDispatch: req.beforeDispatch,
           onDispatch: req.onDispatch,
           cols: columns,
@@ -264,6 +278,7 @@ export class PtySupervisor {
       void releaseDiscoveryLaunch?.()
       releaseDiscoveryLaunch = undefined
     } catch (error) {
+      persistentLease?.release()
       try {
         await prepared?.dispose()
       } catch {
@@ -279,56 +294,38 @@ export class PtySupervisor {
       pending.release()
     }
 
-    if (pending.cancelled) {
-      if (persistentCreated) persistentCreated.attachment.detach()
-      else pty?.kill()
-      try {
-        await prepared?.dispose()
-      } catch {
-        /* Preserve cancellation. */
+    try {
+      if (pending.cancelled) {
+        if (persistentCreated) persistentCreated.attachment.detach()
+        else pty?.kill()
+        await prepared?.dispose().catch(() => undefined)
+        throw new Error(`PTY session '${sessionId}' was cancelled before it started`)
       }
-      throw new Error(`PTY session '${sessionId}' was cancelled before it started`)
+      if (persistentCreated && !persistentLease!.isCurrent()) {
+        persistentCreated.attachment.detach()
+        await prepared?.dispose().catch(() => undefined)
+        throw supersededPersistentAttachError()
+      }
+      const info = await this.installEntry(
+        buildSpawnEntryInput({
+          req,
+          sessionId,
+          instanceId,
+          resolved: resolvedSpawn,
+          startedAt: launchedAtMs,
+          discoverySnapshot,
+          discoveryReady,
+          localPty: pty,
+          persistent: persistentCreated,
+          prepared,
+        }),
+      )
+      this.reportDiagnostic({ kind: 'pty-spawned', ...diagnosticContext })
+      this.publishObservation()
+      return info
+    } finally {
+      persistentLease?.release()
     }
-
-    const attachmentGeneration = persistentCreated
-      ? this.persistentAttaches.allocate(sessionId)
-      : undefined
-    const info = await this.installEntry({
-      sessionId,
-      instanceId,
-      ownerId: req.ownerId,
-      ownerGeneration: req.ownerGeneration ?? 0,
-      host: req.host,
-      cwd: req.cwd,
-      workspaceRoot: req.workspaceRoot ?? req.cwd,
-      provider: req.provider,
-      effectiveCapabilities,
-      artifact,
-      profileId: req.profileId,
-      launchRevision: req.launchRevision,
-      providerContractVersion: req.providerContractVersion,
-      composerSubmitMode: req.composerSubmitMode,
-      startedAt: launchedAtMs,
-      resumed,
-      harnessSessionId,
-      discovery,
-      discoverySnapshot,
-      discoveryReady,
-      localPty: pty,
-      persistent: persistentCreated
-        ? {
-            target: persistentCreated.target,
-            attachment: persistentCreated.attachment,
-            attachmentGeneration: attachmentGeneration!,
-          }
-        : undefined,
-      prepared,
-      diagnosticContext,
-      onClassifiedLaunchFailure: req.onClassifiedLaunchFailure,
-    })
-    this.reportDiagnostic({ kind: 'pty-spawned', ...diagnosticContext })
-    this.publishObservation()
-    return info
   }
 
   /** Reattach to an exact surviving persistent SSH session without provider launch composition. */
@@ -336,29 +333,37 @@ export class PtySupervisor {
     req: PtyPersistentAttachRequest,
   ): Promise<PtyPersistentAttachOutcome> {
     const port = req.host.persistentTerminals
-    if (!port) {
-      return {
-        status: 'unavailable',
-        reason: 'transport-unavailable',
-        message: 'Host does not expose persistent SSH terminals.',
-        retryable: false,
-      }
-    }
+    if (!port) return missingPersistentPortOutcome()
     const sessionId = req.target.terminalId
     const instanceId = randomUUID()
-    const attached = await this.persistentAttaches.attach(port, req, instanceId)
-    if (attached.status !== 'attached') return attached
-    const existing = this.entries.get(sessionId)
-    if (existing) this.disposeEntry(sessionId, existing)
-    const info = await this.installEntry(
-      buildPersistentAttachEntryInput(req, instanceId, attached),
-    )
-    this.publishObservation()
-    return {
-      status: 'attached',
-      info,
-      hydration: attached.attachment.hydration,
-      metadata: attached.attachment.metadata,
+    const lease = this.persistentAttaches.begin(sessionId, req.signal)
+    try {
+      const attached = await this.persistentAttaches.attachWithLease(
+        port,
+        req,
+        instanceId,
+        lease,
+      )
+      if (attached.status !== 'attached') return attached
+      if (!lease.isCurrent()) {
+        attached.attachment.detach()
+        await attached.prepared?.dispose().catch(() => undefined)
+        return supersededPersistentAttachOutcome()
+      }
+      const existing = this.entries.get(sessionId)
+      if (existing) this.disposeEntry(sessionId, existing)
+      const info = await this.installEntry(
+        buildPersistentAttachEntryInput(req, instanceId, attached),
+      )
+      this.publishObservation()
+      return {
+        status: 'attached',
+        info,
+        hydration: attached.attachment.hydration,
+        metadata: attached.attachment.metadata,
+      }
+    } finally {
+      lease.release()
     }
   }
 

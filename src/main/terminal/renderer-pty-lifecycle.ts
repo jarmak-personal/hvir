@@ -71,6 +71,32 @@ export function canAttachRetainedRendererPty(
   )
 }
 
+/** Checks the durable workspace/owner identity of a retained persistent SSH PTY (profile-independent). */
+export function canAttachRetainedPersistentRendererPty(
+  deps: RendererPtyReattachDeps,
+  managed: ManagedPty,
+  expected: {
+    readonly owner: RendererOwner
+    readonly root: HostPath
+    readonly cwd?: HostPath
+  },
+): boolean {
+  const { owner, root, cwd } = expected
+  return (
+    managed.persistent === true &&
+    managed.ownerId === owner.id &&
+    managed.ownerGeneration === owner.generation &&
+    managed.hostId === root.hostId &&
+    hostPathEquals(managed.workspaceRoot, root) &&
+    (cwd === undefined || hostPathEquals(managed.cwd, cwd)) &&
+    deps.ptySupervisor.isAwaitingRendererAttachment(
+      managed.id,
+      owner.id,
+      owner.generation,
+    )
+  )
+}
+
 export function registerRendererPty(
   deps: RendererPtyLifecycleDeps,
   owner: RendererOwner,

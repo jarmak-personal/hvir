@@ -12,6 +12,8 @@ import {
   type TerminalName,
 } from '../../shared'
 import {
+  MAX_PROTECTED_SSH_SESSIONS,
+  countProtectedPersistentSsh,
   isValidOwnerLineage,
   normalizeLoadedPersistentSsh,
   parseStoredPersistentSsh,
@@ -73,6 +75,15 @@ export function parseSessionRegistryFile(value: unknown): ParsedSessionRegistryF
     )
     .filter((session): session is StoredTerminalSession => Boolean(session))
     .map((session) => normalizeLoadedPersistentSsh(session))
+  const protectedCount = countProtectedPersistentSsh(parsed)
+  if (protectedCount > MAX_PROTECTED_SSH_SESSIONS || protectedCount > MAX_SESSIONS) {
+    return {
+      sessions: [],
+      ownerLineage,
+      migrated: false,
+      invalidSchema: true,
+    }
+  }
   return {
     sessions: parsed,
     ownerLineage,

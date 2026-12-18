@@ -27,6 +27,7 @@ import {
   type PtyWriteData,
 } from '../project-host/project-host'
 import {
+  PtyPersistentLossError,
   PtyPersistentUnavailableError,
   type HarnessSessionIdentityStatus,
   type PtyPersistentAttachOutcome,
@@ -175,11 +176,19 @@ export function targetFromRemoteIdentity(
   }
 }
 
+export interface PersistentAttachLease {
+  readonly attachmentGeneration: number
+  readonly signal: AbortSignal
+  isCurrent(): boolean
+  release(): void
+}
+
 export async function createAndAttachPersistentSession(input: {
   readonly port: PersistentTerminalPort
   readonly spec: PersistentTerminalCreateSpec
   readonly callbacks: PtyPersistentSpawnCallbacks
   readonly signal: AbortSignal
+  readonly attachLease: PersistentAttachLease
   readonly beforeDispatch?: () => void | Promise<void>
   readonly onDispatch?: () => void
   readonly cols?: number
@@ -187,8 +196,19 @@ export async function createAndAttachPersistentSession(input: {
 }): Promise<{
   readonly target: PersistentTerminalTarget
   readonly attachment: PersistentTerminalAttachment
+  readonly attachmentGeneration: number
 }> {
-  const { port, spec, callbacks, signal, beforeDispatch, onDispatch, cols, rows } = input
+  const {
+    port,
+    spec,
+    callbacks,
+    signal,
+    attachLease,
+    beforeDispatch,
+    onDispatch,
+    cols,
+    rows,
+  } = input
   // Durable reservation MUST succeed on disk before irreversible remote dispatch.
   await callbacks.reserveBeforeDispatch()
   let dispatched = false
@@ -239,23 +259,52 @@ export async function createAndAttachPersistentSession(input: {
       // Renderer cancellation after remote creation MUST NOT kill the remote tmux session.
       throw new Error(`PTY session '${spec.terminalId}' was cancelled before it attached`)
     }
+    if (!attachLease.isCurrent()) {
+      throw new PtyPersistentUnavailableError(
+        'transport-unavailable',
+        'Persistent SSH attachment was superseded before completing.',
+        true,
+      )
+    }
 
-    const attached = await port.attach(target, { cols, rows }, signal)
+    const attached = await port.attach(target, { cols, rows }, attachLease.signal)
     if (attached.status === 'attached') {
-      return { target, attachment: attached.attachment }
+      if (!attachLease.isCurrent()) {
+        attached.attachment.detach()
+        throw new PtyPersistentUnavailableError(
+          'transport-unavailable',
+          'Persistent SSH attachment was superseded before completing.',
+          true,
+        )
+      }
+      return {
+        target,
+        attachment: attached.attachment,
+        attachmentGeneration: attachLease.attachmentGeneration,
+      }
     }
     if (attached.status === 'exited') {
-      throw new PtyPersistentUnavailableError(
-        'launch-uncertain',
+      await callbacks
+        .confirmLostDuringAttach?.({
+          status: 'confirmed-exited',
+          exitCode: attached.exitCode,
+          signal: attached.signal,
+        })
+        .catch(() => undefined)
+      throw new PtyPersistentLossError(
+        'confirmed-exited',
         'Remote SSH process exited before attachment completed.',
-        false,
+        attached.exitCode,
+        attached.signal,
       )
     }
     if (attached.status === 'absent') {
-      throw new PtyPersistentUnavailableError(
-        'launch-uncertain',
+      await callbacks
+        .confirmLostDuringAttach?.({ status: 'confirmed-absent' })
+        .catch(() => undefined)
+      throw new PtyPersistentLossError(
+        'confirmed-absent',
         'Remote SSH session ended before attachment completed.',
-        false,
       )
     }
     if (attached.status === 'mismatch') {
@@ -293,38 +342,60 @@ export interface PersistentAttachRunResult {
   readonly prepared?: import('./pty-contract').PtyPreparedTerminal
 }
 
+interface ActivePersistentAttach {
+  readonly generation: number
+  readonly controller: AbortController
+}
+
 export class PersistentAttachTracker {
-  private readonly generations = new Map<string, number>()
-  private readonly inflight = new Map<string, AbortController>()
+  private readonly active = new Map<string, ActivePersistentAttach>()
   private nextGeneration = 0
 
-  allocate(sessionId: string): number {
+  get activeCount(): number {
+    return this.active.size
+  }
+
+  begin(sessionId: string, parentSignal?: AbortSignal): PersistentAttachLease {
     const generation = ++this.nextGeneration
-    this.generations.set(sessionId, generation)
-    return generation
+    this.active.get(sessionId)?.controller.abort()
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    parentSignal?.addEventListener('abort', cancel, { once: true })
+    if (parentSignal?.aborted) controller.abort()
+    const record: ActivePersistentAttach = { generation, controller }
+    this.active.set(sessionId, record)
+    let released = false
+    return {
+      attachmentGeneration: generation,
+      signal: controller.signal,
+      isCurrent: () =>
+        !released && !controller.signal.aborted && this.active.get(sessionId) === record,
+      release: () => {
+        if (released) return
+        released = true
+        parentSignal?.removeEventListener('abort', cancel)
+        if (this.active.get(sessionId) === record) {
+          this.active.delete(sessionId)
+        }
+      },
+    }
   }
 
   abortAll(): void {
-    for (const controller of this.inflight.values()) controller.abort()
-    this.inflight.clear()
+    for (const entry of this.active.values()) entry.controller.abort()
+    this.active.clear()
   }
 
-  async attach(
+  async attachWithLease(
     port: PersistentTerminalPort,
     req: import('./pty-contract').PtyPersistentAttachRequest,
     instanceId: string,
+    lease: PersistentAttachLease,
   ): Promise<
     | PersistentAttachRunResult
     | Exclude<PtyPersistentAttachOutcome, { status: 'attached' }>
   > {
     const sessionId = req.target.terminalId
-    const attachmentGeneration = this.allocate(sessionId)
-    this.inflight.get(sessionId)?.abort()
-    const controller = new AbortController()
-    const cancel = () => controller.abort()
-    req.signal?.addEventListener('abort', cancel, { once: true })
-    if (req.signal?.aborted) controller.abort()
-    this.inflight.set(sessionId, controller)
     let prepared: import('./pty-contract').PtyPreparedTerminal | undefined
     let columns = req.cols
     let rows = req.rows
@@ -338,24 +409,17 @@ export class PersistentAttachTracker {
             ownerGeneration: req.ownerGeneration ?? 0,
             workspaceRoot: req.workspaceRoot,
           },
-          controller.signal,
+          lease.signal,
         )
         columns = prepared.columns
         rows = prepared.rows
       }
-      const result = await port.attach(
-        req.target,
-        { cols: columns, rows },
-        controller.signal,
-      )
+      const result = await port.attach(req.target, { cols: columns, rows }, lease.signal)
       if (result.status !== 'attached') {
         await prepared?.dispose().catch(() => undefined)
         return mapPersistentAttachNonAttached(result)
       }
-      if (
-        controller.signal.aborted ||
-        this.generations.get(sessionId) !== attachmentGeneration
-      ) {
+      if (!lease.isCurrent()) {
         result.attachment.detach()
         await prepared?.dispose().catch(() => undefined)
         return {
@@ -368,18 +432,53 @@ export class PersistentAttachTracker {
       return {
         status: 'attached',
         attachment: result.attachment,
-        attachmentGeneration,
+        attachmentGeneration: lease.attachmentGeneration,
         prepared,
       }
     } catch (error) {
       await prepared?.dispose().catch(() => undefined)
       throw error
-    } finally {
-      req.signal?.removeEventListener('abort', cancel)
-      if (this.inflight.get(sessionId) === controller) {
-        this.inflight.delete(sessionId)
-      }
     }
+  }
+}
+
+export function missingPersistentPortError(): PtyPersistentUnavailableError {
+  return new PtyPersistentUnavailableError(
+    'transport-unavailable',
+    'Host does not expose persistent SSH terminals.',
+    false,
+  )
+}
+
+export function supersededPersistentAttachError(): PtyPersistentUnavailableError {
+  return new PtyPersistentUnavailableError(
+    'transport-unavailable',
+    'Persistent SSH attachment was superseded before completing.',
+    true,
+  )
+}
+
+export function supersededPersistentAttachOutcome(): Exclude<
+  PtyPersistentAttachOutcome,
+  { status: 'attached' }
+> {
+  return {
+    status: 'unavailable',
+    reason: 'transport-unavailable',
+    message: 'Persistent SSH attachment was superseded before completing.',
+    retryable: true,
+  }
+}
+
+export function missingPersistentPortOutcome(): Exclude<
+  PtyPersistentAttachOutcome,
+  { status: 'attached' }
+> {
+  return {
+    status: 'unavailable',
+    reason: 'transport-unavailable',
+    message: 'Host does not expose persistent SSH terminals.',
+    retryable: false,
   }
 }
 

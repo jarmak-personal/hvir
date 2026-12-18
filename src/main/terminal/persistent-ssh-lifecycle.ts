@@ -27,6 +27,7 @@ import type {
   PtyTerminalReservation,
 } from '../pty/pty-supervisor'
 import type {
+  AuthorizePersistentSshReattach,
   PersistentTerminalSessionRecord,
   RecordTerminalSpawn,
   TerminalSessionRegistry,
@@ -67,10 +68,17 @@ interface ActiveReattach {
   readonly promise: Promise<StartPtyResponse>
 }
 
+interface ActiveReconcile {
+  connectionGeneration: string | undefined
+  host: ProjectHost
+  rerunRequested: boolean
+  done: Promise<void>
+}
+
 export class PersistentSshLifecycleCoordinator {
   private readonly stopSupervisorSubscription: Disposer
   private readonly inflightReattaches = new Map<string, ActiveReattach>()
-  private readonly inflightReconciles = new Map<string, Promise<void>>()
+  private readonly inflightReconciles = new Map<string, ActiveReconcile>()
   private disposed = false
 
   constructor(private readonly deps: PersistentSshLifecycleDeps) {
@@ -126,7 +134,16 @@ export class PersistentSshLifecycleCoordinator {
           terminationPending: confirmed?.persistence.state === 'termination-pending',
         }
       },
+      confirmLostDuringAttach: async (outcome) => {
+        const current = this.deps.sessions.getPersistentSession(spawnRecord.id)
+        if (!current || current.persistence.incarnation !== incarnation) return
+        await this.recordConfirmedLoss(current, outcome)
+      },
     }
+  }
+
+  authorizeReattach(request: AuthorizePersistentSshReattach): boolean {
+    return this.deps.sessions.authorizePersistentReattach(request)
   }
 
   reattach(request: PersistentSshReattachRequest): Promise<StartPtyResponse> {
@@ -409,6 +426,14 @@ export class PersistentSshLifecycleCoordinator {
         },
       )
       if (bound) this.emitPersistenceChanged(bound)
+      if (bound?.persistence.state === 'termination-pending') {
+        return {
+          outcome: 'persistent-unavailable',
+          reason: 'termination-pending',
+          message: 'Terminal termination is pending for this SSH session.',
+          retryable: false,
+        }
+      }
       if (reconciled.metadata.paneDead) {
         await this.recordConfirmedLoss(bound ?? record, {
           status: 'confirmed-exited',
@@ -497,13 +522,46 @@ export class PersistentSshLifecycleCoordinator {
   }
 
   private reconcileSingle(host: ProjectHost, id: string): Promise<void> {
+    const connectionGeneration = host.streamLocal?.generation
     const existing = this.inflightReconciles.get(id)
-    if (existing) return existing
-    const task = this.runReconcileSingle(host, id).finally(() => {
-      if (this.inflightReconciles.get(id) === task) this.inflightReconciles.delete(id)
-    })
-    this.inflightReconciles.set(id, task)
-    return task
+    if (existing) {
+      if (
+        existing.connectionGeneration !== connectionGeneration ||
+        existing.host !== host
+      ) {
+        existing.host = host
+        existing.connectionGeneration = connectionGeneration
+        existing.rerunRequested = true
+      }
+      return existing.done
+    }
+    const state: ActiveReconcile = {
+      connectionGeneration,
+      host,
+      rerunRequested: false,
+      done: Promise.resolve(),
+    }
+    this.inflightReconciles.set(id, state)
+    state.done = (async () => {
+      try {
+        while (!this.disposed) {
+          const targetHost = state.host
+          state.rerunRequested = false
+          if (targetHost.connectionState !== 'connected') break
+          try {
+            await this.runReconcileSingle(targetHost, id)
+          } catch (error) {
+            if (!state.rerunRequested) throw error
+          }
+          if (!state.rerunRequested) break
+        }
+      } finally {
+        if (this.inflightReconciles.get(id) === state) {
+          this.inflightReconciles.delete(id)
+        }
+      }
+    })()
+    return state.done
   }
 
   private async runReconcileSingle(host: ProjectHost, id: string): Promise<void> {
@@ -532,27 +590,59 @@ export class PersistentSshLifecycleCoordinator {
             panePid: result.identity.panePid,
           },
         )
-        if (bound) this.emitPersistenceChanged(bound)
+        if (!bound) return
+        const current = this.deps.sessions.getPersistentSession(id)
+        if (
+          !current ||
+          current.persistence.launchOperationId !== persistence.launchOperationId ||
+          current.persistence.incarnation !== persistence.incarnation
+        ) {
+          return
+        }
+        this.emitPersistenceChanged(current)
         if (result.metadata.paneDead) {
-          await this.recordConfirmedLoss(bound ?? record, {
+          await this.recordConfirmedLoss(current, {
             status: 'confirmed-exited',
             exitCode: result.metadata.exitCode,
             signal: result.metadata.signal,
           })
-        } else {
+          return
+        }
+        if (current.persistence.state === 'termination-pending') {
+          await this.terminate(id)
+          return
+        }
+        const live = this.deps.ptySupervisor.get(id)
+        if (
+          live?.persistent &&
+          live.remoteIncarnation === current.persistence.incarnation
+        ) {
+          return
+        }
+        if (
+          current.persistence.state === 'live' ||
+          current.persistence.state === 'unknown'
+        ) {
           this.deps.lifecycle.publish({
             hostId: host.hostId,
             terminalId: id,
-            ownerLineage: persistence.ownerLineage,
-            remoteIncarnation: persistence.incarnation,
-            workspaceRoot: record.session.workspaceRoot,
+            ownerLineage: current.persistence.ownerLineage,
+            remoteIncarnation: current.persistence.incarnation,
+            workspaceRoot: current.session.workspaceRoot,
             connectionGeneration: host.streamLocal?.generation,
             phase: 'detached',
             occurredAt: Date.now(),
           })
         }
       } else if (result.status === 'absent') {
-        await this.recordConfirmedLoss(record, { status: 'confirmed-absent' })
+        const current = this.deps.sessions.getPersistentSession(id)
+        if (
+          current &&
+          current.persistence.launchOperationId === persistence.launchOperationId &&
+          current.persistence.incarnation === persistence.incarnation
+        ) {
+          await this.recordConfirmedLoss(current, { status: 'confirmed-absent' })
+        }
       }
       return
     }
