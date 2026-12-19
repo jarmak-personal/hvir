@@ -1,5 +1,6 @@
 import { clipboard } from 'electron'
 
+import { normalizeClipboardMime, osClipboardFormat } from '../electron-clipboard-format'
 import {
   MAX_CLIPBOARD_FILE_LIST_BYTES,
   readClipboardFileList,
@@ -7,12 +8,10 @@ import {
   type ClipboardFileListSource,
 } from './clipboard-file-list'
 
+export { osClipboardFormat } from '../electron-clipboard-format'
+
 export interface ClipboardItemReader {
   read(): Promise<readonly Pick<Electron.ClipboardItem, 'types' | 'getType'>[]>
-}
-
-export function osClipboardFormat(format: string): string {
-  return `electron application/osclipboard;format=${JSON.stringify(format)}`
 }
 
 /** Electron edge read only by the explicit Files paste command. */
@@ -90,7 +89,7 @@ function findClipboardFormat(
   if (format === 'text/uri-list') {
     for (const item of items) {
       const parameterized = item.types.find(
-        (type) => type.toLowerCase().split(';', 1)[0] === 'text/uri-list',
+        (type) => normalizeClipboardMime(type) === 'text/uri-list',
       )
       if (parameterized) return { item, type: parameterized }
     }

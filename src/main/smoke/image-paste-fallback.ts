@@ -6,8 +6,9 @@ type SmokeImagePastePtys = Pick<PtySupervisor, 'isOwnedBy' | 'write'>
 /** Keeps smoke terminals on the native key path without acquiring clipboard authority. */
 export function createSmokeImagePasteFallback(
   ptys: SmokeImagePastePtys,
-): Pick<RemoteImagePasteCoordinator, 'pasteOrForward'> {
+): Pick<RemoteImagePasteCoordinator, 'paste' | 'pasteOrForward'> {
   return {
+    paste: () => Promise.resolve({ outcome: 'forward-key' }),
     pasteOrForward: (terminalId, owner, fallbackData) => {
       if (
         (fallbackData === '\x16' || fallbackData === '\x1b\x16') &&

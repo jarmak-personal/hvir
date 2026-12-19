@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 
+import type { TerminalClipboardImagePasteResult } from '../../../shared'
 import { boundTerminalContextMenuPosition } from './terminal-context-menu-position'
 import { readApplicationClipboard, writeApplicationClipboard } from './terminal-clipboard'
 import type {
@@ -153,24 +154,55 @@ export function TerminalContextMenu({
   const paste = (): void => {
     if (!request || pending) return
     const actionRequest = request
+    const cancellation = new AbortController()
+    operation.current = cancellation
     setPending('paste')
-    void readText().then(
-      (value) => {
-        if (!acceptAsyncResult(actionRequest)) return
-        // Native input requires the terminal focus event to precede paste.
-        controller.dismiss(true)
-        if (value.length === 0) {
-          setFeedback('Clipboard does not contain plain text.')
-        } else {
-          actionRequest.target.paste(value)
+    const stopRevoked = actionRequest.target.onRevoked(() => cancellation.abort())
+    const active = (): boolean =>
+      !cancellation.signal.aborted && acceptAsyncResult(actionRequest)
+    void (async () => {
+      if (actionRequest.target.pasteImage) {
+        let outcome: TerminalClipboardImagePasteResult
+        try {
+          outcome = await actionRequest.target.pasteImage(cancellation.signal)
+        } catch {
+          if (!active()) return
+          setFeedback('Could not paste the clipboard image into the remote terminal.')
+          controller.dismiss(true)
+          return
         }
-      },
-      () => {
-        if (!acceptAsyncResult(actionRequest)) return
+        if (!active()) return
+        if (outcome === 'inserted') {
+          controller.dismiss(true)
+          return
+        }
+        if (outcome === 'target-changed') return
+        if (outcome !== 'no-image') {
+          setFeedback(imagePasteFeedback(outcome))
+          controller.dismiss(true)
+          return
+        }
+      }
+      let value: string
+      try {
+        value = await readText()
+      } catch {
+        if (!active()) return
         setFeedback('Could not read plain text from the clipboard.')
         controller.dismiss(true)
-      },
-    )
+        return
+      }
+      if (!active()) return
+      // Native input requires the terminal focus event to precede paste.
+      controller.dismiss(true)
+      if (value.length === 0) {
+        setFeedback('Clipboard does not contain plain text.')
+      } else {
+        actionRequest.target.paste(value)
+      }
+    })().finally(() => {
+      void stopRevoked()
+    })
   }
 
   const act = (
@@ -330,6 +362,22 @@ export function TerminalContextMenu({
     </>,
     document.body,
   )
+}
+
+function imagePasteFeedback(
+  outcome: Exclude<
+    TerminalClipboardImagePasteResult,
+    'inserted' | 'no-image' | 'target-changed'
+  >,
+): string {
+  switch (outcome) {
+    case 'image-too-large':
+      return 'Clipboard image exceeds the remote image-paste limit.'
+    case 'busy':
+      return 'Another remote image paste is already in progress or host capacity is full.'
+    case 'transfer-failed':
+      return 'Could not paste the clipboard image into the remote terminal.'
+  }
 }
 
 function retainTerminalFocus(event: ReactPointerEvent<HTMLButtonElement>): void {

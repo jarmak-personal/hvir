@@ -1,4 +1,4 @@
-import type { Disposer } from '../../../shared'
+import type { Disposer, TerminalClipboardImagePasteResult } from '../../../shared'
 import type { TerminalPane } from './terminal-pane'
 
 /** Revocable access to one exact live terminal pane for its host-owned menu. */
@@ -7,6 +7,7 @@ export interface TerminalContextMenuTarget {
   hasSelection(signal?: AbortSignal): Promise<boolean>
   getSelection(signal?: AbortSignal): Promise<string | undefined>
   paste(data: string): boolean
+  pasteImage?(signal?: AbortSignal): Promise<TerminalClipboardImagePasteResult>
   selectAll(signal?: AbortSignal): Promise<boolean>
   clear(signal?: AbortSignal): Promise<boolean>
   reset(signal?: AbortSignal): Promise<boolean>
@@ -50,6 +51,27 @@ function createTerminalContextMenuTarget(options: {
       return current() ? text : undefined
     },
     paste: (data) => act((pane) => pane.paste(data)),
+    pasteImage: async (signal) => {
+      if (!current() || signal?.aborted) return 'target-changed'
+      if (!options.pane.pasteClipboardImage) return 'no-image'
+      const controller = new AbortController()
+      const abort = () => controller.abort()
+      signal?.addEventListener('abort', abort, { once: true })
+      const stop = options.subscribe(() => {
+        if (!current()) controller.abort()
+      })
+      try {
+        if (!current() || signal?.aborted) {
+          controller.abort()
+          return 'target-changed'
+        }
+        const outcome = await options.pane.pasteClipboardImage(controller.signal)
+        return controller.signal.aborted || !current() ? 'target-changed' : outcome
+      } finally {
+        signal?.removeEventListener('abort', abort)
+        void stop()
+      }
+    },
     selectAll: (signal) => selectionAction('selectAll', signal),
     clear: (signal) => selectionAction('clear', signal),
     reset: (signal) => selectionAction('reset', signal),
