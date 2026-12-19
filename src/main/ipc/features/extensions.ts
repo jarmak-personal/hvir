@@ -1,8 +1,20 @@
 import { extensionId, extensionText } from '../../../shared/extensions/validation'
 import type { ExtensionApplicationRuntime } from '../../extensions/extension-application'
+import { isRendererOwnerRevokedError } from '../../renderer-resource-scopes'
 import { operationResult } from '../operation-result'
 import type { IpcDeps } from '../deps'
-import type { IpcRegistrar } from '../authority-router'
+import type { IpcInvokeContext, IpcRegistrar } from '../authority-router'
+
+function isClosingContext(context: IpcInvokeContext): boolean {
+  return (
+    context.isShuttingDown?.() === true ||
+    Boolean(
+      context.sender &&
+      typeof context.sender.isDestroyed === 'function' &&
+      context.sender.isDestroyed(),
+    )
+  )
+}
 
 /** Trusted controls and isolated guest messages use distinct caller admission. */
 export function registerExtensionsIpc(
@@ -278,11 +290,20 @@ export function registerExtensionsIpc(
     terminalIds: extensions?.contexts?.terminalIds(context.owner()) ?? {},
     sessions: extensions?.contexts?.sessions(context.owner()) ?? [],
   }))
-  ipc.handle(
-    'extensions:demand',
-    (req, context) =>
-      extensions?.contributions?.demand(context.owner(), req) ?? unavailable(),
-  )
+  ipc.handle('extensions:demand', async (req, context) => {
+    if (!extensions?.contributions) {
+      if (isClosingContext(context)) return undefined
+      return unavailable()
+    }
+    try {
+      return await extensions.contributions.demand(context.owner(), req)
+    } catch (error) {
+      if (isClosingContext(context) && isRendererOwnerRevokedError(error)) {
+        return undefined
+      }
+      throw error
+    }
+  })
   ipc.handle('extensions:action', (req, context) => {
     const owner = context.owner()
     const activation = extensions?.activations?.active.get(req.installationId)

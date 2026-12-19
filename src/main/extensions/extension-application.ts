@@ -75,6 +75,7 @@ export class ExtensionApplicationRuntime {
     this.disposeContext?.()
     this.contexts = new ExtensionContextOwner(sources)
     this.disposeContext = this.contexts.observe(() => {
+      if (this.disposed) return
       this.setup?.revalidate()
       if (!this.activations?.active.size) return
       this.actions?.revalidate()
@@ -86,6 +87,7 @@ export class ExtensionApplicationRuntime {
   }
 
   private publishContributions(): void {
+    if (this.disposed) return
     const snapshot = this.contributions?.snapshot() ?? []
     const current = JSON.stringify([this.contexts?.revision, snapshot])
     if (current === this.publishedContributions) return
@@ -109,9 +111,11 @@ export class ExtensionApplicationRuntime {
     sources: LiveSessionMetadataSources,
     hosts: ConnectorHostCatalog & SourceHostCatalog & DeliveryHostCatalog,
   ): Promise<void> {
+    if (this.disposed) return Promise.resolve()
     return (this.starting ??= this.initialize(host, sources, hosts).catch(
       async (reason: unknown) => {
         this.failure = `Extensions could not start: ${reason instanceof Error ? reason.message.slice(0, 240) : 'storage unavailable'}. Check the extensions and extension-state folders in this data directory.`
+        this.contributions?.dispose()
         this.stopSetup?.()
         this.setup?.dispose()
         await this.deliveries?.dispose()
@@ -125,7 +129,9 @@ export class ExtensionApplicationRuntime {
         await this.activations?.dispose()
         await this.guests?.dispose()
         await this.surface.dispose()
-        this.events.toWindows('extensions:state-changed', this.snapshot())
+        if (!this.disposed) {
+          this.events.toWindows('extensions:state-changed', this.snapshot())
+        }
       },
     ))
   }
@@ -151,7 +157,9 @@ export class ExtensionApplicationRuntime {
   async dispose(): Promise<void> {
     this.disposed = true
     this.disposeContext?.()
+    this.contributions?.dispose()
     await this.starting?.catch(() => undefined)
+    this.contributions?.dispose()
     this.stopSetup?.()
     this.setup?.dispose()
     await this.deliveries?.dispose()
@@ -209,6 +217,7 @@ export class ExtensionApplicationRuntime {
         this.publishContributions()
       },
       (state) => {
+        if (this.disposed) return
         this.events.toWindows('extensions:state-changed', state)
         for (const listener of this.stateObservers) listener()
         this.publishContributions()
@@ -407,13 +416,18 @@ export class ExtensionApplicationRuntime {
     this.contributions = contributions
     this.surface.connect(guests)
     await activations.start(joinHostPath(storage, 'writer.lock'))
+    if (this.disposed) return
     if (activations.snapshot().writable) {
       await approvals.start()
+      if (this.disposed) return
       await sourceApprovals.start()
+      if (this.disposed) return
       await this.deliveries.start()
+      if (this.disposed) return
       await presentation.restore()
     }
+    if (this.disposed) return
     this.publishContributions()
-    if (!this.disposed) this.events.toWindows('extensions:state-changed', this.snapshot())
+    this.events.toWindows('extensions:state-changed', this.snapshot())
   }
 }

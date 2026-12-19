@@ -2,6 +2,7 @@ import { runSmoke } from '.'
 import type { ElectronSmokeDependencies } from './bootstrap-contract'
 import { runNativePtySmoke } from './native-pty'
 import { SmokeInterruptionCheckpoint } from './interruption-checkpoint'
+import { verifyProductionAppQuitShutdown } from './shutdown-lifecycle'
 import {
   parseElectronSmokeScenario,
   type ElectronSmokeMode,
@@ -17,7 +18,7 @@ export type ElectronSmokeScenarioDependencies = Omit<
 
 export async function runElectronSmokeScenario(
   dependencies: ElectronSmokeScenarioDependencies,
-): Promise<number> {
+): Promise<number | null> {
   const { scenario: requestedScenario, ...rendererDependencies } = dependencies
   const scenario = parseElectronSmokeScenario(requestedScenario)
   const interruptionCheckpoint = SmokeInterruptionCheckpoint.fromEnvironment()
@@ -30,11 +31,23 @@ export async function runElectronSmokeScenario(
     }
 
     rendererDependencies.htmlPreviews.register()
-    return await runSmoke({
+    const code = await runSmoke({
       ...rendererDependencies,
       interruptionCheckpoint,
       mode: rendererMode(scenario),
     })
+    if (
+      code === 0 &&
+      scenario === 'renderer-authority' &&
+      rendererDependencies.startProductionWorkbench
+    ) {
+      await verifyProductionAppQuitShutdown({
+        startProductionWorkbench: rendererDependencies.startProductionWorkbench,
+        extensions: rendererDependencies.extensions,
+      })
+      return null
+    }
+    return code
   } finally {
     interruptionCheckpoint.dispose()
   }

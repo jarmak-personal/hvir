@@ -68,4 +68,22 @@ describe('extension application startup containment', () => {
       await runtime.dispose()
     },
   )
+
+  it('does not broadcast extension events or restart work during or after disposal', async () => {
+    const scopes = new RendererResourceScopes()
+    const events = new RendererEventPublisher(scopes)
+    const published = vi.spyOn(events, 'toWindows').mockImplementation(() => undefined)
+    const runtime = new ExtensionApplicationRuntime(scopes, events, localPath('/data'))
+    const create = vi.fn()
+
+    await runtime.dispose()
+    await runtime.start(
+      { createDirectoryExclusive: create } as unknown as ProjectHost,
+      contextFixture().sources,
+      {} as ConnectorHostCatalog & SourceHostCatalog & DeliveryHostCatalog,
+    )
+
+    expect(create).not.toHaveBeenCalled()
+    expect(published).not.toHaveBeenCalled()
+  })
 })

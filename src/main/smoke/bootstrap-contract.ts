@@ -8,6 +8,12 @@ import type { WebPaneRouteRegistry } from '../web-pane/web-pane-route-registry'
 import type { SmokeInterruptionCheckpoint } from './interruption-checkpoint'
 import type { ElectronSmokeMode } from './scenario-selection.mts'
 
+export interface ProductionWorkbenchShutdownPort {
+  readonly root: HostPath
+  readonly refreshWorkspace: () => Promise<unknown> | undefined
+  readonly shutdownOutcome: () => 'idle' | 'completed' | 'failed'
+}
+
 export interface ElectronSmokeDependencies {
   readonly agents: import('../agent/agent-application').AgentApplicationRuntime
   readonly extensions: import('../extensions/extension-application').ExtensionApplicationRuntime
@@ -16,6 +22,7 @@ export interface ElectronSmokeDependencies {
   readonly createWindow: (
     discardRendererResources?: (ownerId: number) => void,
   ) => BrowserWindow
+  readonly startProductionWorkbench?: () => Promise<ProductionWorkbenchShutdownPort>
   readonly harnessProbeManager: HarnessProbeManager
   readonly htmlPreviews: HtmlPreviewProtocol
   readonly rendererResources: RendererResourceScopes

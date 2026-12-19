@@ -38,6 +38,35 @@ interface Pending {
   reject(reason: Error): void
 }
 
+export class WorkerClientDisposedError extends Error {
+  readonly code = 'WORKER_CLIENT_DISPOSED'
+
+  constructor() {
+    super('worker client disposed')
+    this.name = 'WorkerClientDisposedError'
+  }
+}
+
+export function isWorkerClientDisposedError(error: unknown): boolean {
+  return error instanceof WorkerClientDisposedError
+}
+
+export interface UtilityWorkerProcessPort {
+  readonly pid: number | undefined
+  once(event: 'spawn', listener: () => void): unknown
+  on(
+    event: 'message',
+    listener: (message: WorkerResponse | WorkerHostCall) => void,
+  ): unknown
+  on(
+    event: 'error',
+    listener: (type: string, location: string, report: string) => void,
+  ): unknown
+  on(event: 'exit', listener: (code: number) => void): unknown
+  postMessage(message: WorkerRequest | WorkerHostResult): void
+  kill(): boolean
+}
+
 /** Absolute path to a built worker entry (they sit beside the main bundle). */
 export function workerPath(
   entryFile: string,
@@ -58,8 +87,12 @@ export function createWorkerClient<P extends ProtocolShape<P>>(
   entryPath: string,
   serviceName?: string,
   onHostCall?: (call: WorkerHostCall) => Promise<WorkerHostValue>,
+  spawn: (
+    entryPath: string,
+    serviceName: string,
+  ) => UtilityWorkerProcessPort = spawnUtilityWorker,
 ): WorkerClient<P> {
-  const proc = spawnUtilityWorker(entryPath, serviceName ?? 'hvir-worker')
+  const proc = spawn(entryPath, serviceName ?? 'hvir-worker')
 
   const pending = new Map<number, Pending>()
   let nextId = 1
@@ -76,6 +109,7 @@ export function createWorkerClient<P extends ProtocolShape<P>>(
   proc.once('spawn', markReady)
 
   proc.on('message', (msg: WorkerResponse | WorkerHostCall) => {
+    if (disposed) return
     if (isWorkerHostCall(msg)) {
       if (!onHostCall) {
         const response: WorkerHostResult = {
@@ -88,20 +122,24 @@ export function createWorkerClient<P extends ProtocolShape<P>>(
         return
       }
       void onHostCall(msg).then(
-        (result) =>
+        (result) => {
+          if (disposed) return
           proc.postMessage({
             kind: 'host-result',
             callId: msg.callId,
             ok: true,
             result,
-          } satisfies WorkerHostResult),
-        (error: unknown) =>
+          } satisfies WorkerHostResult)
+        },
+        (error: unknown) => {
+          if (disposed) return
           proc.postMessage({
             kind: 'host-result',
             callId: msg.callId,
             ok: false,
             error: error instanceof Error ? error.message : String(error),
-          } satisfies WorkerHostResult),
+          } satisfies WorkerHostResult)
+        },
       )
       return
     }
@@ -136,9 +174,9 @@ export function createWorkerClient<P extends ProtocolShape<P>>(
       type: K,
       payload: P[K]['request'],
     ): Promise<P[K]['response']> {
-      if (disposed) throw new Error('worker client disposed')
+      if (disposed) throw new WorkerClientDisposedError()
       await ready
-      if (disposed) throw new Error('worker client disposed')
+      if (disposed) throw new WorkerClientDisposedError()
       if (spawnFailure) throw spawnFailure
       const id = nextId++
       return new Promise<P[K]['response']>((resolve, reject) => {
@@ -151,9 +189,10 @@ export function createWorkerClient<P extends ProtocolShape<P>>(
       })
     },
     dispose() {
+      if (disposed) return
       disposed = true
       markReady()
-      for (const p of pending.values()) p.reject(new Error('worker client disposed'))
+      for (const p of pending.values()) p.reject(new WorkerClientDisposedError())
       pending.clear()
       proc.kill()
     },

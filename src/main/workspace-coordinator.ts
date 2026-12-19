@@ -10,6 +10,7 @@ import {
   type WorktreeDiscovery,
 } from '../shared'
 import type { ProjectHost } from './project-host'
+import { isWorkerClientDisposedError } from './worker-host'
 import type { WorkspaceRemovalPort } from './workspace-removal-coordinator'
 import {
   canonicalProjectWatchInterests,
@@ -104,6 +105,7 @@ export class WorkspaceCoordinator {
   }
 
   private requestRefresh(projectId: string, mode: RefreshMode): Promise<ProjectState> {
+    if (this.disposed) return Promise.resolve(this.options.registry.state())
     const exclusive = this.exclusiveOperations.get(projectId)
     if (exclusive) return exclusive
     const existing = this.refreshes.get(projectId)
@@ -125,9 +127,12 @@ export class WorkspaceCoordinator {
       projectId,
       setTimeout(() => {
         this.refreshTimers.delete(projectId)
-        void this.refresh(projectId).catch((error) =>
-          this.report(`[workspace] watch refresh failed for ${projectId}`, error),
-        )
+        if (this.disposed) return
+        void this.refresh(projectId).catch((error) => {
+          if (!this.disposed || !isWorkerClientDisposedError(error)) {
+            this.report(`[workspace] watch refresh failed for ${projectId}`, error)
+          }
+        })
       }, delayMs),
     )
   }
@@ -366,9 +371,11 @@ export class WorkspaceCoordinator {
       ) {
         continue
       }
-      void this.requestRefresh(project.id, 'passive').catch((error) =>
-        this.report(`[workspace] periodic refresh failed for ${project.id}`, error),
-      )
+      void this.requestRefresh(project.id, 'passive').catch((error) => {
+        if (!this.disposed || !isWorkerClientDisposedError(error)) {
+          this.report(`[workspace] periodic refresh failed for ${project.id}`, error)
+        }
+      })
     }
   }
 
