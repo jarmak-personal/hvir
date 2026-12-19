@@ -33,7 +33,9 @@ import {
 } from './sessions-projection-identities'
 import {
   resolveSessionsOpen,
+  resolveSessionsPersistentAction,
   type SessionsResolvedOpen,
+  type SessionsResolvedPersistentAction,
 } from './sessions-open-resolution'
 import { sessionsTelemetryFacts } from './sessions-telemetry-projection'
 
@@ -57,7 +59,10 @@ interface DemandLease {
   readonly demandGeneration: number
 }
 
-export type { SessionsResolvedOpen } from './sessions-open-resolution'
+export type {
+  SessionsResolvedOpen,
+  SessionsResolvedPersistentAction,
+} from './sessions-open-resolution'
 
 type ObservationBase = Omit<SessionsObservationSnapshot, 'demandGeneration' | 'revision'>
 
@@ -127,6 +132,21 @@ export class SessionsObservationPort {
     const lease = this.leases.get(ownerKey(owner))
     return resolveSessionsOpen({
       owner,
+      request,
+      activeDemandGeneration: lease?.demandGeneration,
+      sourceRevision: this.revision,
+      observation: this.current,
+      identities: this.identities,
+      projectState: this.options.projectState(),
+    })
+  }
+
+  resolvePersistentAction(
+    owner: RendererOwner,
+    request: import('../../shared').SessionsPersistentActionRequest,
+  ): SessionsResolvedPersistentAction {
+    const lease = this.leases.get(ownerKey(owner))
+    return resolveSessionsPersistentAction({
       request,
       activeDemandGeneration: lease?.demandGeneration,
       sourceRevision: this.revision,
@@ -280,15 +300,64 @@ export function assembleSessionsObservation({
   const boundedPtys = ptys.slice(0, MAX_SESSIONS_PROJECTION_ROWS)
   const ptyById = new Map(boundedPtys.map((pty) => [pty.info.id, pty]))
   const observed = new Map<string, SessionsObservedSession>()
+  let unresolvedWorkspaceIndex = 0
   for (const retained of sessions.slice(0, MAX_SESSIONS_PROJECTION_ROWS)) {
     if (observed.size >= MAX_SESSIONS_PROJECTION_ROWS) break
-    const workspace = workspaceByRoot.get(
-      sessionsProjectionRootKey(
-        retained.workspaceRoot.hostId,
-        retained.workspaceRoot.path,
-      ),
+    const rootKey = sessionsProjectionRootKey(
+      retained.workspaceRoot.hostId,
+      retained.workspaceRoot.path,
     )
-    if (!workspace) continue
+    let workspace = workspaceByRoot.get(rootKey)
+    const persistenceState = retained.persistence?.state
+    const unresolvedPersistent =
+      persistenceState === 'launching' ||
+      persistenceState === 'live' ||
+      persistenceState === 'unknown' ||
+      persistenceState === 'termination-pending'
+    if (!workspace) {
+      if (
+        !unresolvedPersistent ||
+        workspaces.length >= MAX_SESSIONS_PROJECTION_WORKSPACES
+      ) {
+        continue
+      }
+      const host = hostById.get(retained.workspaceRoot.hostId)
+      const projectHandle = identities.project(retained.workspaceRoot)
+      const workspaceHandle = identities.workspace(retained.workspaceRoot)
+      workspace = {
+        projectId: projectHandle,
+        projectName: sessionsProjectionText(
+          host?.label ?? retained.workspaceRoot.hostId,
+          240,
+          'Remote host',
+        ),
+        workspaceId: workspaceHandle,
+        qualifier: sessionsWorkspaceQualifier(
+          projectState.revision,
+          projectState.projects.length + unresolvedWorkspaceIndex,
+          0,
+        ),
+        workspaceName: 'Unresolved SSH workspace',
+        main: false,
+        closed: true,
+        missing: true,
+        host: {
+          id: sessionsProjectionText(retained.workspaceRoot.hostId, 255, 'host'),
+          label: sessionsProjectionText(
+            host?.label ?? retained.workspaceRoot.hostId,
+            240,
+            'Host',
+          ),
+          kind:
+            host?.kind ??
+            (retained.workspaceRoot.hostId === LOCAL_HOST_ID ? 'local' : 'ssh'),
+          connectionState: host?.connectionState ?? 'disconnected',
+        },
+      }
+      unresolvedWorkspaceIndex += 1
+      workspaces.push(workspace)
+      workspaceByRoot.set(rootKey, workspace)
+    }
     const pty = ptyById.get(retained.id)
     const provider = providerById.get(retained.providerId)
     const handle = asSessionsTerminalHandle(retained.id)
@@ -306,6 +375,19 @@ export function assembleSessionsObservation({
         [retained.workspaceRoot.path, retained.cwd.path, retained.harnessSessionId ?? ''],
       ),
       lifecycle: pty ? 'live' : 'retained',
+      ...(retained.persistence
+        ? {
+            persistence: {
+              state: retained.persistence.state,
+              ...(retained.persistence.exitCode !== undefined
+                ? { exitCode: retained.persistence.exitCode }
+                : {}),
+              ...(retained.persistence.signal !== undefined
+                ? { signal: retained.persistence.signal }
+                : {}),
+            },
+          }
+        : {}),
       livePty: pty
         ? {
             handle: asSessionsPtyHandle(pty.info.instanceId),

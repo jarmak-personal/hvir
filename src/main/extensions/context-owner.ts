@@ -317,7 +317,26 @@ export class ExtensionContextOwner {
   }
 }
 
-function sessionIdentity(info: import('../pty/pty-contract').PtyAgentTarget): string {
+function sessionIdentity(
+  info: import('../pty/pty-contract').PtyAgentTarget & { readonly id?: string },
+): string {
+  const terminalId = info.id ?? info.sessionId
+  if (info.persistent && info.ownerLineage && info.remoteIncarnation && terminalId) {
+    const digest = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'persistent-ssh',
+          info.ownerLineage,
+          terminalId,
+          info.remoteIncarnation,
+          info.workspaceRoot.hostId,
+          info.workspaceRoot.path,
+        ]),
+      )
+      .digest('hex')
+      .slice(0, 24)
+    return `pssh-${digest}`
+  }
   const context = createHash('sha256')
     .update(
       JSON.stringify([

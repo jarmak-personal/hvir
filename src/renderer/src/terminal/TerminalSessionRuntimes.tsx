@@ -49,6 +49,11 @@ export interface TerminalSessionRuntimesProps {
   ) => void
   readonly onForkStartFailed: (id: string, reason: string) => void
   readonly onExit: (id: string, exitCode: number) => void
+  readonly onDetached?: (id: string) => void
+  readonly onReattached?: (id: string) => void
+  readonly onReconnectSession?: (id: string) => void
+  readonly onRetryTermination?: (id: string) => void
+  readonly onAbandonSession?: (id: string) => void
   readonly onInput: (id: string, data: string) => void
   readonly onOutput: (id: string) => void
   readonly onBell: (id: string) => void
@@ -83,6 +88,11 @@ export function TerminalSessionRuntimes({
   onForkIdentity,
   onForkStartFailed,
   onExit,
+  onDetached,
+  onReattached,
+  onReconnectSession,
+  onRetryTermination,
+  onAbandonSession,
   onInput,
   onOutput,
   onBell,
@@ -120,6 +130,8 @@ export function TerminalSessionRuntimes({
             forkRequest={session.forkRequest}
             forkPending={session.forkPending}
             resumeOnStart={session.resumeOnStart}
+            persistence={session.persistence}
+            persistentDemanded={session.persistentDemanded}
             startMode={session.startMode ?? 'interactive'}
             position={position}
             slot={session.pane}
@@ -171,6 +183,18 @@ export function TerminalSessionRuntimes({
             }}
             onStartFailed={(reason) => onForkStartFailed(session.id, reason)}
             onExit={(exitCode) => onExit(session.id, exitCode)}
+            onDetached={() => onDetached?.(session.id)}
+            onReattached={() => onReattached?.(session.id)}
+            onPersistence={(persistence) =>
+              onUpdateSession(session.id, (current) => ({ ...current, persistence }))
+            }
+            onReconnect={
+              onReconnectSession ? () => onReconnectSession(session.id) : undefined
+            }
+            onRetryTermination={
+              onRetryTermination ? () => onRetryTermination(session.id) : undefined
+            }
+            onAbandon={onAbandonSession ? () => onAbandonSession(session.id) : undefined}
             onStarted={() =>
               onUpdateSession(session.id, (current) =>
                 current.commandTicket ||

@@ -23,7 +23,8 @@ close at hand.
 - **Keep up with your sessions.** See which agents need attention, split terminals,
   and resume your Claude Code and Codex conversations when you return.
 - **Work across projects.** Open local and SSH projects, with Git worktrees
-  automatically discovered as workspaces.
+  automatically discovered as workspaces. SSH terminals stay running across
+  disconnects and restarts via isolated remote `tmux` ([SSH sessions guide](docs/ssh-sessions.md)).
 
 ## Sessions across every workspace
 

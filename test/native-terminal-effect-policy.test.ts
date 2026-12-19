@@ -226,4 +226,43 @@ describe('native effects execute at existing current-session policy', () => {
       { kind: 'bell' },
     ])
   })
+  it('suppresses historical OSC52 writes, BEL, and OSC9 during hydration even while live, while retaining title', () => {
+    const clipboard = { writeText: vi.fn() }
+    const publish =
+      vi.fn<
+        (session: NativeTerminalSession, effect: NativeTerminalProductEffect) => void
+      >()
+    const policy = new NativeTerminalEffectPolicy(clipboard, publish)
+    policy.consume(
+      session('ssh:remote'),
+      batch([
+        { ...source, kind: 'title', title: 'Remote Pane Title' },
+        {
+          ...source,
+          eventSerial: 2,
+          kind: 'clipboard',
+          protocol: 'osc-52',
+          selection: 'c',
+          data: Buffer.from('historical').toString('base64'),
+        },
+        { ...source, eventSerial: 3, kind: 'bell' },
+        {
+          ...source,
+          eventSerial: 4,
+          kind: 'notification',
+          source: 'osc-9',
+          title: '',
+          body: 'old',
+        },
+      ]),
+      { current: () => true, live: () => true, provenance: 'hydration' },
+    )
+    expect(clipboard.writeText).not.toHaveBeenCalled()
+    expect(publish).toHaveBeenCalledExactlyOnceWith(session('ssh:remote'), {
+      id: 's',
+      instanceId: 'i',
+      eventSerial: 1,
+      effect: { kind: 'title', title: 'Remote Pane Title' },
+    })
+  })
 })

@@ -50,6 +50,11 @@ export function TerminalDeck({
   onForkIdentity,
   onForkStartFailed,
   onExit,
+  onDetached,
+  onReattached,
+  onReconnectSession,
+  onRetryTermination,
+  onAbandonSession,
   onInput,
   onOutput,
   onBell,
@@ -93,6 +98,11 @@ export function TerminalDeck({
   readonly onForkIdentity: TerminalSessionRuntimesProps['onForkIdentity']
   readonly onForkStartFailed: TerminalSessionRuntimesProps['onForkStartFailed']
   readonly onExit: TerminalSessionRuntimesProps['onExit']
+  readonly onDetached?: TerminalSessionRuntimesProps['onDetached']
+  readonly onReattached?: TerminalSessionRuntimesProps['onReattached']
+  readonly onReconnectSession?: TerminalSessionRuntimesProps['onReconnectSession']
+  readonly onRetryTermination?: TerminalSessionRuntimesProps['onRetryTermination']
+  readonly onAbandonSession?: TerminalSessionRuntimesProps['onAbandonSession']
   readonly onInput: (id: string, data: string) => void
   readonly onOutput: (id: string) => void
   readonly onBell: (id: string) => void
@@ -131,6 +141,11 @@ export function TerminalDeck({
       onForkIdentity={onForkIdentity}
       onForkStartFailed={onForkStartFailed}
       onExit={onExit}
+      onDetached={onDetached}
+      onReattached={onReattached}
+      onReconnectSession={onReconnectSession}
+      onRetryTermination={onRetryTermination}
+      onAbandonSession={onAbandonSession}
       onInput={onInput}
       onOutput={onOutput}
       onBell={onBell}

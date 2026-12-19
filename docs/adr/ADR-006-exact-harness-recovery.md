@@ -3,6 +3,7 @@
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-020](ADR-020-two-explicit-recovery-skips-forget-record.md) | partial | Indefinite recovery-record retention until explicit close.
 > Superseded by: [ADR-031](ADR-031-transparent-provider-context-assumptions.md) | partial | Requiring an authoritative context window for pressure presentation and one universal threshold pair.
+> Superseded by: [ADR-097](ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | SSH terminal continuity, attachment-versus-termination cleanup, exact live attachment before provider recovery, and minimal in-memory remote tmux ownership/incarnation markers; local direct PTYs, no PTY daemon, no tmux control mode, no second remote registry, and exact harness recovery after confirmed loss remain unchanged.
 
 ## Context
 

@@ -5,17 +5,25 @@ import { describe, expect, it } from 'vitest'
 const eslint = new ESLint()
 const linter = new Linter()
 
-async function messages(owner: string, source: string) {
-  const config = (await eslint.calculateConfigForFile(`src/main/pty/${owner}.ts`)) as {
+async function messagesForPath(filePath: string, source: string) {
+  const config = (await eslint.calculateConfigForFile(filePath)) as {
     rules: Record<string, Linter.RuleEntry>
+  }
+  const rules: Record<string, Linter.RuleEntry> = {}
+  if (config.rules['no-restricted-imports']) {
+    rules['no-restricted-imports'] = config.rules['no-restricted-imports']
+  }
+  if (config.rules['no-restricted-syntax']) {
+    rules['no-restricted-syntax'] = config.rules['no-restricted-syntax']
   }
   return linter.verify(source, {
     languageOptions: { parser: tseslint.parser },
-    rules: {
-      'no-restricted-imports': config.rules['no-restricted-imports']!,
-      'no-restricted-syntax': config.rules['no-restricted-syntax']!,
-    },
+    rules,
   })
+}
+
+async function messages(owner: string, source: string) {
+  return messagesForPath(`src/main/pty/${owner}.ts`, source)
 }
 
 describe('PTY owner dependency direction', () => {
@@ -51,6 +59,10 @@ describe('PTY owner dependency direction', () => {
     for (const source of [
       'host.spawnPty({})',
       "const spawn = host['spawnPty']",
+      'host.persistentTerminals?.create(spec)',
+      'host.persistentTerminals?.terminateExact(target)',
+      "const port = host['persistentTerminals']",
+      'const { persistentTerminals } = host',
       "import pty from 'node-pty'",
       "const fs = import('node:fs')",
     ]) {
@@ -71,10 +83,75 @@ describe('PTY owner dependency direction', () => {
   it('keeps spawning and composition at the supervisor facade', async () => {
     expect(await messages('pty-supervisor', 'host.spawnPty({})')).toEqual([])
     expect(
+      await messages('pty-supervisor', 'host.persistentTerminals?.create(spec)'),
+    ).toEqual([])
+    expect(
+      await messages(
+        'pty-supervisor',
+        'host.persistentTerminals?.terminateExact(target)',
+      ),
+    ).toEqual([])
+    expect(
+      await messages('pty-supervisor', 'const { persistentTerminals } = host'),
+    ).toEqual([])
+    expect(
       await messages(
         'pty-supervisor',
         "import { PtySessionLifetime } from './pty-session-lifetime'",
       ),
     ).toEqual([])
+  })
+
+  it('rejects non-supervisor application access to persistentTerminals', async () => {
+    for (const caller of [
+      'src/main/project-coordinator.ts',
+      'src/main/ipc/features/terminal.ts',
+      'src/main/agent/remote-agent-client.ts',
+      'src/renderer/src/App.tsx',
+    ]) {
+      for (const source of [
+        'host.persistentTerminals?.probe()',
+        'host.persistentTerminals?.create(spec)',
+        'host.persistentTerminals?.attach(target)',
+        'host.persistentTerminals?.terminateExact(target)',
+        "const port = host['persistentTerminals']",
+        'const { persistentTerminals } = host',
+      ]) {
+        expect(await messagesForPath(caller, source), `${caller}: ${source}`).toEqual([
+          expect.objectContaining({ severity: 2 }),
+        ])
+      }
+    }
+  })
+
+  it('keeps PersistentTerminalPort inward without concrete SSH, provider, supervisor, or renderer imports', async () => {
+    const portFile = 'src/main/project-host/persistent-terminal-port.ts'
+    for (const forbidden of [
+      './ssh-host',
+      './ssh-tmux-sessions',
+      './local-host',
+      './project-host',
+      '../pty/pty-supervisor',
+      '../harness/harness-provider',
+      '../../renderer/src/App',
+      'ssh2',
+      'electron',
+    ]) {
+      for (const source of [
+        `import { X } from '${forbidden}'`,
+        `import type { X } from '${forbidden}'`,
+        `type X = import('${forbidden}').X`,
+        `const x = import('${forbidden}')`,
+      ]) {
+        expect(await messagesForPath(portFile, source), source).toEqual([
+          expect.objectContaining({ severity: 2 }),
+        ])
+      }
+    }
+    for (const allowed of ['../../shared/host-path', '../../shared/disposer']) {
+      expect(
+        await messagesForPath(portFile, `import type { X } from '${allowed}'`),
+      ).toEqual([])
+    }
   })
 })

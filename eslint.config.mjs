@@ -69,10 +69,14 @@ const NATIVE_EXTENSION_IMPORT_BAN = {
 const SPAWN_PTY_BAN = {
   selector:
     "MemberExpression[property.name='spawnPty'], " +
-    "MemberExpression[computed=true][property.value='spawnPty']",
+    "MemberExpression[computed=true][property.value='spawnPty'], " +
+    "MemberExpression[property.name='persistentTerminals'], " +
+    "MemberExpression[computed=true][property.value='persistentTerminals'], " +
+    "ObjectPattern > Property[key.name='persistentTerminals'], " +
+    "ObjectPattern > Property[computed=true][key.value='persistentTerminals']",
   message:
-    'Every PTY must be spawned through the PTY supervisor (ADR-006). Do not access ' +
-    'host.spawnPty outside src/main/pty/pty-supervisor.ts.',
+    'Every PTY and persistent SSH terminal lifecycle operation must go through the PTY supervisor (ADR-006, ADR-097). ' +
+    'Do not access host.spawnPty or host.persistentTerminals outside src/main/pty/pty-supervisor.ts.',
 }
 
 // Both erased and runtime contract dependencies point inward. The two barrels
@@ -136,8 +140,8 @@ function dependencyDirectionRules(
 }
 
 const PTY_PREPARATION_DIRECTIONS = dependencyDirectionRules(
-  '(^|/)terminal/native-terminal[^/]*(\\.[cm]?[jt]sx?)?$',
-  'The PTY supervisor consumes neutral preparation contracts, never concrete native terminal owners.',
+  '(^|/)terminal/native-terminal[^/]*(\\.[cm]?[jt]sx?)?$|(^|/)(?<!shared/)agent(/|$)|(^|/)remote-image-paste[^/]*(\\.[cm]?[jt]sx?)?$',
+  'The PTY supervisor consumes neutral preparation contracts, never concrete native terminal, agent-access, or image-paste owners.',
 )
 
 export default tseslint.config(
@@ -314,8 +318,8 @@ export default tseslint.config(
     ignores: ['src/main/pty/pty-supervisor.ts'],
     rules: dependencyDirectionRules(
       HARNESS_IMPLEMENTATION_IMPORT_BAN +
-        '|(^|/)pty-supervisor(\\.[cm]?[jt]sx?)?$|(^|/)pty-(launch-admission|session-lifetime|session-observation|stream-attachment)(\\.[cm]?[jt]sx?)?$',
-      'PTY internal owners import leaf contracts, never the supervisor, sibling owners, or concrete harness implementations.',
+        '|(^|/)pty-supervisor(\\.[cm]?[jt]sx?)?$|(^|/)pty-(launch-admission|session-lifetime|session-observation|stream-attachment)(\\.[cm]?[jt]sx?)?$|(^|/)(?<!shared/)agent(/|$)|(^|/)remote-image-paste[^/]*(\\.[cm]?[jt]sx?)?$',
+      'PTY internal owners import leaf contracts, never the supervisor, sibling owners, concrete harness implementations, agent-access, or image-paste owners.',
     ),
   },
 
@@ -325,6 +329,7 @@ export default tseslint.config(
       'src/main/project-registry.ts',
       'src/main/project-coordinator.ts',
       'src/main/project-host/project-host.ts',
+      'src/main/project-host/persistent-terminal-port.ts',
     ],
     rules: {
       'no-restricted-imports': [
@@ -361,6 +366,52 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  // Persistent terminal port stays strictly inward across runtime and type-only references.
+  {
+    files: ['src/main/project-host/persistent-terminal-port.ts'],
+    rules: dependencyDirectionRules(
+      '^electron$|^ssh2$|^node-pty$|(^|/)(preload|renderer|workers)(/|$)|(^|/)(pty|harness|terminal)(/|$)|(^|/)(ssh-|local-host|project-host-catalog|renderer-ssh-prompter|project-host(\\.[cm]?[jt]sx?)?$)',
+      'PersistentTerminalPort is a leaf host contract and cannot import concrete SSH, local, provider, supervisor, or renderer implementations.',
+    ),
+  },
+  // Terminal lifecycle leaf contract imports no concrete publisher, state owner, or host adapter.
+  {
+    files: ['src/main/terminal/terminal-lifecycle-contract.ts'],
+    rules: dependencyDirectionRules(
+      '^electron$|^ssh2$|^node-pty$|(^|/)(preload|renderer|workers)(/|$)|(^|/)(pty|harness|agent|project-host)(/|$)|(^|/)(terminal-lifecycle-publication|session-registry|session-persistence|persistent-ssh-lifecycle|pty-supervisor|ssh-|local-host)',
+      'The terminal lifecycle leaf contract depends only on shared leaves, never on concrete publishers, supervisors, registries, hosts, or subscribers.',
+    ),
+  },
+  // Agent-access and bridge subscribers consume leaf contracts, never concrete terminal/SSH owners.
+  {
+    files: ['src/main/agent/**/*.{ts,tsx,mts,cts}'],
+    rules: dependencyDirectionRules(
+      '(^|/)(terminal-lifecycle-publication|pty-supervisor|session-registry|session-persistence-store|persistent-ssh-lifecycle)(\\.[cm]?[jt]sx?)?$|(^|/)project-host/ssh-|(^|/)ssh-(host|tmux|transport|client|file|watch|pty|stream|auth|config|command|abort|buffered|exclusive|identity|sftp|text)',
+      'Agent-access and bridge subscribers consume leaf contracts (terminal-lifecycle-contract, pty-contract, project-host), never concrete publishers, PtySupervisor, TerminalSessionRegistry, or SSH implementations.',
+    ),
+  },
+  // Remote image paste coordination consumes leaf contracts, never concrete terminal/SSH owners.
+  {
+    files: ['src/main/harness/remote-image-paste*.ts'],
+    rules: dependencyDirectionRules(
+      HARNESS_FACADE_IMPORT_BAN +
+        '|(^|/)(terminal-lifecycle-publication|pty-supervisor|session-registry|session-persistence-store|persistent-ssh-lifecycle)(\\.[cm]?[jt]sx?)?$|(^|/)project-host/ssh-|(^|/)ssh-(host|tmux|transport|client|file|watch|pty|stream|auth|config|command|abort|buffered|exclusive|identity|sftp|text)',
+      'Remote image paste coordination consumes leaf contracts (terminal-lifecycle-contract, pty-contract, project-host), never concrete publishers, PtySupervisor, TerminalSessionRegistry, or SSH implementations.',
+    ),
+  },
+  // Terminal registry and lifecycle publication never import agent-access, bridge, or image-paste owners.
+  {
+    files: [
+      'src/main/terminal/terminal-lifecycle-publication.ts',
+      'src/main/terminal/session-registry.ts',
+      'src/main/terminal/session-persistence-store.ts',
+      'src/main/terminal/persistent-ssh-lifecycle.ts',
+    ],
+    rules: dependencyDirectionRules(
+      '(^|/)(?<!shared/)agent(/|$)|(^|/)remote-image-paste[^/]*(\\.[cm]?[jt]sx?)?$',
+      'Terminal supervisor, registry, and lifecycle publication cannot import agent-access, bridge, or image-paste policy owners (runtime or type-only); composition wiring connects leaf ports.',
+    ),
   },
   // Concrete catalogs implement host capabilities without project persistence/workflows.
   // The ProjectHost contract cannot depend on any concrete owner it describes.
@@ -736,7 +787,14 @@ export default tseslint.config(
       'scripts/assemble-agent-clients.mts',
       'scripts/probe-agent-client.mts',
       'scripts/probe-agent-ssh-client.mts',
+      'scripts/probe-agent-ssh-persistent.mts',
       'scripts/real-host-ssh-contract.mts',
+      'scripts/real-host-ssh-base-exercises.mts',
+      'scripts/real-host-ssh-relay.mts',
+      'scripts/real-host-ssh-persistence-helpers.mts',
+      'scripts/real-host-ssh-fidelity.mts',
+      'scripts/real-host-ssh-reboot.mts',
+      'scripts/real-host-ssh-persistence.mts',
       'scripts/run-real-host-ssh-acceptance.mts',
       'scripts/require-release-ci-evidence.mts',
       'scripts/prepare-release-linux-package.mts',

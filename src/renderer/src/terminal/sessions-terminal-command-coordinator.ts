@@ -7,16 +7,21 @@ import {
   type HostPath,
   type MoveTerminalResponse,
   type ProjectState,
+  type SessionsPersistentActionUnavailableReason,
   type SessionsProjectionRow,
   type SessionsProjectionSnapshot,
   type SessionsProjectHandle,
+  type SessionsTerminalHandle,
   type TerminalMovePlan,
 } from '../../../shared'
 import type {
   SessionsCommandPort,
   SessionsLaunchChoices,
+  SessionsPersistentCommandResult,
+  SessionsTerminationResolutionAction,
 } from '../sessions/sessions-command-port'
 import { terminalMoveTargets } from './terminal-move-targets'
+import type { TerminalReattachOutcome } from './terminal-runtime-presentation'
 import type { TerminalWorkspaceController } from './terminal-workspace-command-port'
 
 interface CommandWorkspace {
@@ -29,9 +34,21 @@ export interface SessionsTerminalCommandPorts {
   readonly api: Pick<HvirApi, 'invoke'>
   state(): ProjectState | undefined
   snapshot(): SessionsProjectionSnapshot
+  subscribeSnapshot?(listener: () => void): () => void
   accept(state: ProjectState): void
+  connectHost?(hostId: string, signal?: AbortSignal): Promise<void>
   prepare(workspaceId: string, forLaunch?: boolean, signal?: AbortSignal): Promise<void>
   release(workspaceId: string): void
+  waitForSession?(
+    workspaceId: string,
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<void>
+  reattachSession?(
+    sessionId: string,
+    allowDemandContainer: boolean,
+    signal?: AbortSignal,
+  ): Promise<TerminalReattachOutcome>
   controller(workspaceId: string): TerminalWorkspaceController | undefined
   complete(
     id: string,
@@ -41,8 +58,30 @@ export interface SessionsTerminalCommandPorts {
   ): void
 }
 
+const SNAPSHOT_REFRESH_TIMEOUT_MS = 2_000
+
+interface InflightPersistentAttach {
+  readonly controller: AbortController
+  readonly callers: Set<AbortSignal>
+  promise: Promise<SessionsPersistentCommandResult>
+}
+
+interface ActiveInteractDemand {
+  workspaceId?: string
+  readonly tokens: Set<symbol>
+}
+
 /** Selects command context, then delegates to the existing terminal owners. */
 export class SessionsTerminalCommandCoordinator implements SessionsCommandPort {
+  private readonly inflightPersistent = new Map<
+    SessionsTerminalHandle,
+    InflightPersistentAttach
+  >()
+  private readonly interactDemands = new Map<
+    SessionsTerminalHandle,
+    ActiveInteractDemand
+  >()
+
   constructor(private readonly ports: SessionsTerminalCommandPorts) {}
 
   async launchChoices(
@@ -195,6 +234,430 @@ export class SessionsTerminalCommandCoordinator implements SessionsCommandPort {
     }
   }
 
+  reconnectPersistent(
+    row: SessionsProjectionRow,
+    snapshot: SessionsProjectionSnapshot,
+    signal: AbortSignal,
+  ): Promise<SessionsPersistentCommandResult> {
+    return this.runPersistentAttach('reconnect', row, snapshot, signal)
+  }
+
+  interactPersistent(
+    row: SessionsProjectionRow,
+    snapshot: SessionsProjectionSnapshot,
+    signal: AbortSignal,
+  ): Promise<SessionsPersistentCommandResult> {
+    return this.runPersistentAttach('interact', row, snapshot, signal)
+  }
+
+  async resolvePersistentTermination(
+    row: SessionsProjectionRow,
+    snapshot: SessionsProjectionSnapshot,
+    action: SessionsTerminationResolutionAction,
+    signal: AbortSignal,
+  ): Promise<SessionsPersistentCommandResult> {
+    this.assertSnapshot(snapshot, signal)
+    const observed = snapshot.rows.find(
+      (candidate) =>
+        candidate.handle === row.handle &&
+        candidate.workspace.qualifier === row.workspace.qualifier,
+    )
+    if (!observed?.persistence) {
+      return {
+        outcome: 'unavailable',
+        message: 'This persistent SSH session is no longer available.',
+      }
+    }
+    let activeSnapshot = snapshot
+    let activeRow = observed
+    if (action === 'retry' && observed.connectionState !== 'connected') {
+      if (!this.ports.connectHost) {
+        return {
+          outcome: 'unavailable',
+          message: 'Host reconnection is unavailable from Sessions.',
+          retryable: true,
+        }
+      }
+      const preConnectRevision = snapshot.sourceRevision
+      try {
+        await this.ports.connectHost(observed.host.id, signal)
+      } catch (error) {
+        if (signal.aborted) throw error
+        return {
+          outcome: 'unavailable',
+          message:
+            error instanceof Error ? error.message : 'Could not reconnect the SSH host.',
+          retryable: true,
+        }
+      }
+      signal.throwIfAborted()
+      const refreshed = await this.waitForRefreshedSnapshot(
+        row.handle,
+        preConnectRevision,
+        true,
+        signal,
+      )
+      signal.throwIfAborted()
+      const current = refreshed.rows.find((candidate) => candidate.handle === row.handle)
+      if (!current) {
+        return { outcome: 'terminated' }
+      }
+      activeSnapshot = refreshed
+      activeRow = current
+    }
+    const invokeAction = (
+      targetSnapshot: SessionsProjectionSnapshot,
+      targetRow: SessionsProjectionRow,
+    ) =>
+      this.ports.api.invoke('sessions:persistent-action', {
+        demandGeneration: targetSnapshot.demandGeneration,
+        sourceRevision: targetSnapshot.sourceRevision,
+        handle: targetRow.handle,
+        projectId: targetRow.project.id,
+        workspaceId: targetRow.workspace.id,
+        workspaceQualifier: targetRow.workspace.qualifier,
+        action: action === 'retry' ? 'terminate' : 'abandon',
+      })
+
+    let response = await invokeAction(activeSnapshot, activeRow)
+    if (
+      action === 'retry' &&
+      response.outcome === 'unavailable' &&
+      response.reason === 'stale-projection' &&
+      !signal.aborted
+    ) {
+      const refreshed = await this.waitForRefreshedSnapshot(
+        row.handle,
+        activeSnapshot.sourceRevision,
+        false,
+        signal,
+      )
+      if (!signal.aborted) {
+        const current = refreshed.rows.find(
+          (candidate) => candidate.handle === row.handle,
+        )
+        if (!current) return { outcome: 'terminated' }
+        if (
+          current.persistence &&
+          refreshed.sourceRevision !== activeSnapshot.sourceRevision
+        ) {
+          response = await invokeAction(refreshed, current)
+        }
+      }
+    }
+    if (
+      response.outcome === 'terminated' ||
+      response.outcome === 'already-absent' ||
+      response.outcome === 'abandoned'
+    ) {
+      return response
+    }
+    if (response.outcome === 'termination-pending') {
+      return {
+        outcome: 'termination-pending',
+        message:
+          response.message ??
+          'Termination is still pending; retry once the SSH host is reachable.',
+      }
+    }
+    if (response.outcome === 'unavailable') {
+      return {
+        outcome: 'unavailable',
+        message: persistentActionUnavailableMessage(response.reason),
+        retryable:
+          response.reason === 'connection-unavailable' ||
+          response.reason === 'stale-projection',
+      }
+    }
+    return {
+      outcome: 'unavailable',
+      message: 'Termination could not be confirmed.',
+      retryable: true,
+    }
+  }
+
+  private waitForRefreshedSnapshot(
+    handle: SessionsTerminalHandle,
+    previousSourceRevision: number,
+    acceptConnectedRow: boolean,
+    signal: AbortSignal,
+  ): Promise<SessionsProjectionSnapshot> {
+    const isFresh = (candidate: SessionsProjectionSnapshot): boolean => {
+      if (candidate.status !== 'available') return false
+      const target = candidate.rows.find((entry) => entry.handle === handle)
+      if (!target) return true
+      if (candidate.sourceRevision !== previousSourceRevision) return true
+      return acceptConnectedRow && target.connectionState === 'connected'
+    }
+    const current = this.ports.snapshot()
+    if (isFresh(current) || !this.ports.subscribeSnapshot) {
+      return Promise.resolve(current)
+    }
+    return new Promise<SessionsProjectionSnapshot>((resolve, reject) => {
+      let settled = false
+      let unsubscribe: (() => void) | undefined
+      const cleanup = (): void => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        unsubscribe?.()
+        unsubscribe = undefined
+      }
+      const finish = (snap: SessionsProjectionSnapshot): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(snap)
+      }
+      const onAbort = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(
+          signal.reason instanceof Error ? signal.reason : new Error('Command cancelled'),
+        )
+      }
+      const check = (): void => {
+        const next = this.ports.snapshot()
+        if (isFresh(next)) finish(next)
+      }
+      const timer = setTimeout(() => {
+        finish(this.ports.snapshot())
+      }, SNAPSHOT_REFRESH_TIMEOUT_MS)
+      signal.addEventListener('abort', onAbort, { once: true })
+      unsubscribe = this.ports.subscribeSnapshot?.(check)
+      check()
+    })
+  }
+
+  private acquireInteractDemandLease(
+    handle: SessionsTerminalHandle,
+    signal: AbortSignal,
+  ): () => void {
+    const token = Symbol('sessions-interact-demand')
+    let entry = this.interactDemands.get(handle)
+    if (!entry) {
+      entry = { tokens: new Set() }
+      this.interactDemands.set(handle, entry)
+    }
+    entry.tokens.add(token)
+    let released = false
+    const release = (): void => {
+      if (released) return
+      released = true
+      signal.removeEventListener('abort', release)
+      const active = this.interactDemands.get(handle)
+      if (!active) return
+      active.tokens.delete(token)
+      if (active.tokens.size === 0) {
+        this.interactDemands.delete(handle)
+        if (active.workspaceId) {
+          this.ports.controller(active.workspaceId)?.releasePersistentDemand?.(handle)
+        }
+      }
+    }
+    signal.addEventListener('abort', release, { once: true })
+    return release
+  }
+
+  private runPersistentAttach(
+    action: 'reconnect' | 'interact',
+    row: SessionsProjectionRow,
+    snapshot: SessionsProjectionSnapshot,
+    signal: AbortSignal,
+  ): Promise<SessionsPersistentCommandResult> {
+    this.assertSnapshot(snapshot, signal)
+    const observed = snapshot.rows.find(
+      (candidate) =>
+        candidate.handle === row.handle &&
+        candidate.workspace.qualifier === row.workspace.qualifier,
+    )
+    if (!observed?.persistence) {
+      return Promise.resolve({
+        outcome: 'unavailable',
+        message: 'This session is not a persistent SSH session.',
+      })
+    }
+    const releaseDemand =
+      action === 'interact'
+        ? this.acquireInteractDemandLease(row.handle, signal)
+        : undefined
+    const existing = this.inflightPersistent.get(row.handle)
+    const callerPromise = existing
+      ? attachCallerToInflight(existing, signal)
+      : (() => {
+          const controller = new AbortController()
+          const entry: InflightPersistentAttach = {
+            controller,
+            callers: new Set(),
+            promise: Promise.resolve({
+              outcome: 'unavailable',
+              message: 'Pending',
+            }),
+          }
+          this.inflightPersistent.set(row.handle, entry)
+          entry.promise = this.executePersistentAttach(
+            action,
+            observed,
+            snapshot,
+            controller.signal,
+          ).finally(() => {
+            if (this.inflightPersistent.get(row.handle) === entry) {
+              this.inflightPersistent.delete(row.handle)
+            }
+          })
+          return attachCallerToInflight(entry, signal)
+        })()
+    if (!releaseDemand) return callerPromise
+    return callerPromise.then(
+      (result) => {
+        if (result.outcome !== 'attached' || signal.aborted) {
+          releaseDemand()
+          return result
+        }
+        return { ...result, releaseDemand }
+      },
+      (error: unknown) => {
+        releaseDemand()
+        throw error instanceof Error ? error : new Error(String(error))
+      },
+    )
+  }
+
+  private async executePersistentAttach(
+    action: 'reconnect' | 'interact',
+    row: SessionsProjectionRow,
+    snapshot: SessionsProjectionSnapshot,
+    signal: AbortSignal,
+  ): Promise<SessionsPersistentCommandResult> {
+    const resolved = await this.ports.api.invoke('sessions:persistent-action', {
+      demandGeneration: snapshot.demandGeneration,
+      sourceRevision: snapshot.sourceRevision,
+      handle: row.handle,
+      projectId: row.project.id,
+      workspaceId: row.workspace.id,
+      workspaceQualifier: row.workspace.qualifier,
+      action,
+    })
+    signal.throwIfAborted()
+    if (resolved.outcome !== 'resolved') {
+      if (resolved.outcome === 'unavailable') {
+        return {
+          outcome: 'unavailable',
+          message: persistentActionUnavailableMessage(resolved.reason),
+          retryable:
+            resolved.reason === 'connection-unavailable' ||
+            resolved.reason === 'stale-projection',
+        }
+      }
+      return {
+        outcome: 'unavailable',
+        message: 'Persistent session cannot be reattached right now.',
+      }
+    }
+    const currentConnection = this.ports
+      .state()
+      ?.projects.find(
+        (project) => project.registeredRoot.hostId === resolved.hostId,
+      )?.connectionState
+    if (currentConnection !== 'connected') {
+      if (!this.ports.connectHost) {
+        return {
+          outcome: 'unavailable',
+          message: 'Connect the SSH host before reattaching.',
+          retryable: true,
+        }
+      }
+      try {
+        await this.ports.connectHost(resolved.hostId, signal)
+      } catch (error) {
+        if (signal.aborted) throw error
+        return {
+          outcome: 'unavailable',
+          message:
+            error instanceof Error ? error.message : 'Could not reconnect the SSH host.',
+          retryable: true,
+        }
+      }
+      signal.throwIfAborted()
+    }
+    if (!this.ports.reattachSession) {
+      return {
+        outcome: 'unavailable',
+        message: 'Persistent terminal reattachment is unavailable.',
+      }
+    }
+    const workspaceId = String(resolved.workspaceRuntimeId)
+    let demanded = false
+    try {
+      await this.ports.prepare(workspaceId, false, signal)
+      signal.throwIfAborted()
+      if (this.ports.waitForSession) {
+        await this.ports.waitForSession(workspaceId, row.handle, signal)
+        signal.throwIfAborted()
+      }
+      const controller = this.ports.controller(workspaceId)
+      if (!controller?.hasSession(row.handle)) {
+        return {
+          outcome: 'unavailable',
+          message: 'The persistent SSH terminal is not available in its workspace.',
+        }
+      }
+      demanded = controller.demandPersistentSession?.(row.handle) === true
+      const reattachResult = await this.ports.reattachSession(row.handle, true, signal)
+      if (signal.aborted) {
+        if (demanded) {
+          demanded = false
+          controller.releasePersistentDemand?.(row.handle)
+        }
+        signal.throwIfAborted()
+      }
+      if (reattachResult.outcome === 'confirmed-loss') {
+        if (demanded) {
+          demanded = false
+          controller.releasePersistentDemand?.(row.handle)
+        }
+        return reattachResult
+      }
+      if (reattachResult.outcome !== 'attached') {
+        if (demanded) {
+          demanded = false
+          controller.releasePersistentDemand?.(row.handle)
+        }
+        return {
+          outcome: 'unavailable',
+          message: reattachResult.message,
+          retryable: reattachResult.retryable,
+        }
+      }
+      if (demanded) {
+        demanded = false
+        const activeDemand = this.interactDemands.get(row.handle)
+        if (!activeDemand || activeDemand.tokens.size === 0) {
+          controller.releasePersistentDemand?.(row.handle)
+        } else {
+          activeDemand.workspaceId = workspaceId
+        }
+      }
+      const latestRow = this.ports
+        .snapshot()
+        .rows.find((candidate) => candidate.handle === row.handle)
+      return {
+        outcome: 'attached',
+        handle: row.handle,
+        workspaceQualifier: latestRow?.workspace.qualifier ?? resolved.workspaceQualifier,
+        workspaceRuntimeId: resolved.workspaceRuntimeId,
+        livePty: latestRow?.livePty,
+      }
+    } catch (error) {
+      if (demanded) {
+        this.ports.controller(workspaceId)?.releasePersistentDemand?.(row.handle)
+      }
+      throw error
+    } finally {
+      this.ports.release(workspaceId)
+    }
+  }
+
   private async selectSession(
     row: SessionsProjectionRow,
     snapshot: SessionsProjectionSnapshot,
@@ -329,5 +792,66 @@ export class SessionsTerminalCommandCoordinator implements SessionsCommandPort {
     )
       throw new Error('The exact live session changed or disconnected.')
     return current
+  }
+}
+
+function attachCallerToInflight(
+  entry: InflightPersistentAttach,
+  signal: AbortSignal,
+): Promise<SessionsPersistentCommandResult> {
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : new Error('Command cancelled'),
+    )
+  }
+  entry.callers.add(signal)
+  return new Promise<SessionsPersistentCommandResult>((resolve, reject) => {
+    const onAbort = (): void => {
+      entry.callers.delete(signal)
+      if (entry.callers.size === 0 && !entry.controller.signal.aborted) {
+        entry.controller.abort(signal.reason)
+      }
+      reject(
+        signal.reason instanceof Error ? signal.reason : new Error('Command cancelled'),
+      )
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    entry.promise.then(
+      (value) => {
+        entry.callers.delete(signal)
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        entry.callers.delete(signal)
+        signal.removeEventListener('abort', onAbort)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      },
+    )
+  })
+}
+
+function persistentActionUnavailableMessage(
+  reason: SessionsPersistentActionUnavailableReason,
+): string {
+  switch (reason) {
+    case 'stale-projection':
+      return 'Sessions changed. Review the refreshed row and try again.'
+    case 'session-unavailable':
+      return 'This session is no longer available.'
+    case 'workspace-unavailable':
+      return 'The owning workspace is closed or no longer available.'
+    case 'connection-unavailable':
+      return 'The SSH host is disconnected.'
+    case 'terminal-unavailable':
+      return 'The terminal attachment is no longer available.'
+    case 'not-persistent':
+      return 'This session is not a persistent SSH terminal.'
+    case 'termination-pending':
+      return 'Termination is pending for this SSH session.'
+    case 'confirmed-loss':
+      return 'The remote SSH process is confirmed gone; open its workspace to resume or start fresh.'
+    case 'action-unavailable':
+      return 'This persistent SSH action is unavailable.'
   }
 }

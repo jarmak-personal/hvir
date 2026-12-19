@@ -3,6 +3,7 @@
 > Lifecycle: Partially superseded
 > Supersedes: [ADR-009](ADR-009-hierarchical-attention.md) | partial | Classifying ongoing post-submission output as actionable new-output attention.
 > Superseded by: [ADR-034](ADR-034-project-name-working-presentation.md) | partial | Working presentation being confined to the terminal row.
+> Superseded by: [ADR-098](ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Unqualified silence-to-Ready timing during persistent SSH detachment: detached transport silence neither completes an armed turn nor asserts live Working progress, and restart drops unavailable turn evidence; local attention, submission boundaries, focus clearing, and rollups remain unchanged.
 
 ## Context
 

@@ -4,6 +4,7 @@ import type {
   SessionsTerminalHandle,
   SessionsWorkspaceQualifier,
   TerminalAttentionState,
+  TerminalPersistenceSummary,
 } from '../../../shared'
 
 export interface SessionsRendererSession {
@@ -17,6 +18,9 @@ export interface SessionsRendererSession {
   readonly resumeOnStart: boolean
   readonly exited: boolean
   readonly recoveryUnavailable: boolean
+  readonly attaching?: boolean
+  readonly detached?: boolean
+  readonly persistence?: TerminalPersistenceSummary
   readonly attention?: TerminalAttentionState
 }
 

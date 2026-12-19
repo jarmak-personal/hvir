@@ -12,11 +12,15 @@ export interface NativeTerminalEffectObservation {
   readonly batch: NativeTerminalEffectBatch
   readonly executionFailures: number
 }
+export type NativeTerminalEffectProvenance = 'live' | 'hydration'
+
 export interface NativeTerminalEffectAuthority {
   /** Retained metadata belongs to this exact current instance and renderer. */
   current(): boolean
   /** Transient effects additionally require a physically writable live PTY. */
   live(): boolean
+  /** Hydration feeds suppress historical transient side effects (ADR-098). */
+  readonly provenance?: NativeTerminalEffectProvenance
 }
 /** Executes copied facts through current main-owned authority, never native callbacks. */
 export class NativeTerminalEffectPolicy {
@@ -62,8 +66,9 @@ export class NativeTerminalEffectPolicy {
     effect: NativeTerminalEffect,
     authority: NativeTerminalEffectAuthority,
   ): void {
+    const hydrating = authority.provenance === 'hydration'
     if (effect.kind === 'clipboard') {
-      if (!authority.live()) return
+      if (hydrating || !authority.live()) return
       const decision = decodeClipboardOsc(effect)
       if (decision.kind !== 'write' || !authority.current() || !authority.live()) return
       writeTerminalClipboard(this.clipboard, decision.text)
@@ -77,6 +82,7 @@ export class NativeTerminalEffectPolicy {
     } else if (
       (effect.kind === 'bell' ||
         (effect.kind === 'notification' && effect.source === 'osc-9')) &&
+      !hydrating &&
       authority.current() &&
       authority.live()
     ) {

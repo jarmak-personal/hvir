@@ -141,8 +141,110 @@ export function sessionsOverviewCardFacts(
   return { facts: candidates }
 }
 
+export interface SessionsPersistentCardActions {
+  readonly canReconnect: boolean
+  readonly canInteractPersistent: boolean
+  readonly canRetryTermination: boolean
+  readonly canTerminateRemote: boolean
+  readonly canAbandon: boolean
+}
+
+export function sessionsPersistentCardActions(
+  row: SessionsProjectionRow,
+): SessionsPersistentCardActions {
+  const none: SessionsPersistentCardActions = {
+    canReconnect: false,
+    canInteractPersistent: false,
+    canRetryTermination: false,
+    canTerminateRemote: false,
+    canAbandon: false,
+  }
+  const persistence = row.persistence
+  if (!persistence) return none
+  if (row.lifecycle === 'live' && row.connectionState === 'connected' && row.livePty) {
+    return none
+  }
+  if (persistence.state === 'termination-pending') {
+    return { ...none, canRetryTermination: true, canAbandon: true }
+  }
+  if (
+    persistence.state === 'confirmed-exited' ||
+    persistence.state === 'confirmed-absent'
+  ) {
+    return none
+  }
+  if (row.lifecycleReason === 'workspace-unavailable') {
+    return { ...none, canTerminateRemote: true, canAbandon: true }
+  }
+  return { ...none, canReconnect: true, canInteractPersistent: true }
+}
+
 /** Neutral presence/availability is not actionable attention or provider readiness. */
 function sessionLifecycleFact(row: SessionsProjectionRow): SessionsOverviewCardFact {
+  const persistence = row.persistence
+  if (persistence) {
+    if (persistence.state === 'termination-pending') {
+      return {
+        label: 'Status',
+        value:
+          row.connectionState === 'connected'
+            ? 'Termination pending'
+            : 'Termination pending · remote state unconfirmed',
+        tone: 'actionable',
+      }
+    }
+    if (persistence.state === 'confirmed-exited') {
+      const value =
+        persistence.exitCode !== undefined
+          ? `Remote process exited (${persistence.exitCode})`
+          : persistence.signal
+            ? `Remote process exited (${persistence.signal})`
+            : 'Remote process exited'
+      return { label: 'Status', value, tone: 'available' }
+    }
+    if (persistence.state === 'confirmed-absent') {
+      return { label: 'Status', value: 'Remote session ended', tone: 'available' }
+    }
+    if (row.lifecycle === 'live' && row.connectionState === 'connected') {
+      return { label: 'Status', value: 'Attached', tone: 'available' }
+    }
+    if (
+      row.lifecycleReason === 'attaching' ||
+      row.connectionState === 'connecting' ||
+      row.connectionState === 'reconnecting'
+    ) {
+      return {
+        label: 'Status',
+        value:
+          row.connectionState === 'connected'
+            ? 'Reattaching'
+            : 'Reconnecting · remote state unknown',
+        tone: 'pending',
+      }
+    }
+    if (row.connectionState !== 'connected') {
+      return {
+        label: 'Status',
+        value:
+          row.connectionState === 'failed'
+            ? 'Connection failed · remote state unknown'
+            : 'Disconnected · remote state unknown',
+        tone: 'stale',
+      }
+    }
+    if (persistence.state === 'launching') {
+      return {
+        label: 'Status',
+        value: 'Launch unconfirmed · remote state unknown',
+        tone: 'stale',
+      }
+    }
+    return {
+      label: 'Status',
+      value: 'Detached · remote state unknown',
+      tone: 'available',
+    }
+  }
   const value =
     row.connectionState !== 'connected'
       ? row.connectionState === 'failed'

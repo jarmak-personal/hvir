@@ -117,7 +117,6 @@ export function App(): ReactElement {
     onWatchEvent: reviewWatch.handle,
     isIgnoreRulePath: isGitIgnoreRulePath,
   })
-  const accept = session.acceptProjectState
   const { projectState, root, activeWorkspace, connectionState, rootError } = session
   const documentReview = review.useReviewWorkspace(activeWorkspace, reviewWatch)
   const { watch: watchVersion, ignored: ignoredRefreshVersion } = session.versions
@@ -135,6 +134,7 @@ export function App(): ReactElement {
   const terminalWorkspaces = useTerminalWorkspaceRuntime({
     projectState,
     acceptProjectState: session.acceptProjectState,
+    connectHost: session.connectHost,
     forgetWebViews: forgetTerminalViews,
     acknowledgeWorkspaces: session.acknowledgeWorkspaces,
     onError: session.reportError,
@@ -475,7 +475,7 @@ export function App(): ReactElement {
           runtime={terminalWorkspaces}
           onOpened={(state) => (
             showTerminal(),
-            accept(state),
+            session.acceptProjectState(state),
             setDestination('workspace')
           )}
           onError={session.reportError}

@@ -308,4 +308,45 @@ describe('supervisor-owned native PTY output ingress', () => {
     expect(f.budget.queuedBytes).toBe(0)
     await f.stream.dispose()
   })
+  it('serializes persistent hydration ahead of live output and rejects out-of-order hydration', async () => {
+    const budget = new PtyTerminalOutputBudget()
+    const source = { pause: vi.fn<() => void>(), resume: vi.fn<() => void>() }
+    const hydrationGate = deferred()
+    const terminal = {
+      columns: 80,
+      rows: 24,
+      connect: vi.fn<PtyPreparedTerminal['connect']>(),
+      hydrate: vi
+        .fn<NonNullable<PtyPreparedTerminal['hydrate']>>()
+        .mockReturnValueOnce(hydrationGate.promise),
+      output: vi.fn<PtyPreparedTerminal['output']>().mockResolvedValue(),
+      exited: vi.fn<PtyPreparedTerminal['exited']>().mockResolvedValue(),
+      failed: vi.fn<PtyPreparedTerminal['failed']>(),
+      dispose: vi.fn<PtyPreparedTerminal['dispose']>().mockResolvedValue(),
+    }
+    const stream = new PtyTerminalOutput(source, terminal, budget)
+
+    const hydrating = stream.hydrate({
+      scrollback: 'history\n',
+      title: 'Title',
+      historyTruncated: false,
+    })
+    expect(stream.hydrating).toBe(true)
+    // Concurrent live output queues behind hydration under backpressure.
+    stream.output('live-after-hydration')
+    await flush()
+    expect(terminal.output).not.toHaveBeenCalled()
+    expect(source.pause).toHaveBeenCalledOnce()
+
+    hydrationGate.resolve()
+    await hydrating
+    await flush()
+    expect(stream.hydrating).toBe(false)
+    expect(terminal.output).toHaveBeenCalledExactlyOnceWith('live-after-hydration')
+    expect(source.resume).toHaveBeenCalledOnce()
+    await expect(
+      stream.hydrate({ scrollback: 'late', historyTruncated: false }),
+    ).rejects.toThrow('pty-native-hydration-order')
+    await stream.dispose()
+  })
 })

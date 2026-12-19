@@ -10,6 +10,40 @@
 
 import type { Duplex } from 'node:stream'
 import type { ExtensionStoragePort } from './extension-storage-port'
+import type { PersistentTerminalPort } from './persistent-terminal-port'
+
+export type {
+  PersistentTerminalAttachOptions,
+  PersistentTerminalAttachResult,
+  PersistentTerminalAttachment,
+  PersistentTerminalAttachmentPty,
+  PersistentTerminalCreateResult,
+  PersistentTerminalCreateSpec,
+  PersistentTerminalDetachReason,
+  PersistentTerminalDetachedEvent,
+  PersistentTerminalHostDiagnostics,
+  PersistentTerminalHydration,
+  PersistentTerminalLaunchOpQuery,
+  PersistentTerminalLaunchOpResult,
+  PersistentTerminalPort,
+  PersistentTerminalProbeResult,
+  PersistentTerminalQueryResult,
+  PersistentTerminalRemoteExitEvent,
+  PersistentTerminalRemoteIdentity,
+  PersistentTerminalSessionMetadata,
+  PersistentTerminalTarget,
+  PersistentTerminalTerminateResult,
+  PersistentTerminalUnavailableCode,
+} from './persistent-terminal-port'
+export {
+  PERSISTENT_TERMINAL_CAPTURE_MAX_BYTES,
+  PERSISTENT_TERMINAL_CAPTURE_MAX_LINES,
+  PERSISTENT_TERMINAL_CONTROL_TIMEOUT_MS,
+  PERSISTENT_TERMINAL_HISTORY_LIMIT,
+  PERSISTENT_TERMINAL_MIN_TMUX_MAJOR,
+  PERSISTENT_TERMINAL_MIN_TMUX_MINOR,
+  PERSISTENT_TERMINAL_PRE_HYDRATION_MAX_BYTES,
+} from './persistent-terminal-port'
 
 import type {
   HostId,
@@ -316,6 +350,8 @@ export function assertLoopbackEndpoint(endpoint: LoopbackEndpoint): void {
 export interface ProjectHost {
   /** Optional, immutable current SSH-generation authority; local hosts expose no forward. */
   readonly streamLocal?: StreamLocalBinding
+  /** Optional SSH-only persistent terminal capability; LocalHost leaves this undefined (ADR-097). */
+  readonly persistentTerminals?: PersistentTerminalPort
   /** Local application-owned extension storage; never a guest filesystem grant. */
   readonly extensionStorage?: ExtensionStoragePort
   readonly finiteExec?: FiniteExecPort
