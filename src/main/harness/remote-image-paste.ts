@@ -167,8 +167,10 @@ export class RemoteImagePasteCoordinator {
   async paste(
     terminalId: string,
     owner: RendererOwner,
+    options?: { readonly signal?: AbortSignal },
   ): Promise<RemoteImagePasteOutcome> {
-    if (this.disposed || !isTerminalId(terminalId)) {
+    const signal = options?.signal
+    if (this.disposed || signal?.aborted || !isTerminalId(terminalId)) {
       return { outcome: 'failed', reason: 'target-changed' }
     }
     const target = this.resolveTarget(terminalId, owner)
@@ -190,7 +192,9 @@ export class RemoteImagePasteCoordinator {
     } finally {
       this.activeTerminals.delete(terminalId)
     }
-    if (this.disposed) return { outcome: 'failed', reason: 'target-changed' }
+    if (this.disposed || signal?.aborted) {
+      return { outcome: 'failed', reason: 'target-changed' }
+    }
     const currentTarget = this.resolveTarget(terminalId, owner)
     if (
       !currentTarget ||
@@ -246,8 +250,13 @@ export class RemoteImagePasteCoordinator {
     }
     this.states.add(state)
     this.activeTerminals.add(terminalId)
+    const onAbort = () => {
+      if (!state.retained) void this.retire(state)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
 
     try {
+      if (signal?.aborted) return { outcome: 'failed', reason: 'target-changed' }
       void this.drainPendingCleanup(target.host)
       if (needsReconcile && this.storage.reconcile) {
         const inflight = this.reconcileTasks.get(hostKey)
@@ -316,7 +325,7 @@ export class RemoteImagePasteCoordinator {
         this.setTimer,
         this.clearTimer,
       )
-      if (!this.isCurrent(state)) {
+      if (signal?.aborted || !this.isCurrent(state)) {
         return { outcome: 'failed', reason: 'target-changed' }
       }
       const input = target.contract.terminalInput(path)
@@ -339,6 +348,7 @@ export class RemoteImagePasteCoordinator {
         reason: this.isCurrent(state) ? 'transfer-failed' : 'target-changed',
       }
     } finally {
+      signal?.removeEventListener('abort', onAbort)
       this.activeTerminals.delete(terminalId)
       if (!state.retained) await this.retire(state)
     }

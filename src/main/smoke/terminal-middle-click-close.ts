@@ -3,6 +3,7 @@ import { captureClipboardRestore } from './clipboard-restore'
 
 import { joinHostPath, type HostPath } from '../../shared'
 import type { ManagedPty, PtySupervisor } from '../pty/pty-supervisor'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 
 const SELECTION_TEXT = '__HVIR_PRIMARY_SELECTION_INPUT__'
 const READY_MARKER = '__HVIR_MIDDLE_CLICK_READY__'
@@ -234,11 +235,16 @@ function terminalPointScript(terminalId: string): string {
 function viewerTabPointScript(terminalId: string, path: string): string {
   return `
     new Promise((resolve, reject) => {
+      ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
       const path = ${JSON.stringify(path)};
-      const waitForFile = () => {
-        const file = [...document.querySelectorAll('.file-row')]
-          .find((row) => row.getAttribute('title') === path);
-        if (!(file instanceof HTMLElement)) return setTimeout(waitForFile, 25);
+      const waitForFile = async () => {
+        const file = await findVirtualTreeRow(
+          '.file-row',
+          (row) => row.getAttribute('title') === path
+        );
+        if (!(file instanceof HTMLElement)) {
+          return setTimeout(() => { void waitForFile(); }, 25);
+        }
         file.click();
         const waitForTab = () => {
           const tab = [...document.querySelectorAll('.viewer-tab')]
@@ -262,7 +268,7 @@ function viewerTabPointScript(terminalId: string, path: string): string {
         };
         waitForTab();
       };
-      waitForFile();
+      void waitForFile();
     })
   `
 }

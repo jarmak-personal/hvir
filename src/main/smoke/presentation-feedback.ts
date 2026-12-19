@@ -1,4 +1,5 @@
 import type { BrowserWindow } from 'electron'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 
 /** Actual Chromium cascade for small state signals, including rendered Markdown controls. */
 export async function verifyPresentationFeedback(win: BrowserWindow): Promise<void> {
@@ -17,7 +18,13 @@ export async function verifyPresentationFeedback(win: BrowserWindow): Promise<vo
     };
     const contrast = (a, b) => { const values = [luminance(a), luminance(b)].sort((a, b) => b - a); return (values[0] + .05) / (values[1] + .05); };
     try {
-      [...document.querySelectorAll('.file-row')].find(row => row.querySelector('.tree-file-name')?.textContent?.trim() === 'rendered.md').click();
+      ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+      const renderedRow = await findVirtualTreeRow(
+        '.file-row',
+        (row) => row.querySelector('.tree-file-name')?.textContent?.trim() === 'rendered.md',
+      );
+      if (!renderedRow) throw new Error('rendered.md tree row missing');
+      renderedRow.click();
       const deadline = Date.now() + 10000;
       while (document.querySelector('.viewer-tab.active .tab-name')?.textContent?.trim() !== 'rendered.md' || !document.querySelector('.task-list-item-checkbox.inapplicable')) {
         if (Date.now() > deadline) throw new Error('Markdown state feedback fixture not ready');

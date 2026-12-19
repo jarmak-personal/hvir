@@ -479,6 +479,40 @@ describe('ElectronClipboardPngSource', () => {
   })
 })
 
+describe('RemoteImagePasteCoordinator signal cancellation', () => {
+  it('aborts in-flight coordinator staging on signal cancellation and preserves retained pastes', async () => {
+    const terminal = managedTerminal('terminal-cancel', 'codex', REMOTE_ROOT)
+    const staged = deferred<HostPath>()
+    const fixture = coordinatorFixture([terminal], undefined, staged.promise)
+    const controller = new AbortController()
+
+    const inFlight = fixture.coordinator.paste(terminal.id, OWNER, {
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => expect(fixture.storage.stage).toHaveBeenCalledOnce())
+    controller.abort()
+    staged.resolve(STAGED_PATH)
+
+    await expect(inFlight).resolves.toEqual({
+      outcome: 'failed',
+      reason: 'target-changed',
+    })
+    expect(fixture.write).not.toHaveBeenCalled()
+    expect(fixture.storage.remove).toHaveBeenCalledWith(fixture.host, STAGED_PATH)
+
+    // Cancelling after insertion must not retire an already-retained image.
+    const completed = coordinatorFixture([terminal])
+    const postController = new AbortController()
+    await expect(
+      completed.coordinator.paste(terminal.id, OWNER, { signal: postController.signal }),
+    ).resolves.toEqual({ outcome: 'path-inserted' })
+    postController.abort()
+    expect(completed.storage.remove).not.toHaveBeenCalled()
+    await completed.coordinator.dispose()
+    await fixture.coordinator.dispose()
+  })
+})
+
 describe('RemoteImagePasteStorage', () => {
   it('uses the private hvir temp root, verifies mode, and cleans the exact leaf', async () => {
     const exec = vi

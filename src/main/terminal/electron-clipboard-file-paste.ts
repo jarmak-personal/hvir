@@ -3,6 +3,10 @@ import { fileURLToPath } from 'node:url'
 import { clipboard } from 'electron'
 
 import { terminalClipboardFilePastePath } from '../../shared'
+import {
+  extractOsClipboardFormat,
+  normalizeClipboardMime,
+} from '../electron-clipboard-format'
 
 export const GNOME_COPIED_FILES_FORMAT = 'x-special/gnome-copied-files'
 export const URI_LIST_FORMAT = 'text/uri-list'
@@ -42,11 +46,10 @@ export class ElectronClipboardFilePaste {
     }
 
     const uriListFormat = findClipboardEntry(items, (type) => {
-      const lower = type.toLowerCase()
-      const raw = extractOsClipboardFormat(type)?.toLowerCase()
+      const raw = extractOsClipboardFormat(type)
       return (
-        lower.split(';', 1)[0] === URI_LIST_FORMAT ||
-        raw?.split(';', 1)[0] === URI_LIST_FORMAT
+        normalizeClipboardMime(type) === URI_LIST_FORMAT ||
+        (raw !== undefined && normalizeClipboardMime(raw) === URI_LIST_FORMAT)
       )
     })
     return uriListFormat
@@ -91,11 +94,6 @@ function findClipboardEntry(
     if (type) return { item, type }
   }
   return undefined
-}
-
-function extractOsClipboardFormat(type: string): string | undefined {
-  const match = /^electron application\/osclipboard;format="(.+)"$/iu.exec(type)
-  return match?.[1]
 }
 
 export function terminalPathFromFileClipboardText(

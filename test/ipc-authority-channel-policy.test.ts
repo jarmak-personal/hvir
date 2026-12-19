@@ -116,6 +116,7 @@ it('keeps the reviewed owner and authority channel policies explicit', () => {
       'terminal:record-recovery-decision',
       'terminal:reattach-persistent',
       'terminal:resolve-file-clipboard',
+      'terminal:paste-clipboard-image',
       'native-terminal:attach',
       'native-terminal:metadata',
       'native-terminal:query',
