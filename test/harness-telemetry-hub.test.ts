@@ -731,6 +731,45 @@ describe('HarnessTelemetryHub', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
+
+  it('reconciles a replacement helper even if an exited stream write settles late', async () => {
+    let settleStalledWrite!: (error?: Error) => void
+    const first = fakeStream(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          settleStalledWrite = (error) => (error ? reject(error) : resolve())
+        }),
+    )
+    const second = fakeStream()
+    const streams = [first, second]
+    const epochs: string[] = []
+    const hub = telemetryHub((_command, args) => {
+      epochs.push(args[3]!)
+      return streams.shift()!.handle
+    })
+    const emit = vi.fn<(value: HarnessTelemetry | undefined) => void>()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const stop = hub.subscribe(subscription(9, emit))
+    try {
+      await vi.waitFor(() => expect(first.writes).toEqual(['R\t1\t1\n']))
+
+      first.exit()
+
+      await vi.waitFor(() => expect(second.writes).toHaveLength(2), { timeout: 2_000 })
+      expect(second.writes[0]).toBe('R\t2\t1\n')
+
+      // Late completion of the dead stream's write cannot clobber the active helper.
+      settleStalledWrite()
+      await Promise.resolve()
+      second.stdout(frame(epochs[1]!, '2', uuid(9), uuid(9), 77))
+      expectSnapshot(emit.mock.calls.at(-1)?.[0], 77, uuid(9))
+      expect(second.dispose).not.toHaveBeenCalled()
+      expect(warning).toHaveBeenCalledOnce()
+    } finally {
+      void stop()
+      warning.mockRestore()
+    }
+  })
 })
 
 function telemetryHub(

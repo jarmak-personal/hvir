@@ -18,7 +18,6 @@ import {
 } from '../../shared'
 import {
   assertLoopbackEndpoint,
-  MAX_EXEC_STREAM_WRITE_BYTES,
   type Disposer,
   type ExecOptions,
   type ExecStreamHandle,
@@ -31,6 +30,7 @@ import {
   type WatchOptions,
   type WriteFileOptions,
 } from './project-host'
+import { createExecStreamStdin } from './exec-stream-stdin'
 import type { SshPrompt } from './ssh-auth'
 import { closeSshClient, startSshAuthentication } from './ssh-client-lifecycle'
 import { SshFileAccess } from './ssh-file-access'
@@ -310,8 +310,10 @@ export class SshHost implements ProjectHost {
     const failures = new Set<(v: Error) => void>()
     const exits = new Set<(v: { code: number | null; signal: string | null }) => void>()
     let stream: ClientChannel | undefined,
-      disposed = false,
-      stdinOpen = opts.keepStdinOpen === true
+      disposed = false
+    let stopTransportFailure: Disposer = () => undefined
+    const keepStdinOpen = opts.keepStdinOpen === true
+    const stdin = createExecStreamStdin(keepStdinOpen)
     let resolveReady!: (channel: ClientChannel) => void
     let rejectReady!: (error: Error) => void
     let readySettled = false
@@ -337,7 +339,8 @@ export class SshHost implements ProjectHost {
     }
     const failReady = (reason: unknown): void => {
       const error = rejectPendingReady(reason)
-      for (const cb of failures) cb(error)
+      stdin.close(error)
+      if (!disposed) for (const cb of failures) cb(error)
     }
     const stdoutDecoder = new StringDecoder('utf8')
     const stderrDecoder = new StringDecoder('utf8')
@@ -348,7 +351,6 @@ export class SshHost implements ProjectHost {
           return channel.close()
         }
         stream = channel
-        settleReady(channel)
         let result = { code: null as number | null, signal: null as string | null }
         channel.on('data', (b: Buffer) => {
           const value = stdoutDecoder.write(b)
@@ -365,14 +367,20 @@ export class SshHost implements ProjectHost {
           failReady(e)
         })
         channel.on('close', () => {
-          stdinOpen = false
+          void stopTransportFailure()
+          stopTransportFailure = () => undefined
+          stdin.close(new Error('Exec stream channel closed'))
           const finalOut = stdoutDecoder.end()
           const finalErr = stderrDecoder.end()
           if (finalOut) for (const cb of out) cb(finalOut)
           if (finalErr) for (const cb of err) cb(finalErr)
           for (const cb of exits) cb(result)
         })
-        if (stdinOpen) {
+        stopTransportFailure = this.transportPool.onChannelTransportFailure(channel, () =>
+          stdin.close(new Error('SSH transport closed')),
+        )
+        settleReady(channel)
+        if (keepStdinOpen) {
           if (opts.input !== undefined) channel.write(opts.input)
         } else {
           channel.end(opts.input)
@@ -382,51 +390,34 @@ export class SshHost implements ProjectHost {
         failReady(reason)
       },
     )
-    const writableStdin = (data?: string): void => {
-      if (disposed) throw new Error('Exec stream is disposed')
-      if (!stdinOpen) throw new Error('Exec stream stdin is not open')
-      if (
-        data !== undefined &&
-        Buffer.byteLength(data, 'utf8') > MAX_EXEC_STREAM_WRITE_BYTES
-      ) {
-        throw new Error(
-          `Exec stream write exceeds ${MAX_EXEC_STREAM_WRITE_BYTES} byte limit`,
-        )
-      }
-    }
     return {
       onStdout: (cb) => subscribe(out, cb),
       onStderr: (cb) => subscribe(err, cb),
       onError: (cb) => subscribe(failures, cb),
       onExit: (cb) => subscribe(exits, cb),
       write: async (data) => {
-        writableStdin(data)
+        stdin.assertWritable(data)
         const channel = await ready
-        writableStdin(data)
-        await new Promise<void>((resolve, reject) => {
-          channel.write(data, (error?: Error | null) =>
-            error ? reject(error) : resolve(),
-          )
-        })
+        await stdin.write(channel, data)
       },
       end: async (data) => {
-        writableStdin(data)
+        stdin.assertWritable(data)
         const channel = await ready
-        writableStdin(data)
-        stdinOpen = false
-        await new Promise<void>((resolve, reject) => {
-          channel.end(data, (error?: Error | null) => (error ? reject(error) : resolve()))
-        })
+        await stdin.end(channel, data)
       },
       kill: () => {
         disposed = true
-        stdinOpen = false
+        void stopTransportFailure()
+        stopTransportFailure = () => undefined
+        stdin.dispose(new Error('Exec stream was killed'))
         rejectPendingReady(new Error('Exec stream was killed'))
         stream?.close()
       },
       dispose: () => {
         disposed = true
-        stdinOpen = false
+        void stopTransportFailure()
+        stopTransportFailure = () => undefined
+        stdin.dispose(new Error('Exec stream is disposed'))
         rejectPendingReady(new Error('Exec stream is disposed'))
         stream?.close()
       },
@@ -836,6 +827,11 @@ export class SshHost implements ProjectHost {
               (error, stream) => {
                 if (error) {
                   reject(error)
+                  return
+                }
+                if (opts.signal?.aborted) {
+                  stream.close()
+                  reject(abortError())
                   return
                 }
                 try {

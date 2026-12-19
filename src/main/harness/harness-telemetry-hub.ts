@@ -101,7 +101,7 @@ export class HarnessTelemetryHub {
   private reconcileTimer?: ReturnType<typeof setTimeout>
   private restartTimer?: ReturnType<typeof setTimeout>
   private reconcileRequested = false
-  private flushing = false
+  private flushingStream?: ExecStreamHandle
   private stopped = false
 
   constructor(
@@ -205,7 +205,12 @@ export class HarnessTelemetryHub {
   private scheduleReconcile(delayMs = TELEMETRY_RECONCILE_DELAY_MS): void {
     if (this.subscriptions.size === 0 || this.stopped) return
     this.reconcileRequested = true
-    if (this.reconcileTimer || this.flushing) return
+    if (
+      this.reconcileTimer ||
+      (this.flushingStream && this.flushingStream === this.stream)
+    ) {
+      return
+    }
     this.reconcileTimer = setTimeout(() => {
       this.reconcileTimer = undefined
       void this.flushReconcile()
@@ -213,10 +218,10 @@ export class HarnessTelemetryHub {
   }
 
   private async flushReconcile(): Promise<void> {
-    if (this.flushing || !this.reconcileRequested || this.stopped) return
+    if (!this.reconcileRequested || this.stopped) return
     const stream = this.stream
-    if (!stream || this.subscriptions.size === 0) return
-    this.flushing = true
+    if (!stream || this.flushingStream === stream || this.subscriptions.size === 0) return
+    this.flushingStream = stream
     this.reconcileRequested = false
     const generation = ++this.generation
     const liveSubscriptions = [...this.subscriptions.values()]
@@ -233,11 +238,13 @@ export class HarnessTelemetryHub {
     }
     try {
       await stream.write(`R\t${generation}\t${subscriptions.length}\n`)
+      if (this.stream !== stream || this.stopped) return
       for (const subscription of subscriptions) {
         const resource = Buffer.from(subscription.resource, 'utf8').toString('base64')
         await stream.write(
           `S\t${generation}\t${subscription.subscriptionId}\t${subscription.sessionId}\t${resource || '-'}\n`,
         )
+        if (this.stream !== stream || this.stopped) return
       }
       for (const subscription of excludedSubscriptions) {
         this.scheduleFollowerRestart(subscription)
@@ -245,8 +252,12 @@ export class HarnessTelemetryHub {
     } catch (error) {
       this.failStream(stream, asError(error))
     } finally {
-      this.flushing = false
-      if (this.reconcileRequested) this.scheduleReconcile(0)
+      if (this.flushingStream === stream) {
+        this.flushingStream = undefined
+        if (this.reconcileRequested && this.stream === stream && !this.stopped) {
+          this.scheduleReconcile(0)
+        }
+      }
     }
   }
 
@@ -334,6 +345,7 @@ export class HarnessTelemetryHub {
   private failStream(stream: ExecStreamHandle, error: Error): void {
     if (this.stream !== stream) return
     this.stream = undefined
+    if (this.flushingStream === stream) this.flushingStream = undefined
     for (const dispose of this.streamDisposers.splice(0)) void dispose()
     stream.dispose()
     if (this.subscriptions.size === 0 || this.stopped) return
@@ -365,6 +377,7 @@ export class HarnessTelemetryHub {
   private stop(): void {
     this.stopped = true
     this.reconcileRequested = false
+    this.flushingStream = undefined
     if (this.reconcileTimer) clearTimeout(this.reconcileTimer)
     if (this.restartTimer) clearTimeout(this.restartTimer)
     this.reconcileTimer = undefined
