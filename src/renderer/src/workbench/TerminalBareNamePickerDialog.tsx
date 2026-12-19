@@ -84,39 +84,43 @@ export function TerminalBareNamePickerDialog({
               data-terminal-bare-name-incomplete
               role="status"
             >
-              Workspace search was incomplete; results may be partial. Select a file to
-              open.
+              {request.matches.length === 0
+                ? 'Workspace search was incomplete and found no matching files in the scanned portion of this workspace.'
+                : 'Workspace search was incomplete; results may be partial. Select a file to open.'}
             </p>
           ) : (
             <p>Multiple matches found in this workspace, most recently modified first.</p>
           )}
-          <div
-            ref={listRef}
-            className="terminal-bare-name-list"
-            role="list"
-            aria-label={`Matching files for ${request.bareName}`}
-          >
-            {request.matches.map((match, index) => (
-              <button
-                key={`${match.path.hostId}:${match.path.path}`}
-                type="button"
-                role="listitem"
-                className="terminal-bare-name-row hvir-button"
-                data-terminal-bare-name-match={match.relativePath}
-                data-modal-initial={index === 0 ? true : undefined}
-                title={match.path.path}
-                onClick={() => onSelect(match.path)}
-                onKeyDown={handleRowKeyDown}
-              >
-                <code>{match.relativePath}</code>
-              </button>
-            ))}
-          </div>
+          {request.matches.length > 0 ? (
+            <div
+              ref={listRef}
+              className="terminal-bare-name-list"
+              role="list"
+              aria-label={`Matching files for ${request.bareName}`}
+            >
+              {request.matches.map((match, index) => (
+                <button
+                  key={`${match.path.hostId}:${match.path.path}`}
+                  type="button"
+                  role="listitem"
+                  className="terminal-bare-name-row hvir-button"
+                  data-terminal-bare-name-match={match.relativePath}
+                  data-modal-initial={index === 0 ? true : undefined}
+                  title={match.path.path}
+                  onClick={() => onSelect(match.path)}
+                  onKeyDown={handleRowKeyDown}
+                >
+                  <code>{match.relativePath}</code>
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
         <div className="dialog-actions confirmation-dialog-actions">
           <button
             type="button"
             className="confirmation-action confirmation-action-cancel hvir-button hvir-control"
+            data-modal-initial={request.matches.length === 0 ? true : undefined}
             onClick={onCancel}
           >
             Cancel

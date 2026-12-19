@@ -179,11 +179,11 @@ export class TerminalPathActivationCoordinator {
         relativePath: relativeMatchPath(item),
       }))
     const incomplete = response.traversalTruncated || response.resultsTruncated
-    if (matches.length === 0) {
+    if (!incomplete && matches.length === 0) {
       this.ports.openFile(target.path, position)
       return
     }
-    if (matches.length === 1 && !incomplete) {
+    if (!incomplete && matches.length === 1) {
       this.ports.openFile(matches[0]!.path, position)
       return
     }

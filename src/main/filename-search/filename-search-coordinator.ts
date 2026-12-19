@@ -22,6 +22,7 @@ import {
 } from './filename-search-policy'
 
 const CACHE_LIFETIME_MS = 10_000
+const MAX_CACHED_INDEXES_PER_OWNER = 4
 const STAT_CONCURRENCY = 8
 const STAT_TIME_LIMIT_MS = 5_000
 
@@ -53,19 +54,22 @@ interface ActiveIndex {
   readonly key: string
   readonly controller: AbortController
   readonly promise: Promise<FilenameEnumeration>
+  readonly waiters: Set<symbol>
 }
 
 interface ConsumerState {
   sequence: number
   latestRequestId: number
-  inFlight: number
+  activeKey?: string
+  waitToken?: symbol
+  lastCacheKey?: string
   statController?: AbortController
 }
 
 interface OwnerState {
   readonly consumers: Map<FilenameSearchConsumer, ConsumerState>
-  cache?: CachedIndex
-  active?: ActiveIndex
+  readonly caches: Map<string, CachedIndex>
+  readonly active: Map<string, ActiveIndex>
 }
 
 export class FilenameSearchCoordinator {
@@ -84,12 +88,13 @@ export class FilenameSearchCoordinator {
     const ownerKey = keyOwner(input.owner)
     const state: OwnerState = this.owners.get(ownerKey) ?? {
       consumers: new Map<FilenameSearchConsumer, ConsumerState>(),
+      caches: new Map<string, CachedIndex>(),
+      active: new Map<string, ActiveIndex>(),
     }
     this.owners.set(ownerKey, state)
     const consumerState: ConsumerState = state.consumers.get(consumer) ?? {
       sequence: 0,
       latestRequestId: 0,
-      inFlight: 0,
     }
     state.consumers.set(consumer, consumerState)
     if (input.requestId <= consumerState.latestRequestId) {
@@ -101,62 +106,57 @@ export class FilenameSearchCoordinator {
       new Error('Filename search request was superseded'),
     )
     consumerState.statController = undefined
-    consumerState.inFlight++
     const isCurrent = (): boolean =>
       consumerState.sequence === sequence && this.owners.get(ownerKey) === state
-    try {
-      const canonicalRoot = await canonicalRootPromise
-      if (!isCurrent()) {
-        throw new Error('Filename search request was superseded')
-      }
-      if (canonicalRoot.hostId !== input.host.hostId) {
-        throw new Error('Invalid filename search request')
-      }
-      const resolved = { ...input, canonicalRoot }
-      const key = indexKey(resolved)
-      let indexed = await this.index(state, key, resolved, false)
+    const canonicalRoot = await canonicalRootPromise
+    if (!isCurrent()) {
+      throw new Error('Filename search request was superseded')
+    }
+    if (canonicalRoot.hostId !== input.host.hostId) {
+      throw new Error('Invalid filename search request')
+    }
+    const resolved = { ...input, canonicalRoot }
+    const key = indexKey(resolved)
+    let indexed = await this.index(state, consumerState, key, resolved, false)
+    if (!isCurrent()) {
+      throw new Error('Filename search request was superseded')
+    }
+    if (input.host.connectionState !== 'connected') {
+      throw new Error('Reconnect to search this host.')
+    }
+    let matched = input.exactName
+      ? matchExactFilename(indexed.enumeration.files, input.query)
+      : rankFilenameMatches(indexed.enumeration.files, input.query)
+    if (input.exactName && indexed.fromCache && matched.results.length === 0) {
+      indexed = await this.index(state, consumerState, key, resolved, true)
       if (!isCurrent()) {
         throw new Error('Filename search request was superseded')
       }
       if (input.host.connectionState !== 'connected') {
         throw new Error('Reconnect to search this host.')
       }
-      let matched = input.exactName
-        ? matchExactFilename(indexed.enumeration.files, input.query)
-        : rankFilenameMatches(indexed.enumeration.files, input.query)
-      if (input.exactName && indexed.fromCache && matched.results.length === 0) {
-        indexed = await this.index(state, key, resolved, true)
-        if (!isCurrent()) {
-          throw new Error('Filename search request was superseded')
-        }
-        if (input.host.connectionState !== 'connected') {
-          throw new Error('Reconnect to search this host.')
-        }
-        matched = matchExactFilename(indexed.enumeration.files, input.query)
+      matched = matchExactFilename(indexed.enumeration.files, input.query)
+    }
+    let results: readonly FilenameSearchResult[] = matched.results
+    if (input.sortByMtime && matched.results.length > 1) {
+      results = await this.sortMatchesByMtime(
+        consumerState,
+        input.host,
+        canonicalRoot,
+        matched.results,
+        isCurrent,
+      )
+      if (!isCurrent()) {
+        throw new Error('Filename search request was superseded')
       }
-      let results: readonly FilenameSearchResult[] = matched.results
-      if (input.sortByMtime && matched.results.length > 1) {
-        results = await this.sortMatchesByMtime(
-          consumerState,
-          input.host,
-          canonicalRoot,
-          matched.results,
-          isCurrent,
-        )
-        if (!isCurrent()) {
-          throw new Error('Filename search request was superseded')
-        }
-        if (input.host.connectionState !== 'connected') {
-          throw new Error('Reconnect to search this host.')
-        }
+      if (input.host.connectionState !== 'connected') {
+        throw new Error('Reconnect to search this host.')
       }
-      return {
-        results,
-        traversalTruncated: indexed.enumeration.truncated,
-        resultsTruncated: matched.truncated,
-      }
-    } finally {
-      consumerState.inFlight = Math.max(0, consumerState.inFlight - 1)
+    }
+    return {
+      results,
+      traversalTruncated: indexed.enumeration.truncated,
+      resultsTruncated: matched.truncated,
     }
   }
 
@@ -170,19 +170,21 @@ export class FilenameSearchCoordinator {
     const state = this.owners.get(ownerKey)
     if (!state) return
     const consumerState = state.consumers.get(consumer)
-    if (consumerState) {
-      consumerState.latestRequestId = Math.max(consumerState.latestRequestId, requestId)
-      consumerState.sequence++
-      consumerState.statController?.abort(new Error('Filename search workspace changed'))
-      consumerState.statController = undefined
-    }
-    const otherActive = [...state.consumers.entries()].some(
-      ([name, entry]) => name !== consumer && entry.inFlight > 0,
-    )
-    if (!otherActive) {
-      state.active?.controller.abort(new Error('Filename search workspace changed'))
-      state.active = undefined
-      state.cache = undefined
+    if (!consumerState) return
+    consumerState.latestRequestId = Math.max(consumerState.latestRequestId, requestId)
+    consumerState.sequence++
+    consumerState.statController?.abort(new Error('Filename search workspace changed'))
+    consumerState.statController = undefined
+    this.releaseConsumerWait(state, consumerState, 'Filename search workspace changed')
+    if (consumerState.lastCacheKey !== undefined) {
+      const cacheKey = consumerState.lastCacheKey
+      consumerState.lastCacheKey = undefined
+      const otherUsingKey = [...state.consumers.entries()].some(
+        ([name, entry]) =>
+          name !== consumer &&
+          (entry.activeKey === cacheKey || entry.lastCacheKey === cacheKey),
+      )
+      if (!otherUsingKey) state.caches.delete(cacheKey)
     }
   }
 
@@ -191,10 +193,18 @@ export class FilenameSearchCoordinator {
     if (!state) return
     for (const consumerState of state.consumers.values()) {
       consumerState.sequence++
+      consumerState.activeKey = undefined
+      consumerState.waitToken = undefined
+      consumerState.lastCacheKey = undefined
       consumerState.statController?.abort(new Error('Filename search owner was revoked'))
       consumerState.statController = undefined
     }
-    state.active?.controller.abort(new Error('Filename search owner was revoked'))
+    for (const active of state.active.values()) {
+      active.waiters.clear()
+      active.controller.abort(new Error('Filename search owner was revoked'))
+    }
+    state.active.clear()
+    state.caches.clear()
     this.owners.delete(keyOwner(owner))
   }
 
@@ -202,57 +212,129 @@ export class FilenameSearchCoordinator {
     for (const state of this.owners.values()) {
       for (const consumerState of state.consumers.values()) {
         consumerState.sequence++
+        consumerState.activeKey = undefined
+        consumerState.waitToken = undefined
+        consumerState.lastCacheKey = undefined
         consumerState.statController?.abort(new Error('Filename search was disposed'))
         consumerState.statController = undefined
       }
-      state.active?.controller.abort(new Error('Filename search was disposed'))
+      for (const active of state.active.values()) {
+        active.waiters.clear()
+        active.controller.abort(new Error('Filename search was disposed'))
+      }
+      state.active.clear()
+      state.caches.clear()
     }
     this.owners.clear()
   }
 
   private async index(
     state: OwnerState,
+    consumerState: ConsumerState,
     key: string,
     input: ResolvedFilenameSearchInput,
     bypassCache: boolean,
   ): Promise<{ readonly enumeration: FilenameEnumeration; readonly fromCache: boolean }> {
     const now = Date.now()
-    if (!bypassCache && state.cache?.key === key && state.cache.expiresAt > now) {
-      return { enumeration: state.cache, fromCache: true }
+    const cached = state.caches.get(key)
+    if (!bypassCache && cached && cached.expiresAt > now) {
+      this.releaseConsumerWait(state, consumerState, 'Filename search workspace changed')
+      consumerState.lastCacheKey = key
+      return { enumeration: cached, fromCache: true }
     }
-    if (state.active?.key === key) {
-      return { enumeration: await state.active.promise, fromCache: false }
+    if (cached && cached.expiresAt <= now) state.caches.delete(key)
+
+    const token = Symbol('filename-search-waiter')
+    const priorKey = consumerState.activeKey
+    const priorToken = consumerState.waitToken
+    let active = state.active.get(key)
+    if (active) {
+      active.waiters.add(token)
+    } else {
+      const controller = new AbortController()
+      const stopConnection = input.host.onConnectionState((connection) => {
+        if (connection !== 'connected') {
+          controller.abort(new Error('Reconnect to search this host.'))
+        }
+      })
+      const promise = enumerateFilenames({
+        host: input.host,
+        root: input.root,
+        canonicalRoot: input.canonicalRoot,
+        includeIgnored: input.includeIgnored,
+        gitIgnore: input.gitIgnoreAvailable ? this.gitIgnore : undefined,
+        signal: controller.signal,
+      }).finally(stopConnection)
+      active = { key, controller, promise, waiters: new Set([token]) }
+      state.active.set(key, active)
     }
-    state.active?.controller.abort(new Error('Filename search workspace changed'))
-    state.active = undefined
-    state.cache = undefined
-    const controller = new AbortController()
-    const stopConnection = input.host.onConnectionState((connection) => {
-      if (connection !== 'connected') {
-        controller.abort(new Error('Reconnect to search this host.'))
-      }
-    })
-    const promise = enumerateFilenames({
-      host: input.host,
-      root: input.root,
-      canonicalRoot: input.canonicalRoot,
-      includeIgnored: input.includeIgnored,
-      gitIgnore: input.gitIgnoreAvailable ? this.gitIgnore : undefined,
-      signal: controller.signal,
-    }).finally(stopConnection)
-    const active = { key, controller, promise }
-    state.active = active
+    consumerState.activeKey = key
+    consumerState.waitToken = token
+    consumerState.lastCacheKey = key
+    if (priorKey !== undefined && priorToken !== undefined) {
+      this.detachWaiter(state, priorKey, priorToken, 'Filename search workspace changed')
+    }
     try {
-      const result = await promise
-      if (state.active !== active || controller.signal.aborted) {
-        throw controller.signal.reason instanceof Error
-          ? controller.signal.reason
+      const result = await active.promise
+      if (active.controller.signal.aborted) {
+        throw active.controller.signal.reason instanceof Error
+          ? active.controller.signal.reason
           : new Error('Filename search was cancelled')
       }
-      state.cache = { ...result, key, expiresAt: Date.now() + CACHE_LIFETIME_MS }
+      this.cacheIndex(state, key, result)
       return { enumeration: result, fromCache: false }
     } finally {
-      if (state.active === active) state.active = undefined
+      if (consumerState.waitToken === token) {
+        consumerState.activeKey = undefined
+        consumerState.waitToken = undefined
+      }
+      active.waiters.delete(token)
+      if (state.active.get(key) === active && active.waiters.size === 0) {
+        state.active.delete(key)
+      }
+    }
+  }
+
+  private releaseConsumerWait(
+    state: OwnerState,
+    consumerState: ConsumerState,
+    reason: string,
+  ): void {
+    const activeKey = consumerState.activeKey
+    const waitToken = consumerState.waitToken
+    consumerState.activeKey = undefined
+    consumerState.waitToken = undefined
+    if (activeKey !== undefined && waitToken !== undefined) {
+      this.detachWaiter(state, activeKey, waitToken, reason)
+    }
+  }
+
+  private detachWaiter(
+    state: OwnerState,
+    key: string,
+    token: symbol,
+    reason: string,
+  ): void {
+    const active = state.active.get(key)
+    if (!active) return
+    active.waiters.delete(token)
+    if (active.waiters.size === 0) {
+      state.active.delete(key)
+      active.controller.abort(new Error(reason))
+    }
+  }
+
+  private cacheIndex(state: OwnerState, key: string, result: FilenameEnumeration): void {
+    const now = Date.now()
+    for (const [cachedKey, entry] of state.caches) {
+      if (entry.expiresAt <= now) state.caches.delete(cachedKey)
+    }
+    state.caches.delete(key)
+    state.caches.set(key, { ...result, key, expiresAt: now + CACHE_LIFETIME_MS })
+    while (state.caches.size > MAX_CACHED_INDEXES_PER_OWNER) {
+      const oldest = state.caches.keys().next().value
+      if (oldest === undefined) break
+      state.caches.delete(oldest)
     }
   }
 

@@ -283,6 +283,35 @@ describe('terminal path activation', () => {
     },
   )
 
+  it.each([
+    ['traversalTruncated', { traversalTruncated: true, resultsTruncated: false }],
+    ['resultsTruncated', { traversalTruncated: false, resultsTruncated: true }],
+  ])(
+    'shows the incomplete picker instead of definitive not-found when an incomplete search returns zero matches (%s)',
+    async (_label, flags) => {
+      const root = localPath('/repo')
+      const ports = bareNamePorts({
+        results: [],
+        ...flags,
+      })
+      ports.resolveEntry.mockRejectedValueOnce(new Error('ENOENT: no such file'))
+      const coordinator = coordinatorAt(root, ports)
+
+      await coordinator.activate({
+        path: localPath('/repo/design.md'),
+        bareName: 'design.md',
+      })
+
+      expect(ports.openFile).not.toHaveBeenCalled()
+      expect(ports.showBareNamePicker).toHaveBeenCalledExactlyOnceWith({
+        bareName: 'design.md',
+        root,
+        incomplete: true,
+        matches: [],
+      })
+    },
+  )
+
   it('does not search for non-bare relative paths or escaping symlinks', async () => {
     const root = localPath('/repo')
     const ports = bareNamePorts({

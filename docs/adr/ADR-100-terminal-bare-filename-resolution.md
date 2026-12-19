@@ -35,12 +35,13 @@ active host-qualified workspace through a narrow port.
   presents a picker showing each match's workspace-relative path; selecting a row opens that
   file with any `:line` or `:line:column` suffix preserved.
 - **Incomplete search safety.** When traversal or result limits truncate the search, hvir
-  never auto-opens a single match; it presents the picker with a visible note that the search
-  was incomplete.
-- **No match and unchanged paths.** When no file matches, hvir falls through to the existing
-  not-found viewer result. Full paths, `file://` URIs, relative paths containing directories
-  (such as `src/index.ts` or `./design.md`), symlinks escaping the workspace root, and bare
-  filenames that exist at the workspace root retain their existing
+  never auto-opens a single match or falls through to a definitive not-found; it presents
+  the picker with a visible note that the search was incomplete (including when zero matches
+  were found in the scanned portion).
+- **No match and unchanged paths.** When a complete search finds no match, hvir falls
+  through to the existing not-found viewer result. Full paths, `file://` URIs, relative paths
+  containing directories (such as `src/index.ts` or `./design.md`), symlinks escaping the
+  workspace root, and bare filenames that exist at the workspace root retain their existing
   [ADR-045](ADR-045-explicit-outside-project-viewing.md) behavior without triggering a search.
 - **No read on print, local/SSH parity, and lifetime safety.** Printing a bare filename
   triggers no search and grants no read. Local and SSH workspaces share the same

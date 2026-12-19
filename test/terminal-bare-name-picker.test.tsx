@@ -117,4 +117,40 @@ describe('TerminalBareNamePickerDialog', () => {
     expect(onCancel).toHaveBeenCalledTimes(2)
     expect(onSelect).not.toHaveBeenCalled()
   })
+
+  it('renders an empty partial-results state with the incomplete note and focuses Cancel', () => {
+    const onSelect = vi.fn()
+    const onCancel = vi.fn()
+
+    act(() => {
+      root.render(
+        <TerminalBareNamePickerDialog
+          request={{
+            bareName: 'design.md',
+            root: localPath('/repo'),
+            incomplete: true,
+            matches: [],
+          }}
+          onSelect={onSelect}
+          onCancel={onCancel}
+        />,
+      )
+    })
+
+    const note = container.querySelector('[data-terminal-bare-name-incomplete]')
+    expect(note?.textContent).toContain('incomplete')
+    expect(note?.textContent).toContain('no matching files')
+    expect(container.querySelector('.terminal-bare-name-list')).toBeNull()
+    expect(container.querySelectorAll('[data-terminal-bare-name-match]')).toHaveLength(0)
+
+    const cancel = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Cancel',
+    )
+    expect(cancel?.hasAttribute('data-modal-initial')).toBe(true)
+    act(() => {
+      cancel?.click()
+    })
+    expect(onCancel).toHaveBeenCalledOnce()
+    expect(onSelect).not.toHaveBeenCalled()
+  })
 })

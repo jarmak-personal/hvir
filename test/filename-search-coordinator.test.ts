@@ -195,6 +195,87 @@ describe('FilenameSearchCoordinator', () => {
     expect(host.readDirectory).toHaveBeenCalledOnce()
   })
 
+  it('keeps concurrent scans with different index keys isolated across consumers', async () => {
+    const releases: Array<(entries: DirEntry[]) => void> = []
+    const host = fakeHost(
+      () =>
+        new Promise<DirEntry[]>((resolve) => {
+          releases.push(resolve)
+        }),
+    )
+    const search = new FilenameSearchCoordinator({
+      ignoredPaths: (_root, paths) =>
+        Promise.resolve(new Set(paths.filter((path) => path === 'ignored.md'))),
+    })
+
+    const treeSearch = search.search({
+      ...input(host, 'ignored', 1),
+      includeIgnored: true,
+      gitIgnoreAvailable: true,
+      consumer: 'tree',
+    })
+    const terminalSearch = search.search({
+      ...input(host, 'design.md', 1),
+      includeIgnored: false,
+      gitIgnoreAvailable: true,
+      consumer: 'terminal-link',
+      exactName: true,
+      sortByMtime: true,
+    })
+
+    await vi.waitFor(() => expect(releases).toHaveLength(2))
+    releases[0]!([
+      { name: 'ignored.md', type: 'file' },
+      { name: 'design.md', type: 'file' },
+    ])
+    releases[1]!([
+      { name: 'ignored.md', type: 'file' },
+      { name: 'design.md', type: 'file' },
+    ])
+
+    await expect(treeSearch).resolves.toMatchObject({
+      results: [{ name: 'ignored.md' }],
+    })
+    await expect(terminalSearch).resolves.toMatchObject({
+      results: [{ name: 'design.md' }],
+    })
+
+    // Cancelling one consumer's different-key scan does not abort the other consumer's scan.
+    const nextReleases: Array<(entries: DirEntry[]) => void> = []
+    const secondHost = fakeHost(
+      () =>
+        new Promise<DirEntry[]>((resolve) => {
+          nextReleases.push(resolve)
+        }),
+    )
+    const cancelledTree = search.search({
+      ...input(secondHost, 'ignored', 2),
+      includeIgnored: true,
+      gitIgnoreAvailable: true,
+      refreshVersion: 2,
+      consumer: 'tree',
+    })
+    const survivingTerminal = search.search({
+      ...input(secondHost, 'design.md', 2),
+      includeIgnored: false,
+      gitIgnoreAvailable: true,
+      refreshVersion: 2,
+      consumer: 'terminal-link',
+      exactName: true,
+      sortByMtime: true,
+    })
+
+    await vi.waitFor(() => expect(nextReleases).toHaveLength(2))
+    search.cancel(owner, 2, 'tree')
+    nextReleases[0]!([{ name: 'ignored.md', type: 'file' }])
+    nextReleases[1]!([{ name: 'design.md', type: 'file' }])
+
+    await expect(cancelledTree).rejects.toThrow()
+    await expect(survivingTerminal).resolves.toMatchObject({
+      results: [{ name: 'design.md' }],
+    })
+  })
+
   it('refreshes once when a cached index has no exact bare-name match', async () => {
     let entries: DirEntry[] = [{ name: 'old.md', type: 'file' }]
     const host = fakeHost(() => Promise.resolve(entries))
