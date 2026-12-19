@@ -630,29 +630,51 @@ describe('WorkspaceCoordinator', () => {
     expect(calls).toEqual(['first', 'second'])
   })
 
-  it('prevents late refreshes after disposal and suppresses worker-disposed noise during shutdown', async () => {
+  it.each(['scheduled', 'periodic'] as const)(
+    'suppresses worker-disposed noise on a pending %s refresh once shutdown starts disposal first',
+    async (trigger) => {
+      vi.useFakeTimers()
+      try {
+        const { coordinator, discovery, errors } = fixture()
+        let rejectDiscover: ((error: Error) => void) | undefined
+        discovery.discover.mockImplementationOnce(
+          () =>
+            new Promise<WorktreeDiscovery>((_resolve, reject) => {
+              rejectDiscover = reject
+            }),
+        )
+
+        if (trigger === 'scheduled') {
+          coordinator.scheduleRefresh('project-1', 10)
+        } else {
+          coordinator.startPolling(10)
+        }
+        await vi.advanceTimersByTimeAsync(10)
+        await vi.waitFor(() => expect(rejectDiscover).toBeTypeOf('function'))
+
+        const disposing = coordinator.dispose()
+        rejectDiscover?.(new WorkerClientDisposedError())
+        await disposing
+
+        expect(errors).toEqual([])
+        await coordinator.refresh('project-1')
+        expect(discovery.discover).toHaveBeenCalledOnce()
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('still reports a genuine scheduled refresh failure during normal operation', async () => {
     vi.useFakeTimers()
     try {
       const { coordinator, discovery, errors } = fixture()
-      let rejectDiscover: ((error: Error) => void) | undefined
-      discovery.discover.mockImplementationOnce(
-        () =>
-          new Promise<WorktreeDiscovery>((_resolve, reject) => {
-            rejectDiscover = reject
-          }),
-      )
+      discovery.discover.mockRejectedValueOnce(new Error('git status failed'))
 
       coordinator.scheduleRefresh('project-1', 10)
       await vi.advanceTimersByTimeAsync(10)
-      await vi.waitFor(() => expect(rejectDiscover).toBeTypeOf('function'))
-
-      const disposing = coordinator.dispose()
-      rejectDiscover?.(new WorkerClientDisposedError())
-      await disposing
-
-      expect(errors).toEqual([])
-      await coordinator.refresh('project-1')
-      expect(discovery.discover).toHaveBeenCalledOnce()
+      await vi.waitFor(() => expect(errors).toHaveLength(1))
+      expect(errors[0]).toContain('[workspace] watch refresh failed')
     } finally {
       vi.useRealTimers()
     }

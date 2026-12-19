@@ -27,6 +27,7 @@ import {
 import { createViewerFixtures } from './viewer-fixtures'
 import { createSmokeProjectState } from './project-state-fixture'
 import type { BrowserWindow } from 'electron'
+import { dispatchWorkerHostCall } from '../git/worker-host-broker'
 import { createFilenameSearchCoordinator } from '../filename-search'
 import { createProjectFileOperationCoordinator } from '../project-file-operations'
 import { ProjectFolderPickerCoordinator } from '../project-folder-picker'
@@ -59,7 +60,7 @@ import { verifyDevelopmentPerformanceMode } from './development-performance'
 import { verifyDocumentReviewWorkflow } from './document-review'
 import { verifyGitWorkflow } from './git-workflow'
 import { verifyPlatformContracts } from './platform-contracts'
-import { acquireSmokeGitWorker, runRendererAuthorityScenario } from './shutdown-lifecycle'
+import { verifyRendererAuthorityLifecycle } from './renderer-authority'
 import { createExternalMoveSmokeControl } from './external-file-move'
 import { verifyProjectFileOperationsSmoke } from './project-file-operations'
 import { verifyFocusedViewer } from './viewer-position'
@@ -77,7 +78,12 @@ import { extensionPtyPorts, verifyExtensionScenario } from './extensions'
 import { verifyWebPaneWorkflow } from './web-pane'
 import { verifyWorkspaceRemoteWorkflow } from './workspace-remote'
 import { workspaceCloseSmokeCommands } from './workspace-close'
-import { joinHostPath, type Disposer, type EchoWorkerProtocol } from '../../shared'
+import {
+  joinHostPath,
+  type Disposer,
+  type EchoWorkerProtocol,
+  type GitWorkerProtocol,
+} from '../../shared'
 
 /** Production-composed Electron acceptance workflow selected by `HVIR_SMOKE=1`. */
 export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise<number> {
@@ -98,20 +104,17 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
   let ipcRouter: IpcAuthorityRouter | undefined
   let cleanupFailureResource: ReturnType<typeof smokeCleanupResource> = null
   let stopSmokeWatch: Disposer | undefined
+  const currentOwners = () =>
+    smokeOwnedResourceEvidence(
+      smokeWindow,
+      smokeSupervisor,
+      stopSmokeWatch !== undefined,
+      rendererResources,
+    )
   const cleanup = new SmokeCleanup((name) => interruptionCheckpoint.disposed(name), {
     onFailure: (name) => {
       cleanupFailureResource = smokeCleanupResource(name)
-      reportSmokeFailureEvidence(
-        'cleanup',
-        smokeOwnedResourceEvidence(
-          smokeWindow,
-          smokeSupervisor,
-          stopSmokeWatch !== undefined,
-          rendererResources,
-        ),
-        null,
-        cleanupFailureResource,
-      )
+      reportSmokeFailureEvidence('cleanup', currentOwners(), null, cleanupFailureResource)
     },
   })
   let scenarioFailed = false
@@ -120,28 +123,11 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
   const recordSmokePhase = (phase: SmokeFailurePhase): void => {
     failurePhase = phase
     failureCheckpoint = null
-    reportSmokeFailureEvidence(
-      phase,
-      smokeOwnedResourceEvidence(
-        smokeWindow,
-        smokeSupervisor,
-        stopSmokeWatch !== undefined,
-        rendererResources,
-      ),
-    )
+    reportSmokeFailureEvidence(phase, currentOwners())
   }
   const recordSmokeCheckpoint = (checkpoint: SmokeFailureCheckpoint): void => {
     failureCheckpoint = checkpoint
-    reportSmokeFailureEvidence(
-      failurePhase,
-      smokeOwnedResourceEvidence(
-        smokeWindow,
-        smokeSupervisor,
-        stopSmokeWatch !== undefined,
-        rendererResources,
-      ),
-      checkpoint,
-    )
+    reportSmokeFailureEvidence(failurePhase, currentOwners(), checkpoint)
   }
   recordSmokePhase(failurePhase)
   try {
@@ -165,10 +151,15 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       (worker) => worker.dispose(),
     )
 
-    const { worker: git, gate: gitHostGate } = acquireSmokeGitWorker(
-      host,
-      projectRoot,
-      cleanup,
+    const git = cleanup.acquire(
+      'Git worker',
+      () =>
+        createWorkerClient<GitWorkerProtocol>(
+          workerPath('git-worker.js'),
+          'hvir-git-smoke',
+          (call) => dispatchWorkerHostCall(call, { host, root: projectRoot }),
+        ),
+      (worker) => worker.dispose(),
     )
 
     const filenameSearch = createFilenameSearchCoordinator(git)
@@ -563,19 +554,13 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       return 0
     }
     if (mode === 'renderer-authority') {
-      const result = await runRendererAuthorityScenario({
+      const result = await verifyRendererAuthorityLifecycle({
         win,
-        root: smokeRoot,
-        host,
-        extensions: dependencies.extensions,
-        context,
-        cleanup,
         resources: rendererResources,
         checkpoint: recordSmokeCheckpoint,
-        pauseNextGitHostCall: gitHostGate.pauseNext,
       })
       console.log(`[smoke] renderer authority lifecycle OK (${result})`)
-      console.log('HVIR_SMOKE_OK')
+      if (!dependencies.startProductionWorkbench) console.log('HVIR_SMOKE_OK')
       return 0
     }
     if (mode === 'document-review') {
@@ -724,16 +709,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     throw new Error('Selected smoke scenario has no implementation')
   } catch (err) {
     scenarioFailed = true
-    reportSmokeFailureEvidence(
-      failurePhase,
-      smokeOwnedResourceEvidence(
-        smokeWindow,
-        smokeSupervisor,
-        stopSmokeWatch !== undefined,
-        rendererResources,
-      ),
-      failureCheckpoint,
-    )
+    reportSmokeFailureEvidence(failurePhase, currentOwners(), failureCheckpoint)
     console.error('HVIR_SMOKE_FAIL', err)
     return 1
   } finally {
@@ -741,22 +717,20 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     try {
       await cleanup.run()
     } catch (cleanupError) {
-      reportSmokeFailureEvidence(
-        'cleanup',
-        smokeOwnedResourceEvidence(
-          smokeWindow,
-          smokeSupervisor,
-          stopSmokeWatch !== undefined,
-          rendererResources,
-        ),
-        null,
-        cleanupFailureResource,
-      )
+      reportSmokeFailureEvidence('cleanup', currentOwners(), null, cleanupFailureResource)
       console.error('HVIR_SMOKE_CLEANUP_FAIL', cleanupError)
       // A successful scenario must still fail when cleanup does not complete.
       if (!scenarioFailed) {
         // eslint-disable-next-line no-unsafe-finally
         throw cleanupError
+      }
+    } finally {
+      if (
+        mode === 'renderer-authority' &&
+        !scenarioFailed &&
+        dependencies.startProductionWorkbench
+      ) {
+        ipcRouter?.releaseShutdownHandlers()
       }
     }
   }

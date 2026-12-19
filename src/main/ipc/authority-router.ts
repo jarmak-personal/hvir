@@ -16,11 +16,7 @@ import {
   type IpcSendPayload,
 } from '../../shared'
 import type { ProjectHost } from '../project-host'
-import {
-  isRendererOwnerRevokedError,
-  type RendererOwner,
-} from '../renderer-resource-scopes'
-import { isWorkerClientDisposedError } from '../worker-host'
+import type { RendererOwner } from '../renderer-resource-scopes'
 import type {
   IpcContractDiagnostic,
   IpcProjectAuthorityPort,
@@ -41,6 +37,7 @@ export {
 export interface IpcInvokeContext {
   readonly sender: Electron.WebContents
   readonly authority: IpcAuthority
+  readonly isShuttingDown: () => boolean
   owner(): RendererOwner
 }
 export interface IpcSendContext {
@@ -96,6 +93,7 @@ export class IpcAuthorityRouter {
     IpcSendChannel,
     (event: Electron.IpcMainEvent, payload: unknown) => void
   >()
+  private readonly retainedShutdownChannels = new Set<IpcInvokeChannel>()
   private shuttingDown = false
   private disposed = false
 
@@ -106,9 +104,17 @@ export class IpcAuthorityRouter {
     this.authority = new IpcAuthority(deps)
   }
 
-  /** Stop admitting new renderer requests and settle expected teardown cancellations. */
+  /** Stop admitting new renderer requests while shutdown proceeds. */
   beginShutdown(): void {
     this.shuttingDown = true
+  }
+
+  /** Remove retained quiesced invoke stubs once all teardown work has finished. */
+  releaseShutdownHandlers(): void {
+    for (const channel of this.retainedShutdownChannels) {
+      this.transport.removeHandler(channel)
+    }
+    this.retainedShutdownChannels.clear()
   }
 
   handle<C extends IpcInvokeChannel>(channel: C, handler: IpcInvokeHandler<C>): void {
@@ -131,20 +137,10 @@ export class IpcAuthorityRouter {
         this.reportDiagnostic(channel, 'non-main-frame', startedAt)
         throw error
       }
-      const result = activeHandler(
+      return activeHandler(
         request,
         this.context(event.sender, ownerScoped, channel, startedAt),
       )
-      if (!isPromiseLike(result)) return result
-      return Promise.resolve(result).catch((error: unknown) => {
-        if (
-          (this.shuttingDown || this.disposed || isDestroyedSender(event.sender)) &&
-          isExpectedShutdownCancellation(error)
-        ) {
-          return undefined
-        }
-        throw error
-      })
     })
   }
 
@@ -153,7 +149,7 @@ export class IpcAuthorityRouter {
     this.sendChannels.add(channel)
     const ownerScoped = includes(OWNER_SCOPED_SEND_CHANNELS, channel)
     const listener = (event: Electron.IpcMainEvent, payload: unknown): void => {
-      if (this.shuttingDown || isDestroyedSender(event.sender)) return
+      if (this.shuttingDown || this.disposed || isDestroyedSender(event.sender)) return
       const startedAt = performance.now()
       try {
         assertMainFrame(event)
@@ -199,7 +195,11 @@ export class IpcAuthorityRouter {
     // When shutdown was entered explicitly, retain the quiesced invoke stubs
     // until process exit so already-queued Mojo invokes do not log missing
     // handler errors while remaining services finish disposing.
-    if (!this.shuttingDown) {
+    if (this.shuttingDown) {
+      for (const channel of this.invokeChannels) {
+        this.retainedShutdownChannels.add(channel)
+      }
+    } else {
       for (const channel of this.invokeChannels) this.transport.removeHandler(channel)
     }
     for (const [channel, listener] of this.sendListeners) {
@@ -220,6 +220,7 @@ export class IpcAuthorityRouter {
     return {
       sender,
       authority: this.authority,
+      isShuttingDown: () => this.shuttingDown || this.disposed,
       owner: () => {
         if (!ownerScoped) throw new Error('IPC channel is not owner-scoped')
         try {
@@ -472,43 +473,8 @@ function isMissingPathError(reason: unknown): boolean {
   return code === 'ENOENT' || code === 2 || /no such file|not found/i.test(message)
 }
 
-const EXPECTED_SHUTDOWN_ERROR_MESSAGES = new Set([
-  'Extensions have stopped',
-  'Extensions are unavailable',
-  'Extension state write ownership was revoked',
-  'Extension activation was revoked',
-  'Extension action context was revoked',
-  'Action context was revoked',
-  'Updater demand was revoked',
-  'Native approvals ended',
-  'Local host disposed during buffered exec',
-  'Project host catalog is disposed',
-  'SSH file operation was disposed',
-  'SSH host is disconnected; reconnect explicitly before retrying',
-  'SSH disconnected',
-])
-
-function isExpectedShutdownCancellation(error: unknown): boolean {
-  if (isWorkerClientDisposedError(error) || isRendererOwnerRevokedError(error)) {
-    return true
-  }
-  return (
-    error instanceof Error &&
-    (error.name === 'AbortError' || EXPECTED_SHUTDOWN_ERROR_MESSAGES.has(error.message))
-  )
-}
-
 function isDestroyedSender(sender: Electron.WebContents | undefined): boolean {
   return Boolean(
     sender && typeof sender.isDestroyed === 'function' && sender.isDestroyed(),
-  )
-}
-
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return (
-    (typeof value === 'object' || typeof value === 'function') &&
-    value !== null &&
-    'then' in value &&
-    typeof (value as PromiseLike<unknown>).then === 'function'
   )
 }

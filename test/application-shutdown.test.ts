@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   ApplicationShutdownController,
+  shutdownWorkbenchOperations,
   type ShutdownDiagnosticKind,
 } from '../src/main/application-shutdown'
 
@@ -58,6 +59,7 @@ describe('ApplicationShutdownController', () => {
     const finalWillQuit = { preventDefault: vi.fn() }
 
     expect(controller.isQuitting).toBe(false)
+    expect(controller.outcome).toBe('idle')
     controller.handleBeforeQuit()
     expect(controller.isQuitting).toBe(true)
 
@@ -71,6 +73,7 @@ describe('ApplicationShutdownController', () => {
     finishShutdown()
     await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce())
 
+    expect(controller.outcome).toBe('completed')
     expect(events).toEqual([
       'application-shutdown-starting',
       'application-shutdown-completed',
@@ -111,11 +114,58 @@ describe('ApplicationShutdownController', () => {
     failShutdown(new Error('watcher close failed'))
     await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce())
 
+    expect(controller.outcome).toBe('failed')
     expect(events).toEqual([
       'application-shutdown-starting',
       'application-shutdown-failed',
     ])
     expect(errors).toHaveLength(1)
     expect(disposeDiagnostics).toHaveBeenCalledOnce()
+  })
+
+  it('marks workspace coordination disposed before disposing the Git worker during shutdown', async () => {
+    const order: string[] = []
+    let finishWorkspaceDispose: (() => void) | undefined
+    const workspaceCoordinator = {
+      dispose: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            order.push('workspace-dispose-started')
+            finishWorkspaceDispose = () => {
+              order.push('workspace-dispose-settled')
+              resolve()
+            }
+          }),
+      ),
+    }
+    const gitWorker = {
+      dispose: vi.fn(() => {
+        order.push('git-worker-disposed')
+        finishWorkspaceDispose?.()
+      }),
+    }
+
+    await shutdownWorkbenchOperations(
+      {
+        beginShutdown: () => {
+          order.push('ipc-shutdown')
+        },
+      },
+      {
+        closeAllWindows: () => {
+          order.push('windows-closed')
+        },
+      },
+      workspaceCoordinator,
+      gitWorker,
+    )
+
+    expect(order).toEqual([
+      'ipc-shutdown',
+      'windows-closed',
+      'workspace-dispose-started',
+      'git-worker-disposed',
+      'workspace-dispose-settled',
+    ])
   })
 })

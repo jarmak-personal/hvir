@@ -1,126 +1,37 @@
-import type { BrowserWindow } from 'electron'
+import { app, BrowserWindow } from 'electron'
 
-import type { GitWorkerProtocol, HostPath } from '../../shared'
 import type { ExtensionApplicationRuntime } from '../extensions/extension-application'
-import { dispatchWorkerHostCall } from '../git/worker-host-broker'
-import type { ProjectHost } from '../project-host'
-import type { RendererResourceScopes } from '../renderer-resource-scopes'
-import type { LiveSessionMetadataSources } from '../terminal/live-session-metadata'
-import { createWorkerClient, workerPath, type WorkerClient } from '../worker-host'
-import type { SmokeCleanup } from './cleanup'
-import type { SmokeFailureCheckpoint } from './failure-evidence.mts'
-import { verifyRendererAuthorityLifecycle } from './renderer-authority'
+import type { ProductionWorkbenchShutdownPort } from './bootstrap-contract'
+import { verifyRendererReadiness } from './renderer-readiness'
 
-export interface GitHostCallPause {
-  readonly reached: Promise<void>
-  readonly release: () => void
-}
-
-export interface SmokeGitHostCallGate {
-  readonly pauseNext: () => GitHostCallPause
-  readonly wrap: <T>(operation: () => Promise<T>) => Promise<T>
-  readonly release: () => void
-}
-
-/** Deterministic one-shot pause for a real git-worker host call during smoke teardown. */
-export function createSmokeGitHostCallGate(): SmokeGitHostCallGate {
-  let active:
-    { readonly hit: () => void; readonly releasePromise: Promise<void> } | undefined
-  let releasePending: (() => void) | undefined
-  return {
-    pauseNext() {
-      let hit: () => void = () => undefined
-      let release: () => void = () => undefined
-      const reached = new Promise<void>((resolve) => {
-        hit = resolve
-      })
-      const releasePromise = new Promise<void>((resolve) => {
-        release = resolve
-      })
-      active = { hit, releasePromise }
-      releasePending = release
-      return { reached, release }
-    },
-    async wrap<T>(operation: () => Promise<T>): Promise<T> {
-      if (active) {
-        const pause = active
-        active = undefined
-        pause.hit()
-        await pause.releasePromise
-      }
-      return operation()
-    },
-    release() {
-      releasePending?.()
-    },
-  }
-}
-
-export function acquireSmokeGitWorker(
-  host: ProjectHost,
-  projectRoot: HostPath,
-  cleanup: SmokeCleanup,
-): {
-  readonly worker: WorkerClient<GitWorkerProtocol>
-  readonly gate: SmokeGitHostCallGate
-} {
-  const gate = createSmokeGitHostCallGate()
-  const worker = cleanup.acquire(
-    'Git worker',
-    () =>
-      createWorkerClient<GitWorkerProtocol>(
-        workerPath('git-worker.js'),
-        'hvir-git-smoke',
-        (call) =>
-          gate.wrap(() => dispatchWorkerHostCall(call, { host, root: projectRoot })),
-      ),
-    (client) => {
-      client.dispose()
-      gate.release()
-    },
-  )
-  return { worker, gate }
-}
+const EXTENSIONS_READY_TIMEOUT_MS = 10_000
+const EXTENSIONS_POLL_MS = 25
 
 /**
- * Exercise real renderer->preload->IPC router->git-worker and extension IPC paths
- * before teardown so normal failures remain visible while pending and late
- * shutdown requests settle cleanly without delaying exit.
+ * Drive Electron's real production app.quit() -> before-quit -> window-close ->
+ * will-quit -> ApplicationShutdownController -> WorkbenchRuntime.shutdown() path
+ * while Git refreshes and extension IPC requests are pending and fired on unload.
  */
-export async function verifyShutdownIpcLifecycle(options: {
-  readonly win: BrowserWindow
-  readonly root: HostPath
-  readonly host: ProjectHost
+export async function verifyProductionAppQuitShutdown(options: {
+  readonly startProductionWorkbench: () => Promise<ProductionWorkbenchShutdownPort>
   readonly extensions: ExtensionApplicationRuntime
-  readonly context: LiveSessionMetadataSources
-  readonly cleanup: SmokeCleanup
-  readonly pauseNextGitHostCall: () => GitHostCallPause
-}): Promise<string> {
-  const { win, root, host, extensions, context, cleanup, pauseNextGitHostCall } = options
-
-  await extensions.start(host, context, {
-    local: host,
-    hostById: (id) => (id === host.hostId ? host : undefined),
-    listHosts: () => [
-      {
-        hostId: host.hostId,
-        label: 'Local',
-        kind: 'local',
-        connectionState: host.connectionState,
-        watchTier: host.watchTier,
-      },
-    ],
-    materializeHost: (id) => {
-      if (id !== host.hostId) throw new Error('Unknown host')
-      return Promise.resolve(host)
-    },
-    onHostStateChange: (listener) => host.onConnectionState(listener),
-  })
-  cleanup.defer('extensions', () => extensions.dispose())
+}): Promise<void> {
+  const workbench = await options.startProductionWorkbench()
+  const win = BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed())
+  if (!win) {
+    throw new Error('Production workbench startup did not create a BrowserWindow')
+  }
+  if (win.webContents.isLoadingMainFrame()) {
+    await new Promise<void>((resolve) =>
+      win.webContents.once('did-finish-load', () => resolve()),
+    )
+  }
+  await verifyRendererReadiness(win)
+  await waitForExtensionsReady(options.extensions)
 
   const normalOutcome = (await win.webContents.executeJavaScript(`
     (async () => {
-      const root = ${JSON.stringify(root)};
+      const root = ${JSON.stringify(workbench.root)};
       const changes = await window.hvir.invoke('git:changes', { root });
       if (!changes || !Array.isArray(changes.workingTree)) {
         throw new Error('git:changes did not return a valid changes payload');
@@ -146,43 +57,43 @@ export async function verifyShutdownIpcLifecycle(options: {
     })()
   `)) as string
 
-  const pausedGit = pauseNextGitHostCall()
   await win.webContents.executeJavaScript(`
     (() => {
-      const root = ${JSON.stringify(root)};
-      const triggerLateRequests = () => {
+      const root = ${JSON.stringify(workbench.root)};
+      const triggerRequests = () => {
         void window.hvir.invoke('git:changes', { root }).catch(() => undefined);
+        void window.hvir.invoke('git:branches', { root }).catch(() => undefined);
+        void window.hvir.invoke('git:history', { root, limit: 20 }).catch(() => undefined);
         void window.hvir.invoke('extensions:context', undefined).catch(() => undefined);
         void window.hvir.invoke('extensions:demand', []).catch(() => undefined);
       };
-      window.addEventListener('pagehide', triggerLateRequests, { once: true });
-      window.addEventListener('unload', triggerLateRequests, { once: true });
-      void window.hvir.invoke('git:changes', { root }).catch(() => undefined);
-      void window.hvir.invoke('extensions:context', undefined).catch(() => undefined);
-      void window.hvir.invoke('extensions:demand', []).catch(() => undefined);
+      window.addEventListener('beforeunload', triggerRequests, { once: true });
+      window.addEventListener('pagehide', triggerRequests, { once: true });
+      window.addEventListener('unload', triggerRequests, { once: true });
+      triggerRequests();
     })()
   `)
-  await pausedGit.reached
+  void workbench.refreshWorkspace()?.catch(() => undefined)
 
-  return `${normalOutcome} · pending-git+extensions-armed`
+  app.once('quit', () => {
+    if (workbench.shutdownOutcome() === 'completed') {
+      console.log(
+        `[smoke] production app.quit shutdown OK (${normalOutcome} · pending+late-git+extensions)`,
+      )
+      console.log('HVIR_SMOKE_OK')
+    }
+  })
+  app.quit()
 }
 
-export async function runRendererAuthorityScenario(options: {
-  readonly win: BrowserWindow
-  readonly root: HostPath
-  readonly host: ProjectHost
-  readonly extensions: ExtensionApplicationRuntime
-  readonly context: LiveSessionMetadataSources
-  readonly cleanup: SmokeCleanup
-  readonly resources: RendererResourceScopes
-  readonly checkpoint: (checkpoint: SmokeFailureCheckpoint) => void
-  readonly pauseNextGitHostCall: () => GitHostCallPause
-}): Promise<string> {
-  const shutdownProbe = await verifyShutdownIpcLifecycle(options)
-  const result = await verifyRendererAuthorityLifecycle({
-    win: options.win,
-    resources: options.resources,
-    checkpoint: options.checkpoint,
-  })
-  return `${result} · ${shutdownProbe}`
+async function waitForExtensionsReady(
+  extensions: ExtensionApplicationRuntime,
+): Promise<void> {
+  const deadline = Date.now() + EXTENSIONS_READY_TIMEOUT_MS
+  while (!extensions.contributions) {
+    if (Date.now() > deadline) {
+      throw new Error('Production extensions runtime did not become ready before quit')
+    }
+    await new Promise((resolve) => setTimeout(resolve, EXTENSIONS_POLL_MS))
+  }
 }

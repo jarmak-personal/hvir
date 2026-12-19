@@ -34,7 +34,11 @@ import { RendererResourceScopes, type RendererOwner } from './renderer-resource-
 import { createRendererPresentationInstaller } from './renderer-presentation-resources'
 import { createElectronWindowManager } from './window/electron-window-manager'
 import { WorkbenchRuntime } from './workbench-runtime'
-import { attachApplicationShutdown } from './application-shutdown'
+import {
+  attachApplicationShutdown,
+  shutdownWorkbenchOperations,
+  suspendWorkbenchOperations,
+} from './application-shutdown'
 import { RuntimeDiagnostics } from './diagnostics/runtime-diagnostics'
 import { createDiagnosticReportCoordinator } from './diagnostics/diagnostic-report-coordinator'
 import { RendererEventPublisher } from './renderer-event-publisher'
@@ -56,21 +60,40 @@ import {
   type GitWorkerProtocol,
 } from '../shared'
 function createWorkbenchEntry(): void {
-  const runtime = new WorkbenchRuntime({
+  const runtime: WorkbenchRuntime = new WorkbenchRuntime({
     start: startup,
-    suspend: suspendWorkbenchSessions,
+    suspend: () =>
+      suspendWorkbenchOperations({
+        workspaceCoordinator,
+        projectRegistry,
+        rendererScopes,
+        ptySupervisor,
+        htmlPreviews: surfaces.htmlPreviews,
+        webPaneRoutes,
+        sshPrompter,
+        terminalSessionRegistry,
+        harnessProfileStore,
+        documentReview,
+        hostCatalog,
+      }),
     reopen: reopenWorkbench,
-    shutdown,
+    shutdown: () =>
+      shutdownWorkbenchOperations(
+        ipcRouter,
+        windowManager,
+        workspaceCoordinator,
+        gitWorker,
+      ),
   })
   const harnessProbeManager = runtime.own(
     'harness probe manager',
     new HarnessProbeManager(),
-    (probes) => probes.dispose(),
+    (p) => p.dispose(),
   )
   const rendererScopes = runtime.own(
     'renderer resource scopes',
     new RendererResourceScopes(),
-    (scopes) => scopes.dispose(),
+    (s) => s.dispose(),
   )
   const rendererEvents = new RendererEventPublisher(rendererScopes)
   const surfaces = installDocumentSurfaces(runtime, rendererScopes, rendererEvents)
@@ -89,7 +112,7 @@ function createWorkbenchEntry(): void {
   const gitMutationAuthorizations = runtime.own(
     'Git mutation authorizations',
     new GitMutationAuthorization(),
-    (authorizations) => authorizations.dispose(),
+    (a) => a.dispose(),
   )
   let echoWorker: WorkerClient<EchoWorkerProtocol> | null = null,
     gitWorker: WorkerClient<GitWorkerProtocol> | null = null,
@@ -423,16 +446,24 @@ function createWorkbenchEntry(): void {
   }
   function reopenWorkbench(): void {
     if (!projectRegistry || BrowserWindow.getAllWindows().length > 0) return
-    if (projectRegistry.active.host.connectionState === 'connected') {
+    if (projectRegistry.active.host.connectionState === 'connected')
       void workspaceCoordinator
         ?.replaceWatch(projectRegistry.active)
         .catch((error) => console.error('[workspace] watch reopen failed', error))
-    }
     createWindow()
   }
-  function projectRootArgument(): string | undefined {
-    const fromFlag = process.argv.find((arg) => arg.startsWith('--project-root='))
-    return fromFlag?.slice('--project-root='.length) || process.env.HVIR_PROJECT_ROOT
+  const projectRootArgument = (): string | undefined =>
+    process.argv.find((arg) => arg.startsWith('--project-root='))?.slice(15) ||
+    process.env.HVIR_PROJECT_ROOT
+  async function startProductionWorkbench() {
+    await runtime.start()
+    diagnostics.recordApplication('application-ready')
+    const { root, projectId } = projectRegistry!.active
+    return {
+      root,
+      refreshWorkspace: () => workspaceCoordinator?.refresh(projectId),
+      shutdownOutcome: () => shutdownController.outcome,
+    }
   }
   void app
     .whenReady()
@@ -444,6 +475,7 @@ function createWorkbenchEntry(): void {
           projectRoot: localPath(projectRootArgument() ?? process.cwd()),
           ...surfaces,
           createWindow,
+          startProductionWorkbench,
           harnessProbeManager,
           rendererResources: rendererScopes,
           diagnostics: diagnosticIpc,
@@ -454,11 +486,10 @@ function createWorkbenchEntry(): void {
           updateWebPaneFullPage: windowManager.updateWebPaneFullPage,
           openExternal: (url) => shell.openExternal(url),
         })
-        app.exit(code)
+        if (code !== null) app.exit(code)
         return
       }
-      await runtime.start()
-      diagnostics.recordApplication('application-ready')
+      await startProductionWorkbench()
     })
     .catch(async (error: unknown) => {
       diagnostics.recordApplication('application-startup-failed')
@@ -473,36 +504,5 @@ function createWorkbenchEntry(): void {
     if (__HVIR_SMOKE_BUILD__ && process.env['HVIR_SMOKE']) return
     void runtime.reopen().catch((error) => console.error('[window] reopen failed', error))
   })
-  async function suspendWorkbenchSessions(): Promise<void> {
-    await workspaceCoordinator?.stopWatch()
-    await workspaceCoordinator?.settle()
-    const roots =
-      projectRegistry
-        ?.state()
-        .projects.flatMap((project) =>
-          project.workspaces.map((workspace) => workspace.root),
-        ) ?? []
-    await Promise.all(roots.map((root) => rendererScopes.revokeWorkspace(root)))
-    ptySupervisor?.disposeSessions()
-    surfaces.htmlPreviews.clear()
-    await webPaneRoutes
-      .closeAll()
-      .catch((error) => console.error('[web-pane] suspend cleanup failed', error))
-    sshPrompter?.cancelAll()
-    await terminalSessionRegistry?.flush()
-    await harnessProfileStore?.flush()
-    await documentReview?.flush()
-    await hostCatalog?.disconnectSshHosts()
-  }
-  async function shutdown(): Promise<void> {
-    ipcRouter?.beginShutdown()
-    windowManager.closeAllWindows()
-    workspaceCoordinator?.stopPolling()
-    await workspaceCoordinator
-      ?.stopWatch()
-      .catch((error) => console.error('[shutdown] watcher cleanup failed', error))
-    gitWorker?.dispose()
-    await workspaceCoordinator?.settle()
-  }
 }
 createWorkbenchEntry()
