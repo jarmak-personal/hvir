@@ -236,7 +236,9 @@ describe('SSH downloads through the project-file coordinator', () => {
         expect(await readFile(join(directory, 'destination', 'file.txt'), 'utf8')).toBe(
           'remote bytes',
         )
-        expect(await readdir(join(directory, 'destination'))).toEqual(['file.txt'])
+        await vi.waitFor(async () => {
+          expect(await readdir(join(directory, 'destination'))).toEqual(['file.txt'])
+        })
       } else if (decision === 'skip') {
         expect(settled).toMatchObject({ status: 'skipped', effect: 'none' })
         expect(await readFile(join(directory, 'destination', 'file.txt'), 'utf8')).toBe(
@@ -282,7 +284,9 @@ describe('SSH downloads through the project-file coordinator', () => {
     expect(
       await readFile(join(directory, 'destination', 'tree', 'fresh.txt'), 'utf8'),
     ).toBe('fresh')
-    expect(await readdir(join(directory, 'destination'))).toEqual(['tree'])
+    await vi.waitFor(async () => {
+      expect(await readdir(join(directory, 'destination'))).toEqual(['tree'])
+    })
   })
 
   it('does nothing when the native picker is cancelled and releases capacity', async () => {

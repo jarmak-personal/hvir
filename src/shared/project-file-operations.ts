@@ -174,6 +174,9 @@ export type ProjectFileOperationStartResult =
       readonly reason: string
     }
 
+export type ProjectFileTransferStage =
+  'scanning' | 'transferring' | 'finalizing' | 'verifying'
+
 export interface ProjectFileOperationProgress {
   readonly workspaceRoot: HostPath
   readonly operationId: string
@@ -191,6 +194,7 @@ export interface ProjectFileOperationProgress {
     | 'completed'
   readonly completedItems: number
   readonly totalItems: number
+  readonly transferStage?: ProjectFileTransferStage
   readonly completedEntries?: number
   readonly totalEntries?: number
   readonly currentName?: string

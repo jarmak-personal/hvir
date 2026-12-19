@@ -350,6 +350,92 @@ describe('user-selected file transfers through coordinator (ADR-101)', () => {
       'existing-keep',
     )
     expect(await readFile(join(remoteBackingDir, 'fresh.txt'), 'utf8')).toBe('fresh')
+    await vi.waitFor(async () => {
+      expect(await readdir(remoteBackingDir)).toEqual(['dir', 'fresh.txt', 'keep.txt'])
+    })
+  })
+
+  it('settles replacement promptly without blocking on slow backup removal and releases workspace capacity', async () => {
+    const f = setup()
+    const incomingDir = join(localProjectDir, 'replace-dir')
+    const followUpFile = join(localProjectDir, 'followup.txt')
+    await mkdir(incomingDir)
+    await writeFile(join(incomingDir, 'new.txt'), 'new-content')
+    await writeFile(followUpFile, 'follow-up')
+    await mkdir(join(remoteBackingDir, 'replace-dir'))
+    await writeFile(join(remoteBackingDir, 'replace-dir', 'old.txt'), 'old-content')
+
+    let releaseBackupRemoval!: () => void
+    const backupRemovalGate = new Promise<void>((resolve) => {
+      releaseBackupRemoval = resolve
+    })
+    let backupRemovalStarted!: () => void
+    const backupStarted = new Promise<void>((resolve) => {
+      backupRemovalStarted = resolve
+    })
+    const originalRemoveFile = f.remoteHost.removeFile.bind(f.remoteHost)
+    f.remoteHost.removeFile = async (path, opts) => {
+      if (path.path.includes('.hvir-import-replace-')) {
+        backupRemovalStarted()
+        await backupRemovalGate
+      }
+      return originalRemoveFile(path, opts)
+    }
+
+    const grant = await f.coordinator.acquireDropped(owner, [incomingDir])
+    if (grant.outcome !== 'available') throw new Error('expected grant')
+    const run = await runOperation(
+      (publish) =>
+        f.coordinator.copyExternal({
+          owner,
+          workspaceRoot: f.remoteRoot,
+          destinationDirectory: f.remoteRoot,
+          grantId: grant.grant.grantId,
+          grantGeneration: grant.grant.generation,
+          publish,
+        }),
+      (event) => {
+        if (event.phase === 'awaiting-conflict' && event.conflict) {
+          f.coordinator.resolveConflict(
+            owner,
+            event.operationId,
+            event.generation,
+            event.conflict.conflictId,
+            'replace',
+          )
+        }
+      },
+    )
+
+    // Replacement settles immediately while backup removal is still gated!
+    expect(run.result.items).toMatchObject([
+      { status: 'completed', effect: 'copied-directory' },
+    ])
+    expect(await readdir(join(remoteBackingDir, 'replace-dir'))).toEqual(['new.txt'])
+    await backupStarted
+
+    // Workspace operation slot is already free for a follow-up upload!
+    const followUpGrant = await f.coordinator.acquireDropped(owner, [followUpFile])
+    if (followUpGrant.outcome !== 'available') throw new Error('expected grant')
+    const followUpRun = await runOperation((publish) =>
+      f.coordinator.copyExternal({
+        owner,
+        workspaceRoot: f.remoteRoot,
+        destinationDirectory: f.remoteRoot,
+        grantId: followUpGrant.grant.grantId,
+        grantGeneration: followUpGrant.grant.generation,
+        publish,
+      }),
+    )
+    expect(followUpRun.result.items).toMatchObject([
+      { status: 'completed', effect: 'copied-file' },
+    ])
+
+    // Unblock background cleanup and prove ProjectFileStagingCleanup removes the backup cleanly.
+    releaseBackupRemoval()
+    await vi.waitFor(async () => {
+      expect(await readdir(remoteBackingDir)).toEqual(['followup.txt', 'replace-dir'])
+    })
   })
 
   it('preserves earlier completed batch items when the user cancels a later conflict', async () => {

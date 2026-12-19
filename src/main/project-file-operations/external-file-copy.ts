@@ -16,6 +16,7 @@ import {
   type ProjectFileCopyLimits,
   type VerifiedProjectCopyConflict,
   type VerifiedProjectCopyOutcome,
+  type VerifiedProjectCopyProgress,
   type VerifiedProjectCopySource,
 } from './verified-project-copy'
 
@@ -32,6 +33,7 @@ export interface ExternalFileGrantCopyOptions {
   readonly limits?: ProjectFileCopyLimits
   readonly createStagingId?: () => string
   readonly cleanupStaging: (host: ProjectHost, path: HostPath) => Promise<void>
+  readonly scheduleBackupCleanup?: (host: ProjectHost, path: HostPath) => void
   readonly resolveConflict?: (
     conflict: VerifiedProjectCopyConflict,
   ) => Promise<ProjectFileConflictDecision>
@@ -39,10 +41,7 @@ export interface ExternalFileGrantCopyOptions {
     completedItems: number,
     totalItems: number,
     currentName?: string,
-    entryProgress?: {
-      readonly completedEntries: number
-      readonly totalEntries: number
-    },
+    transferProgress?: VerifiedProjectCopyProgress,
   ) => void
 }
 
@@ -134,12 +133,20 @@ export async function copyExternalFileGrant(
               },
         createStagingId: options.createStagingId,
         cleanupStaging: (path) => options.cleanupStaging(options.destinationHost, path),
+        ...(options.scheduleBackupCleanup
+          ? {
+              scheduleBackupCleanup: (path: HostPath) =>
+                options.scheduleBackupCleanup!(options.destinationHost, path),
+            }
+          : {}),
         resolveConflict: options.resolveConflict,
-        onEntryProgress: (completedEntries, totalEntries) =>
-          options.onProgress(results.length, options.grant.items.length, item.name, {
-            completedEntries,
-            totalEntries,
-          }),
+        onProgress: (transferProgress) =>
+          options.onProgress(
+            results.length,
+            options.grant.items.length,
+            item.name,
+            transferProgress,
+          ),
       })
       acceptedEntries += copied.entryCount
       results.push(

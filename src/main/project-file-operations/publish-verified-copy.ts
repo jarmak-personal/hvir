@@ -39,7 +39,8 @@ export async function publishVerifiedCopy(options: {
     existingType: FileType,
   ) => Promise<ProjectFileConflictDecision>
   readonly onReplaceApproved?: () => void
-  readonly cleanupBackup: (path: HostPath) => Promise<void>
+  /** Hand off the displaced backup path to bounded async cleanup without blocking settlement. */
+  readonly scheduleBackupCleanup: (path: HostPath) => void
 }): Promise<PublishVerifiedCopyOutcome> {
   const transfer = requireTransfer(options.destinationHost)
 
@@ -138,7 +139,7 @@ export async function publishVerifiedCopy(options: {
     }
   }
 
-  await options.cleanupBackup(options.backup).catch(() => undefined)
+  options.scheduleBackupCleanup(options.backup)
   return { outcome: 'published' }
 }
 

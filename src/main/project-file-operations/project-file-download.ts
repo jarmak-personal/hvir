@@ -25,6 +25,7 @@ import type { ProjectFileOperationRuntime } from './project-file-operation-runti
 import type { ProjectFileStagingCleanup } from './staging-cleanup'
 import {
   copyVerifiedProjectEntry,
+  createThrottledTransferProgress,
   type ProjectFileCopyLimits,
 } from './verified-project-copy'
 
@@ -107,7 +108,22 @@ export async function startProjectFileDownload(options: {
       operation,
       async () => {
         const entryName = basenameHostPath(input.source)
-        let lastEntryProgressAt = 0
+        const reportTransferProgress = createThrottledTransferProgress((progress) =>
+          runtime.publish(operation, {
+            workspaceRoot: identity.workspaceRoot,
+            operationId: identity.operationId,
+            generation: identity.generation,
+            phase: operation.abort.signal.aborted ? 'cancelling' : 'downloading',
+            completedItems: 0,
+            totalItems: 1,
+            transferStage: progress.stage,
+            completedEntries: progress.completedEntries,
+            ...(progress.totalEntries !== undefined
+              ? { totalEntries: progress.totalEntries }
+              : {}),
+            currentName: entryName,
+          }),
+        )
         runtime.publish(operation, {
           workspaceRoot: identity.workspaceRoot,
           operationId: identity.operationId,
@@ -137,7 +153,7 @@ export async function startProjectFileDownload(options: {
           limits: options.limits,
           createStagingId: () => stagingId,
           cleanupStaging: (path) => reservation.cleanup(path),
-          cleanupBackup: (path) => reservation.cleanup(path),
+          scheduleBackupCleanup: (path) => reservation.scheduleCleanup(path),
           onReplaceApproved: () => destination.approveReplace(),
           resolveConflict: (conflict) =>
             runtime.awaitConflict(operation, conflict, {
@@ -145,25 +161,7 @@ export async function startProjectFileDownload(options: {
               completedItems: 0,
               totalItems: 1,
             }),
-          onEntryProgress: (completedEntries, totalEntries) => {
-            if (totalEntries <= 1) return
-            const now = Date.now()
-            if (completedEntries < totalEntries && now - lastEntryProgressAt < 100) {
-              return
-            }
-            lastEntryProgressAt = now
-            runtime.publish(operation, {
-              workspaceRoot: identity.workspaceRoot,
-              operationId: identity.operationId,
-              generation: identity.generation,
-              phase: operation.abort.signal.aborted ? 'cancelling' : 'downloading',
-              completedItems: 0,
-              totalItems: 1,
-              completedEntries,
-              totalEntries,
-              currentName: entryName,
-            })
-          },
+          onProgress: reportTransferProgress,
         })
         return {
           outcome: 'completed',

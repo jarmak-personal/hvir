@@ -311,9 +311,7 @@ export function FileCreateOverlays({
             {progressLabel(copyProgress.phase)} {copyProgress.completedItems} of{' '}
             {copyProgress.totalItems}
             {copyProgress.currentName ? ` · ${copyProgress.currentName}` : ''}
-            {copyProgress.totalEntries && copyProgress.totalEntries > 1
-              ? ` (${(copyProgress.completedEntries ?? 0).toLocaleString()} / ${copyProgress.totalEntries.toLocaleString()} entries)`
-              : ''}
+            {transferProgressSuffix(copyProgress)}
           </span>
           <button
             type="button"
@@ -328,6 +326,27 @@ export function FileCreateOverlays({
     </>,
     document.body,
   )
+}
+
+function transferProgressSuffix(
+  progress: NonNullable<FileCreateActionsController['copyProgress']>,
+): string {
+  const stage = progress.transferStage
+  const completed = progress.completedEntries ?? 0
+  const total = progress.totalEntries
+  if (stage && total && total > 1) {
+    return ` (${stage} · ${completed.toLocaleString()} / ${total.toLocaleString()} entries)`
+  }
+  if (stage === 'scanning' && completed > 1) {
+    return ` (scanning · ${completed.toLocaleString()} entries)`
+  }
+  if (stage === 'verifying' || stage === 'finalizing') {
+    return ` (${stage})`
+  }
+  if (total && total > 1) {
+    return ` (${completed.toLocaleString()} / ${total.toLocaleString()} entries)`
+  }
+  return ''
 }
 
 function progressLabel(

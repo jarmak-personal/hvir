@@ -8,6 +8,7 @@ import {
   type HostPath,
   type ProjectFileConflictDecision,
   type ProjectFileItemResult,
+  type ProjectFileTransferStage,
 } from '../../shared'
 import {
   isProjectPathExistsError,
@@ -20,12 +21,13 @@ import {
   type ProjectFileCopyLimits,
 } from './project-file-copy-limits'
 import {
-  manifestTree,
-  manifestsEqual,
+  digestManifestTree,
+  ManifestDigestBuilder,
   preflight,
   relativeHostPath,
   UnsupportedSourceError,
-  type ManifestRow,
+  VERIFIED_COPY_YIELD_INTERVAL,
+  yieldToEventLoop,
   type PlannedTree,
   type TreeReadPort,
 } from './verified-project-copy-manifest'
@@ -49,6 +51,12 @@ export interface VerifiedProjectCopyConflict {
   readonly existingType: FileType
 }
 
+export interface VerifiedProjectCopyProgress {
+  readonly stage: ProjectFileTransferStage
+  readonly completedEntries: number
+  readonly totalEntries?: number
+}
+
 export interface VerifiedProjectCopySource extends TreeReadPort {
   readonly root: HostPath
 }
@@ -61,7 +69,27 @@ export interface VerifiedProjectCopyOutcome {
 
 export interface VerifiedProjectCopyReceipt {
   readonly plan: PlannedTree
-  readonly manifest: readonly ManifestRow[]
+  readonly manifestDigest: string
+}
+
+/** Throttle sub-item transfer progress while always forwarding stage transitions and completion. */
+export function createThrottledTransferProgress(
+  publish: (progress: VerifiedProjectCopyProgress) => void,
+  intervalMs = 100,
+): (progress: VerifiedProjectCopyProgress) => void {
+  let lastStage: ProjectFileTransferStage | undefined
+  let lastAt = 0
+  return (progress) => {
+    const now = Date.now()
+    const stageChanged = progress.stage !== lastStage
+    const stageFinished =
+      progress.totalEntries !== undefined &&
+      progress.completedEntries >= progress.totalEntries
+    if (!stageChanged && !stageFinished && now - lastAt < intervalMs) return
+    lastStage = progress.stage
+    lastAt = now
+    publish(progress)
+  }
 }
 
 export async function copyVerifiedProjectEntry(options: {
@@ -78,12 +106,12 @@ export async function copyVerifiedProjectEntry(options: {
   readonly limits?: ProjectFileCopyLimits
   readonly createStagingId?: () => string
   readonly cleanupStaging: (path: HostPath) => Promise<void>
-  readonly cleanupBackup?: (path: HostPath) => Promise<void>
+  readonly scheduleBackupCleanup?: (path: HostPath) => void
   readonly resolveConflict?: (
     conflict: VerifiedProjectCopyConflict,
   ) => Promise<ProjectFileConflictDecision>
   readonly onReplaceApproved?: () => void
-  readonly onEntryProgress?: (completedEntries: number, totalEntries: number) => void
+  readonly onProgress?: (progress: VerifiedProjectCopyProgress) => void
 }): Promise<VerifiedProjectCopyOutcome> {
   const limits = options.limits ?? PROJECT_FILE_COPY_LIMITS
   const destination = joinHostPath(options.visibleDestinationDirectory, options.name)
@@ -147,6 +175,10 @@ export async function copyVerifiedProjectEntry(options: {
       options.source.root,
       options.signal,
       limits,
+      {
+        onProgress: (scannedEntries) =>
+          options.onProgress?.({ stage: 'scanning', completedEntries: scannedEntries }),
+      },
     )
     if (plan.entries[0]?.type !== options.sourceType) {
       throw new UnsupportedSourceError(
@@ -200,7 +232,7 @@ async function copyOne(
   let stagingCreated = false
   try {
     options.assertCurrent()
-    const expected = await stageTree(
+    const expectedDigest = await stageTree(
       options,
       options.source,
       options.source.root,
@@ -211,22 +243,36 @@ async function copyOne(
       },
     )
     options.assertCurrent()
-    const sourceManifest = await manifestTree(
+    const verifyTotal = plan.entries.length * 2
+    const sourceDigest = await digestManifestTree(
       options.source,
       options.source.root,
       options.signal,
       plan,
+      {
+        onEntry: (verified) =>
+          options.onProgress?.({
+            stage: 'verifying',
+            completedEntries: verified,
+            totalEntries: verifyTotal,
+          }),
+      },
     )
-    const destinationManifest = await manifestTree(
+    const destinationDigest = await digestManifestTree(
       destinationReadPort(options.destinationHost),
       staging,
       options.signal,
       plan,
+      {
+        onEntry: (verified) =>
+          options.onProgress?.({
+            stage: 'verifying',
+            completedEntries: plan.entries.length + verified,
+            totalEntries: verifyTotal,
+          }),
+      },
     )
-    if (
-      !manifestsEqual(expected, sourceManifest) ||
-      !manifestsEqual(expected, destinationManifest)
-    ) {
+    if (expectedDigest !== sourceDigest || expectedDigest !== destinationDigest) {
       throw new Error('The complete staged entry did not match its source')
     }
     const published = await publishVerifiedCopy({
@@ -250,7 +296,11 @@ async function copyOne(
             })
         : undefined,
       onReplaceApproved: options.onReplaceApproved,
-      cleanupBackup: options.cleanupBackup ?? options.cleanupStaging,
+      scheduleBackupCleanup:
+        options.scheduleBackupCleanup ??
+        ((path) => {
+          void options.cleanupStaging(path).catch(() => undefined)
+        }),
     })
     if (published.outcome === 'published') {
       stagingCreated = false
@@ -261,7 +311,7 @@ async function copyOne(
           status: 'completed',
           effect: options.sourceType === 'directory' ? 'copied-directory' : 'copied-file',
         },
-        receipt: { plan, manifest: expected },
+        receipt: { plan, manifestDigest: expectedDigest },
       }
     }
     if (stagingCreated) {
@@ -315,9 +365,9 @@ export async function verifyProjectCopyReceipt(options: {
   readonly destination: HostPath
   readonly signal: AbortSignal
 }): Promise<void> {
-  const [sourceManifest, destinationManifest] = await Promise.all([
-    readProjectCopySourceReceipt(options),
-    manifestTree(
+  const [sourceDigest, destinationDigest] = await Promise.all([
+    readProjectCopySourceDigest(options),
+    digestManifestTree(
       destinationReadPort(options.destinationHost),
       options.destination,
       options.signal,
@@ -325,8 +375,8 @@ export async function verifyProjectCopyReceipt(options: {
     ),
   ])
   if (
-    !manifestsEqual(options.receipt.manifest, sourceManifest) ||
-    !manifestsEqual(options.receipt.manifest, destinationManifest)
+    options.receipt.manifestDigest !== sourceDigest ||
+    options.receipt.manifestDigest !== destinationDigest
   ) {
     throw new Error('The source or published destination changed after copy')
   }
@@ -337,19 +387,17 @@ export async function verifyProjectCopySourceReceipt(options: {
   readonly source: VerifiedProjectCopySource
   readonly signal: AbortSignal
 }): Promise<void> {
-  if (
-    !manifestsEqual(options.receipt.manifest, await readProjectCopySourceReceipt(options))
-  ) {
+  if (options.receipt.manifestDigest !== (await readProjectCopySourceDigest(options))) {
     throw new Error('The source changed after copy')
   }
 }
 
-function readProjectCopySourceReceipt(options: {
+function readProjectCopySourceDigest(options: {
   readonly receipt: VerifiedProjectCopyReceipt
   readonly source: VerifiedProjectCopySource
   readonly signal: AbortSignal
-}): Promise<readonly ManifestRow[]> {
-  return manifestTree(
+}): Promise<string> {
+  return digestManifestTree(
     options.source,
     options.source.root,
     options.signal,
@@ -377,9 +425,11 @@ async function stageTree(
   stagingRoot: HostPath,
   plan: PlannedTree,
   created: () => void,
-): Promise<readonly ManifestRow[]> {
+): Promise<string> {
   const destinationTransfer = requireTransfer(options.destinationHost)
-  const rows: ManifestRow[] = []
+  const digest = new ManifestDigestBuilder()
+  let stagedEntries = 0
+  let directoryCount = 0
   const root = plan.entries[0]!
   if (root.type === 'directory') {
     await options.destinationHost.createDirectoryExclusive(stagingRoot, {
@@ -390,17 +440,27 @@ async function stageTree(
   }
   for (const entry of plan.entries) {
     options.assertCurrent()
+    if (stagedEntries > 0 && stagedEntries % VERIFIED_COPY_YIELD_INTERVAL === 0) {
+      await yieldToEventLoop()
+      options.assertCurrent()
+    }
     const source = relativeHostPath(sourceRoot, entry.relativePath)
     const destination = relativeHostPath(stagingRoot, entry.relativePath)
     if (entry.type === 'directory') {
+      directoryCount += 1
       if (entry.relativePath) {
         await options.destinationHost.createDirectoryExclusive(destination, {
           mode: 0o755,
           signal: options.signal,
         })
       }
-      rows.push(entry)
-      options.onEntryProgress?.(rows.length, plan.entries.length)
+      digest.append(entry)
+      stagedEntries += 1
+      options.onProgress?.({
+        stage: 'transferring',
+        completedEntries: stagedEntries,
+        totalEntries: plan.entries.length,
+      })
       continue
     }
     let streamedBytes = 0
@@ -428,11 +488,23 @@ async function stageTree(
       mtimeSeconds: entry.mtimeSeconds,
       signal: options.signal,
     })
-    rows.push({ ...entry, sha256: hash.digest('hex') })
-    options.onEntryProgress?.(rows.length, plan.entries.length)
+    digest.append({ ...entry, sha256: hash.digest('hex') })
+    stagedEntries += 1
+    options.onProgress?.({
+      stage: 'transferring',
+      completedEntries: stagedEntries,
+      totalEntries: plan.entries.length,
+    })
   }
-  for (const entry of [...plan.entries].reverse()) {
+  let finalizedDirs = 0
+  for (let index = plan.entries.length - 1; index >= 0; index -= 1) {
+    const entry = plan.entries[index]!
     if (entry.type !== 'directory') continue
+    options.assertCurrent()
+    if (finalizedDirs > 0 && finalizedDirs % VERIFIED_COPY_YIELD_INTERVAL === 0) {
+      await yieldToEventLoop()
+      options.assertCurrent()
+    }
     await destinationTransfer.setMetadata(
       relativeHostPath(stagingRoot, entry.relativePath),
       {
@@ -441,8 +513,14 @@ async function stageTree(
         signal: options.signal,
       },
     )
+    finalizedDirs += 1
+    options.onProgress?.({
+      stage: 'finalizing',
+      completedEntries: finalizedDirs,
+      totalEntries: directoryCount,
+    })
   }
-  return rows
+  return digest.finish()
 }
 
 function requireTransfer(

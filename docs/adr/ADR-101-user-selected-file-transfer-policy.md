@@ -58,8 +58,10 @@ to the active `(owner, operationId, generation)` identity and asks the user to c
   `cancelled`, and preserves already-completed siblings.
 - **`Replace`** stages and verifies the incoming entry completely under a hidden
   `.hvir-import-*` sibling, moves the existing destination aside atomically to an exact hidden
-  `.hvir-import-replace-*` sibling, publishes the verified staged entry into place, and then
-  removes the backup tree cleanly rather than merging directories.
+  `.hvir-import-replace-*` sibling, publishes the verified staged entry into place, and hands
+  the exact backup path to the coordinator's bounded staging-cleanup owner
+  (`ProjectFileStagingCleanup`) for asynchronous removal rather than merging directories or
+  blocking settlement on recursive backup deletion.
 
 If publication fails after the existing destination has been moved aside, the coordinator
 immediately restores the backup. If restoration also fails, the backup is preserved untouched
@@ -79,9 +81,12 @@ destination is published, and unrelated selected batch siblings continue.
 
 Ordinary user-selected transfers (`copyExternal`, `moveExternal`, `download`) lift ADR-030's
 hard 4,096-entry, depth-32, and ten-minute wall-clock caps. Traversal runs iteratively off the
-render thread, file streaming stays sequential within bounded 64 KiB backpressure chunks and
-existing stream-concurrency limits, verification remains linear in entry count, and transfers
-emit bounded throttled progress while remaining cancellable and revocable at every stage.
+render thread with periodic event-loop yields, file streaming stays sequential within bounded
+64 KiB backpressure chunks and existing stream-concurrency limits, verification streams each
+entry into an incremental canonical SHA-256 manifest digest without duplicating full manifest
+arrays or calling synchronous whole-manifest `JSON.stringify`, and transfers emit throttled
+phase-labeled progress (`scanning`, `transferring`, `finalizing`, `verifying`) while remaining
+cancellable and revocable at every stage.
 
 The 256-entry top-level selection limit, 1 MiB clipboard payload bound, per-workspace and
 application active-operation bounds, and 256-path per-host staging-cleanup bound remain in

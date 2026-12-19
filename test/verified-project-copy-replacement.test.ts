@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   copyVerifiedProjectEntry,
   removeExactStagingTree,
   UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
   type VerifiedProjectCopyDestination,
+  type VerifiedProjectCopyProgress,
   type VerifiedProjectCopySource,
 } from '../src/main/project-file-operations'
 import { LocalHost } from '../src/main/project-host'
@@ -158,36 +159,111 @@ describe('verified project copy replacement, rollback, and unbounded entry count
       },
     }
 
-    let lastProgress: { completed: number; total: number } | undefined
-    const outcome = await copyVerifiedProjectEntry({
-      itemId: 'external:0',
-      name: 'wide-tree',
-      source,
-      sourceType: 'directory',
-      visibleDestinationDirectory: destinationDir,
-      canonicalDestinationDirectory: destinationDir,
-      destinationHost,
-      signal: new AbortController().signal,
-      assertCurrent: () => undefined,
-      revalidateDestinationDirectory: () => Promise.resolve(destinationDir),
-      limits: UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
-      createStagingId: () => 'wide-stage',
-      cleanupStaging: () => Promise.resolve(),
-      onEntryProgress: (completed, total) => {
-        lastProgress = { completed, total }
-      },
-    })
+    const stages = new Set<VerifiedProjectCopyProgress['stage']>()
+    const stageMax = new Map<
+      VerifiedProjectCopyProgress['stage'],
+      { completed: number; total?: number }
+    >()
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    let outcome
+    try {
+      outcome = await copyVerifiedProjectEntry({
+        itemId: 'external:0',
+        name: 'wide-tree',
+        source,
+        sourceType: 'directory',
+        visibleDestinationDirectory: destinationDir,
+        canonicalDestinationDirectory: destinationDir,
+        destinationHost,
+        signal: new AbortController().signal,
+        assertCurrent: () => undefined,
+        revalidateDestinationDirectory: () => Promise.resolve(destinationDir),
+        limits: UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
+        createStagingId: () => 'wide-stage',
+        cleanupStaging: () => Promise.resolve(),
+        onProgress: (progress) => {
+          stages.add(progress.stage)
+          stageMax.set(progress.stage, {
+            completed: progress.completedEntries,
+            total: progress.totalEntries,
+          })
+        },
+      })
+    } finally {
+      stringifySpy.mockRestore()
+    }
 
+    expect(stringifySpy).not.toHaveBeenCalled()
     expect(outcome.result).toMatchObject({
       status: 'completed',
       effect: 'copied-directory',
     })
     expect(outcome.entryCount).toBe(entryCount + 1)
     expect(maxReadStreams).toBe(1)
-    expect(lastProgress).toEqual({
+    expect([...stages]).toEqual(['scanning', 'transferring', 'finalizing', 'verifying'])
+    expect(stageMax.get('scanning')).toEqual({
+      completed: entryCount + 1,
+      total: undefined,
+    })
+    expect(stageMax.get('transferring')).toEqual({
       completed: entryCount + 1,
       total: entryCount + 1,
     })
+    expect(stageMax.get('finalizing')).toEqual({ completed: 1, total: 1 })
+    expect(stageMax.get('verifying')).toEqual({
+      completed: (entryCount + 1) * 2,
+      total: (entryCount + 1) * 2,
+    })
+  })
+
+  it('yields across verification batches and aborts promptly during verification', async () => {
+    const fileCount = 140
+    const sourceDir = join(directory, 'yield-source')
+    const destDir = join(directory, 'yield-dest')
+    await Promise.all([mkdir(sourceDir), mkdir(destDir)])
+    await Promise.all(
+      Array.from({ length: fileCount }, (_, index) =>
+        writeFile(join(sourceDir, `f-${index}.txt`), `body-${index}`),
+      ),
+    )
+
+    const controller = new AbortController()
+    let sawEventLoopTurnDuringVerify = false
+    let verifyStarted = false
+    const outcome = await copyVerifiedProjectEntry({
+      itemId: 'external:0',
+      name: 'yield-source',
+      source: {
+        root: localPath(sourceDir),
+        stat: (path) => localHost.stat(path),
+        readdir: (path) => localHost.readdir(path),
+        readFileChunks: (path, signal) =>
+          localHost.fileTransfer.readFileChunks(path, { signal }),
+      },
+      sourceType: 'directory',
+      visibleDestinationDirectory: localPath(destDir),
+      canonicalDestinationDirectory: localPath(destDir),
+      destinationHost: localHost,
+      signal: controller.signal,
+      assertCurrent: () => controller.signal.throwIfAborted(),
+      revalidateDestinationDirectory: () => Promise.resolve(localPath(destDir)),
+      limits: UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
+      createStagingId: () => 'verify-cancel',
+      cleanupStaging: (path) => removeExactStagingTree(localHost, path),
+      onProgress: (progress) => {
+        if (progress.stage === 'verifying' && !verifyStarted) {
+          verifyStarted = true
+          setImmediate(() => {
+            sawEventLoopTurnDuringVerify = true
+            controller.abort(new Error('cancelled during verification'))
+          })
+        }
+      },
+    })
+
+    expect(sawEventLoopTurnDuringVerify).toBe(true)
+    expect(outcome.result).toMatchObject({ status: 'cancelled', effect: 'none' })
+    expect(await readdir(destDir)).toEqual([])
   })
 
   it('prompts on race-time collision, restores on publish failure, and retains backup if restore fails', async () => {
@@ -237,7 +313,9 @@ describe('verified project copy replacement, rollback, and unbounded entry count
       effect: 'copied-file',
     })
     expect(await readFile(join(raceDir, 'raced.txt'), 'utf8')).toBe('incoming')
-    expect(await readdir(raceDir)).toEqual(['raced.txt'])
+    await vi.waitFor(async () => {
+      expect(await readdir(raceDir)).toEqual(['raced.txt'])
+    })
 
     // 2. Replacement Leg 2 failure restores the original entry from backup
     const rollbackOutcome = await copyVerifiedProjectEntry({

@@ -204,13 +204,30 @@ describe('FileConflictDialog through Files rail', () => {
         phase: 'downloading',
         completedItems: 0,
         totalItems: 1,
+        transferStage: 'transferring',
         completedEntries: 120,
         totalEntries: 5000,
         currentName: 'assets',
       })
       expect(document.querySelector('[role="dialog"]')).toBeNull()
       expect(document.querySelector('.file-copy-progress')?.textContent).toContain(
-        '120 / 5,000 entries',
+        'transferring · 120 / 5,000 entries',
+      )
+
+      await emit({
+        workspaceRoot: sshRoot,
+        operationId: 'op-1',
+        generation: 2,
+        phase: 'downloading',
+        completedItems: 0,
+        totalItems: 1,
+        transferStage: 'verifying',
+        completedEntries: 4000,
+        totalEntries: 10000,
+        currentName: 'assets',
+      })
+      expect(document.querySelector('.file-copy-progress')?.textContent).toContain(
+        'verifying · 4,000 / 10,000 entries',
       )
     },
   )
