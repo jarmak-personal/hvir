@@ -1,6 +1,7 @@
 import { joinHostPath, localPath } from '../../shared/host-path'
 import type { ProjectHost } from '../project-host/project-host'
 import type { BrowserWindow } from 'electron'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 
 /** Opt-in captures contain only the smoke's closed repository fixtures. */
 export async function capturePresentationVisuals(
@@ -53,22 +54,26 @@ export async function capturePresentationVisuals(
       `)
       for (const [name, file, ready] of surfaces) {
         await win.webContents.executeJavaScript(`
-          new Promise((resolve, reject) => {
-            const row = [...document.querySelectorAll('.file-row')].find(node =>
-              node.querySelector('.tree-file-name')?.textContent?.trim() === ${JSON.stringify(file)});
-            if (!row) return reject(new Error('Capture fixture absent'));
+          (async () => {
+            ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+            const row = await findVirtualTreeRow(
+              '.file-row',
+              (node) => node.querySelector('.tree-file-name')?.textContent?.trim() === ${JSON.stringify(file)},
+            );
+            if (!row) throw new Error('Capture fixture absent');
             row.click();
             const deadline = Date.now() + 10000;
-            const poll = () => {
+            for (;;) {
               const surface = document.querySelector(${JSON.stringify(ready)});
               const tab = document.querySelector('.viewer-tab.active .tab-name');
-              if (surface && tab?.textContent?.trim() === ${JSON.stringify(file)})
-                return requestAnimationFrame(() => requestAnimationFrame(resolve));
-              if (Date.now() > deadline) return reject(new Error('Capture surface not ready'));
-              setTimeout(poll, 25);
-            };
-            poll();
-          })
+              if (surface && tab?.textContent?.trim() === ${JSON.stringify(file)}) {
+                await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                return;
+              }
+              if (Date.now() > deadline) throw new Error('Capture surface not ready');
+              await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+          })()
         `)
         await host.writeFile(
           joinHostPath(localPath(output), `${name}-${appearance}.png`),

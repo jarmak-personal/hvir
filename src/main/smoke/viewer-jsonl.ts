@@ -1,6 +1,7 @@
 import type { BrowserWindow } from 'electron'
 import { dirnameHostPath, joinHostPath, type HostPath } from '../../shared'
 import type { ProjectHost } from '../project-host'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 
 /** Real ProjectHost read, JSON worker, lazy expansion, page replacement and mode remount. */
 export async function verifyJsonLines(
@@ -48,12 +49,15 @@ export async function verifyJsonLines(
             .find(node => node.getBoundingClientRect().bottom > top);
           return marker ? Number(marker.textContent.trim()) : null;
         };
-        const next = () => {
+        const next = async () => {
           if (stopped) return;
           try {
             if (stage === 'open') {
-              const file = [...document.querySelectorAll('.file-row')]
-                .find(node => node.getAttribute('title') === ${JSON.stringify(path.path)});
+              ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+              const file = await findVirtualTreeRow(
+                '.file-row',
+                (node) => node.getAttribute('title') === ${JSON.stringify(path.path)},
+              );
               if (file) { file.click(); stage = 'records'; }
             } else if (stage === 'records' && records().length === 100) {
               if (activeMode() !== 'rendered') throw new Error('JSONL did not default to rendered');
@@ -82,10 +86,10 @@ export async function verifyJsonLines(
               if (frameCount < 2) throw new Error('JSONL paint did not progress');
               clearTimeout(deadline); stopped = true; resolve(true); return;
             }
-            setTimeout(next, 25);
+            setTimeout(() => void next(), 25);
           } catch (error) { clearTimeout(deadline); stopped = true; reject(error); }
         };
-        next();
+        void next();
       })
     `)
     console.log(

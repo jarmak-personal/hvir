@@ -1,5 +1,7 @@
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,41 +11,62 @@ import {
 } from 'react'
 
 import {
-  containsHostPath,
+  dirnameHostPath,
   hostPath,
   hostPathEquals,
-  joinHostPath,
   type DirEntry,
   type FileType,
   type HostPath,
 } from '../../../shared'
-import { splitFileName } from './file-name'
 import type { DirectoryTreeRevealRequest } from './directory-tree-reveal'
-import { compareDirectoryEntries } from './directory-entry-sort'
-import { directoryEntriesEqual } from './git-ignore-refresh'
 import {
-  treeGitPathKey,
-  type TreeDirectoryGitDecoration,
-  type TreeFileGitDecoration,
-  type TreeGitDecorations,
-} from './git-status-decoration'
+  prepareDirectoryListingChunked,
+  prepareDirectoryListingSync,
+  SYNC_DIRECTORY_SORT_LIMIT,
+  type PreparedDirectoryListing,
+} from './directory-entry-sort'
+import {
+  applyDirectoryEntries,
+  applyDirectoryError,
+  applyIgnoredBatch,
+  applySymlinkResolution,
+  buildTreeMetrics,
+  closeDirectorySubtree,
+  collectUncheckedIgnoreBatches,
+  computeVirtualWindow,
+  createInitialTreeState,
+  DEFAULT_TREE_VIEWPORT_HEIGHT,
+  findPathFlatIndex,
+  markDirectoryLoading,
+  nextRevealStep,
+  openDirectoryState,
+  resetIgnoredCache,
+  resolveTreeKeyboardTarget,
+  sliceTreeRows,
+  TREE_OVERSCAN_ROWS,
+  TREE_ROW_HEIGHT,
+  treePathKey,
+  treeRowDomKey,
+  type DirectoryKey,
+  type DirectoryTreeRow,
+  type DirectoryTreeState,
+  type FileTreeRow,
+} from './directory-tree-model'
+import type { TreeGitDecorations } from './git-status-decoration'
+import {
+  DirectoryTreeRowView,
+  type DirectoryTreeDropTarget,
+  type DirectoryTreeEntryActions,
+} from './DirectoryTreeRow'
 import { PathCopyMenu } from '../path-copy/PathCopyMenu'
 import { usePathCopyMenu } from '../path-copy/use-path-copy-menu'
 
-export interface DirectoryTreeEntryActions {
-  readonly openFromPointer: (
-    event: MouseEvent<HTMLElement>,
-    target: HostPath,
-    label: string,
-    type: FileType,
-  ) => void
-  readonly openFromKeyboard: (
-    event: KeyboardEvent<HTMLElement>,
-    target: HostPath,
-    label: string,
-    type: FileType,
-  ) => boolean
-}
+export type {
+  DirectoryTreeDropTarget,
+  DirectoryTreeEntryActions,
+} from './DirectoryTreeRow'
+export { FileTreeName } from './DirectoryTreeRow'
+export type { DirectoryTreeRevealRequest } from './directory-tree-reveal'
 
 export interface DirectoryTreeProps {
   readonly root: HostPath
@@ -74,18 +97,35 @@ export interface DirectoryTreeProps {
   readonly onExpandedChange?: (path: HostPath, expanded: boolean) => void
 }
 
-export interface DirectoryTreeDropTarget {
-  readonly path: HostPath
-  readonly effect: 'copy' | 'move'
+interface ViewportMetrics {
+  readonly visibleTop: number
+  readonly viewportHeight: number
 }
 
-export type { DirectoryTreeRevealRequest } from './directory-tree-reveal'
+interface ActiveLoadRecord {
+  readonly generation: number
+  readonly signature: string
+}
+
+interface ActiveIgnoreRecord {
+  readonly generation: number
+  readonly pending: Set<string>
+}
+
+interface ActiveSymlinkRecord {
+  readonly generation: number
+  readonly signature: string
+  readonly parentKey: DirectoryKey
+}
+
+const EMPTY_IGNORED: ReadonlySet<string> = new Set()
 
 /**
- * Lazy host-qualified tree presentation shared by the active Files rail and
- * the pre-project folder picker. Callers own transport, confinement, and what
- * selecting a node means; the tree owns expansion/loading/error behavior and
- * performs scrolling only for an explicit reveal request.
+ * Lazy, virtualized host-qualified tree presentation shared by the active Files
+ * rail and the pre-project folder picker. Callers own transport, confinement,
+ * and what selecting a node means; the tree bounds mounted rows and synchronous
+ * listing work, owns expansion/loading/error lifetimes, and scrolls only for
+ * keyboard navigation or an explicit reveal request.
  */
 export function DirectoryTree({
   root,
@@ -108,48 +148,618 @@ export function DirectoryTree({
   onPointerActivate,
   onExpandedChange,
 }: DirectoryTreeProps): ReactElement {
+  const stableRoot = useMemo(
+    () => hostPath(root.hostId, root.path),
+    [root.hostId, root.path],
+  )
+  const rootKey = treePathKey(stableRoot)
   const pathCopyMenu = usePathCopyMenu(pathCopyRoot)
-  const actions =
-    entryActions ??
-    (pathCopyRoot
-      ? {
-          openFromPointer: (
-            event: MouseEvent<HTMLElement>,
-            target: HostPath,
-            label: string,
-          ) => pathCopyMenu.openFromPointer(event, target, label),
-          openFromKeyboard: (
-            event: KeyboardEvent<HTMLElement>,
-            target: HostPath,
-            label: string,
-          ) => pathCopyMenu.openFromKeyboard(event, target, label),
-        }
-      : undefined)
+  const actions = useMemo<DirectoryTreeEntryActions | undefined>(
+    () =>
+      entryActions ??
+      (pathCopyRoot
+        ? {
+            openFromPointer: (
+              event: MouseEvent<HTMLElement>,
+              target: HostPath,
+              label: string,
+            ) => pathCopyMenu.openFromPointer(event, target, label),
+            openFromKeyboard: (
+              event: KeyboardEvent<HTMLElement>,
+              target: HostPath,
+              label: string,
+            ) => pathCopyMenu.openFromKeyboard(event, target, label),
+          }
+        : undefined),
+    [entryActions, pathCopyMenu, pathCopyRoot],
+  )
+
+  const [treeState, setTreeState] = useState<DirectoryTreeState>(() =>
+    createInitialTreeState(stableRoot, ignoredRefreshVersion),
+  )
+  const [viewport, setViewport] = useState<ViewportMetrics>({
+    visibleTop: 0,
+    viewportHeight: DEFAULT_TREE_VIEWPORT_HEIGHT,
+  })
+
+  const treeRef = useRef<HTMLDivElement>(null)
+  const lastRootRef = useRef(stableRoot)
+  const scrollContainerRef = useRef<HTMLElement | null>(null)
+  const rowElementsRef = useRef(new Map<string, HTMLButtonElement>())
+  const treeGenerationRef = useRef(1)
+  const nextOperationGenerationRef = useRef(1)
+  const activeLoadsRef = useRef(new Map<DirectoryKey, ActiveLoadRecord>())
+  const activeIgnoresRef = useRef(new Map<DirectoryKey, ActiveIgnoreRecord>())
+  const activeSymlinksRef = useRef(new Map<DirectoryKey, ActiveSymlinkRecord>())
+  const reportedExpandedRef = useRef(new Map<DirectoryKey, HostPath>())
+  const pendingFocusKeyRef = useRef<string | undefined>(undefined)
+  const satisfiedRevealRef = useRef<string | undefined>(undefined)
+  const loadFnVersionRef = useRef({ fn: loadEntries, version: 0 })
+  if (loadFnVersionRef.current.fn !== loadEntries) {
+    loadFnVersionRef.current = {
+      fn: loadEntries,
+      version: loadFnVersionRef.current.version + 1,
+    }
+  }
+  const resolveFnVersionRef = useRef({ fn: resolveEntry, version: 0 })
+  if (resolveFnVersionRef.current.fn !== resolveEntry) {
+    resolveFnVersionRef.current = {
+      fn: resolveEntry,
+      version: resolveFnVersionRef.current.version + 1,
+    }
+  }
+  const loadSignature = `${loadFnVersionRef.current.version}:${refreshVersion}`
+  const resolveSignature = `${resolveFnVersionRef.current.version}:${refreshVersion}`
+  const ignoredVersionRef = useRef(ignoredRefreshVersion)
+  const onExpandedChangeRef = useRef(onExpandedChange)
+  onExpandedChangeRef.current = onExpandedChange
+
+  const effectiveState = hostPathEquals(treeState.root, stableRoot)
+    ? treeState
+    : createInitialTreeState(stableRoot, ignoredRefreshVersion)
+
+  useEffect(() => {
+    if (hostPathEquals(lastRootRef.current, stableRoot)) return
+    lastRootRef.current = stableRoot
+    treeGenerationRef.current += 1
+    activeLoadsRef.current.clear()
+    activeIgnoresRef.current.clear()
+    activeSymlinksRef.current.clear()
+    pendingFocusKeyRef.current = undefined
+    satisfiedRevealRef.current = undefined
+    setTreeState(createInitialTreeState(stableRoot, ignoredRefreshVersion))
+    setViewport((prev) => (prev.visibleTop === 0 ? prev : { ...prev, visibleTop: 0 }))
+  }, [ignoredRefreshVersion, rootKey, stableRoot])
+
+  useEffect(() => {
+    const reported = reportedExpandedRef.current
+    const loads = activeLoadsRef.current
+    const ignores = activeIgnoresRef.current
+    const symlinks = activeSymlinksRef.current
+    return () => {
+      treeGenerationRef.current += 1
+      loads.clear()
+      ignores.clear()
+      symlinks.clear()
+      for (const path of reported.values()) onExpandedChangeRef.current?.(path, false)
+      reported.clear()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (ignoredVersionRef.current === ignoredRefreshVersion) return
+    ignoredVersionRef.current = ignoredRefreshVersion
+    activeIgnoresRef.current.clear()
+    setTreeState((prev) => resetIgnoredCache(prev, ignoredRefreshVersion))
+  }, [ignoredRefreshVersion])
+
+  useEffect(() => {
+    const reported = reportedExpandedRef.current
+    const currentlyOpen = new Map<DirectoryKey, HostPath>()
+    for (const [key, dirState] of effectiveState.directories) {
+      if (dirState.open) currentlyOpen.set(key, dirState.path)
+    }
+    for (const [key, path] of reported) {
+      if (!currentlyOpen.has(key)) {
+        onExpandedChange?.(path, false)
+        reported.delete(key)
+      }
+    }
+    for (const [key, path] of currentlyOpen) {
+      if (!reported.has(key)) {
+        onExpandedChange?.(path, true)
+        reported.set(key, path)
+      }
+    }
+  }, [effectiveState.directories, onExpandedChange])
+
+  useEffect(() => {
+    const activeLoads = activeLoadsRef.current
+    for (const key of activeLoads.keys()) {
+      if (!effectiveState.directories.get(key)?.open) activeLoads.delete(key)
+    }
+    const activeIgnores = activeIgnoresRef.current
+    for (const key of activeIgnores.keys()) {
+      if (!effectiveState.directories.get(key)?.open) activeIgnores.delete(key)
+    }
+    const activeSymlinks = activeSymlinksRef.current
+    for (const [key, record] of activeSymlinks) {
+      if (!effectiveState.directories.get(record.parentKey)?.open) {
+        activeSymlinks.delete(key)
+      }
+    }
+
+    const toLoad: {
+      readonly key: DirectoryKey
+      readonly path: HostPath
+      readonly generation: number
+      readonly previous?: PreparedDirectoryListing
+    }[] = []
+    for (const [key, dirState] of effectiveState.directories) {
+      if (!dirState.open) continue
+      if (activeLoads.get(key)?.signature === loadSignature) continue
+      const generation = ++nextOperationGenerationRef.current
+      activeLoads.set(key, { generation, signature: loadSignature })
+      toLoad.push({
+        key,
+        path: dirState.path,
+        generation,
+        previous: dirState.loadedOnce
+          ? {
+              entries: dirState.entries,
+              directoryLikeCount: dirState.directoryLikeCount,
+              dirOnlyEntries: dirState.dirOnlyEntries,
+            }
+          : undefined,
+      })
+    }
+    if (toLoad.length === 0) return
+
+    const treeGeneration = treeGenerationRef.current
+    setTreeState((prev) => {
+      let next = prev
+      for (const item of toLoad)
+        next = markDirectoryLoading(next, item.path, item.generation)
+      return next
+    })
+
+    for (const item of toLoad) {
+      const isCancelled = (): boolean =>
+        treeGenerationRef.current !== treeGeneration ||
+        activeLoadsRef.current.get(item.key)?.generation !== item.generation
+
+      void loadEntries(item.path).then(
+        (rawEntries) => {
+          if (isCancelled()) return
+          if (rawEntries.length <= SYNC_DIRECTORY_SORT_LIMIT) {
+            const prepared = prepareDirectoryListingSync(rawEntries)
+            if (isCancelled()) return
+            setTreeState((prev) =>
+              applyDirectoryEntries(prev, item.path, item.generation, prepared),
+            )
+            return
+          }
+          void prepareDirectoryListingChunked(rawEntries, {
+            isCancelled,
+            previous: item.previous,
+          }).then((prepared) => {
+            if (!prepared || isCancelled()) return
+            setTreeState((prev) =>
+              applyDirectoryEntries(prev, item.path, item.generation, prepared),
+            )
+          })
+        },
+        (reason: unknown) => {
+          if (isCancelled()) return
+          const message = reason instanceof Error ? reason.message : String(reason)
+          setTreeState((prev) =>
+            applyDirectoryError(prev, item.path, item.generation, message),
+          )
+        },
+      )
+    }
+  }, [effectiveState.directories, loadEntries, loadSignature])
+
+  const hasResolveEntry = Boolean(resolveEntry)
+  const metrics = useMemo(
+    () => buildTreeMetrics(effectiveState, showFiles, hasResolveEntry),
+    [effectiveState, hasResolveEntry, showFiles],
+  )
+  const windowRange = useMemo(
+    () =>
+      computeVirtualWindow(
+        metrics.totalRows,
+        viewport.visibleTop,
+        viewport.viewportHeight,
+        TREE_ROW_HEIGHT,
+        TREE_OVERSCAN_ROWS,
+      ),
+    [metrics.totalRows, viewport.viewportHeight, viewport.visibleTop],
+  )
+  const visibleRows = useMemo(
+    () =>
+      sliceTreeRows(effectiveState, metrics, {
+        rootLabel,
+        showFiles,
+        hasResolveEntry,
+        start: windowRange.start,
+        end: windowRange.end,
+      }),
+    [
+      effectiveState,
+      hasResolveEntry,
+      metrics,
+      rootLabel,
+      showFiles,
+      windowRange.end,
+      windowRange.start,
+    ],
+  )
+
+  useEffect(() => {
+    const treeElement = treeRef.current
+    if (!treeElement) return
+    const scrollContainer = findScrollContainer(treeElement)
+    scrollContainerRef.current = scrollContainer
+
+    const syncViewport = (): void => {
+      const measured = measureViewport(treeElement, scrollContainer)
+      if (measured.hidden) return
+      setViewport((current) =>
+        Math.abs(current.visibleTop - measured.visibleTop) < 1 &&
+        Math.abs(current.viewportHeight - measured.viewportHeight) < 1
+          ? current
+          : { visibleTop: measured.visibleTop, viewportHeight: measured.viewportHeight },
+      )
+    }
+
+    syncViewport()
+    const scrollTarget: EventTarget = scrollContainer ?? window
+    scrollTarget.addEventListener('scroll', syncViewport, { passive: true })
+    window.addEventListener('resize', syncViewport, { passive: true })
+
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(syncViewport)
+      observer.observe(treeElement)
+      if (scrollContainer && scrollContainer !== treeElement) {
+        observer.observe(scrollContainer)
+      }
+    }
+    return () => {
+      scrollTarget.removeEventListener('scroll', syncViewport)
+      window.removeEventListener('resize', syncViewport)
+      observer?.disconnect()
+    }
+  }, [rootKey])
+
+  const scrollFlatIndexIntoView = useCallback(
+    (flatIndex: number): void => {
+      const treeElement = treeRef.current
+      if (!treeElement) return
+      const scrollContainer =
+        scrollContainerRef.current ?? findScrollContainer(treeElement)
+      const measured = measureViewport(treeElement, scrollContainer)
+      const rowTop = flatIndex * TREE_ROW_HEIGHT
+      const rowBottom = rowTop + TREE_ROW_HEIGHT
+      const currentTop = measured.hidden ? viewport.visibleTop : measured.visibleTop
+      const currentHeight = measured.hidden
+        ? viewport.viewportHeight
+        : measured.viewportHeight
+
+      let nextVisibleTop = currentTop
+      if (rowTop < currentTop) nextVisibleTop = rowTop
+      else if (rowBottom > currentTop + currentHeight) {
+        nextVisibleTop = Math.max(0, rowBottom - currentHeight)
+      }
+      if (nextVisibleTop === currentTop) return
+
+      const delta = nextVisibleTop - currentTop
+      if (scrollContainer) {
+        scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + delta)
+      } else if (typeof window.scrollBy === 'function') {
+        window.scrollBy(0, delta)
+      }
+      setViewport((prev) => ({
+        visibleTop: nextVisibleTop,
+        viewportHeight: currentHeight || prev.viewportHeight,
+      }))
+    },
+    [viewport.viewportHeight, viewport.visibleTop],
+  )
+
+  const openDirectory = useCallback(
+    (path: HostPath): void => {
+      const loadGen = ++nextOperationGenerationRef.current
+      const ignoredGen = ++nextOperationGenerationRef.current
+      setTreeState((prev) =>
+        openDirectoryState(prev, path, ignoredRefreshVersion, loadGen, ignoredGen),
+      )
+    },
+    [ignoredRefreshVersion],
+  )
+
+  const closeDirectory = useCallback(
+    (path: HostPath): void => {
+      setTreeState((prev) => closeDirectorySubtree(prev, path, ignoredRefreshVersion))
+    },
+    [ignoredRefreshVersion],
+  )
+
+  const toggleDirectory = useCallback(
+    (path: HostPath, currentlyOpen: boolean, isSelected: boolean): void => {
+      if (onSelectDirectory) {
+        onSelectDirectory(path)
+        if (isSelected && currentlyOpen) closeDirectory(path)
+        else if (!currentlyOpen) openDirectory(path)
+      } else if (currentlyOpen) {
+        closeDirectory(path)
+      } else {
+        openDirectory(path)
+      }
+    },
+    [closeDirectory, onSelectDirectory, openDirectory],
+  )
+
+  const revealStep = useMemo(
+    () =>
+      revealRequest
+        ? nextRevealStep(effectiveState, revealRequest.path, showFiles, hasResolveEntry)
+        : undefined,
+    [effectiveState, hasResolveEntry, revealRequest, showFiles],
+  )
+
+  useEffect(() => {
+    if (!revealRequest || !revealStep) return
+    const revealKey = `${revealRequest.token}:${treePathKey(revealRequest.path)}`
+    if (satisfiedRevealRef.current === revealKey) return
+
+    if (revealStep.kind === 'open-directory') {
+      openDirectory(revealStep.path)
+      return
+    }
+    if (revealStep.kind !== 'ready') return
+
+    const flatIndex = findPathFlatIndex(
+      effectiveState,
+      metrics,
+      revealStep.targetPath,
+      showFiles,
+    )
+    if (flatIndex === undefined) return
+
+    scrollFlatIndexIntoView(flatIndex)
+    const rowElement = rowElementsRef.current.get(treeRowDomKey(revealStep.targetPath))
+    if (rowElement) {
+      rowElement.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      satisfiedRevealRef.current = revealKey
+    }
+  }, [
+    effectiveState,
+    metrics,
+    openDirectory,
+    revealRequest,
+    revealStep,
+    scrollFlatIndexIntoView,
+    showFiles,
+    visibleRows,
+  ])
+
+  useEffect(() => {
+    if (!resolveEntry) return
+    const activeSymlinks = activeSymlinksRef.current
+    const candidates: HostPath[] = []
+    for (const row of visibleRows) {
+      if (
+        (row.kind === 'file' && row.entryType === 'symlink') ||
+        (row.kind === 'directory' && row.linked)
+      ) {
+        candidates.push(row.path)
+      }
+    }
+    if (revealStep?.kind === 'resolve-symlink') candidates.push(revealStep.path)
+
+    const treeGeneration = treeGenerationRef.current
+    for (const candidate of candidates) {
+      const key = treePathKey(candidate)
+      if (activeSymlinks.get(key)?.signature === resolveSignature) continue
+      const generation = ++nextOperationGenerationRef.current
+      activeSymlinks.set(key, {
+        generation,
+        signature: resolveSignature,
+        parentKey: treePathKey(dirnameHostPath(candidate)),
+      })
+
+      const isCancelled = (): boolean =>
+        treeGenerationRef.current !== treeGeneration ||
+        activeSymlinksRef.current.get(key)?.generation !== generation
+
+      void resolveEntry(candidate).then(
+        (targetType) => {
+          if (isCancelled()) return
+          setTreeState((prev) =>
+            applySymlinkResolution(prev, candidate, refreshVersion, generation, {
+              ok: true,
+              targetType,
+            }),
+          )
+        },
+        (reason: unknown) => {
+          if (isCancelled()) return
+          setTreeState((prev) =>
+            applySymlinkResolution(prev, candidate, refreshVersion, generation, {
+              ok: false,
+              error: reason instanceof Error ? reason.message : String(reason),
+            }),
+          )
+        },
+      )
+    }
+  }, [refreshVersion, resolveEntry, resolveSignature, revealStep, visibleRows])
+
+  useEffect(() => {
+    if (!loadIgnoredEntries) {
+      activeIgnoresRef.current.clear()
+      return
+    }
+    const batches = collectUncheckedIgnoreBatches(
+      effectiveState,
+      visibleRows,
+      ignoredRefreshVersion,
+    )
+    if (batches.length === 0) return
+
+    const treeGeneration = treeGenerationRef.current
+    for (const batch of batches) {
+      let record = activeIgnoresRef.current.get(batch.directoryKey)
+      if (!record || record.generation !== batch.generation) {
+        record = { generation: batch.generation, pending: new Set() }
+        activeIgnoresRef.current.set(batch.directoryKey, record)
+      }
+      const namesToFetch = batch.names.filter((name) => !record.pending.has(name))
+      if (namesToFetch.length === 0) continue
+      for (const name of namesToFetch) record.pending.add(name)
+
+      const isCancelled = (): boolean =>
+        treeGenerationRef.current !== treeGeneration ||
+        activeIgnoresRef.current.get(batch.directoryKey)?.generation !== batch.generation
+
+      const clearPending = (): void => {
+        const current = activeIgnoresRef.current.get(batch.directoryKey)
+        if (current?.generation !== batch.generation) return
+        for (const name of namesToFetch) current.pending.delete(name)
+      }
+
+      void loadIgnoredEntries(batch.directory, namesToFetch).then(
+        (ignoredResult) => {
+          clearPending()
+          if (isCancelled()) return
+          setTreeState((prev) =>
+            applyIgnoredBatch(
+              prev,
+              batch.directory,
+              batch.generation,
+              namesToFetch,
+              ignoredResult,
+            ),
+          )
+        },
+        () => {
+          clearPending()
+          if (isCancelled()) return
+          setTreeState((prev) =>
+            applyIgnoredBatch(
+              prev,
+              batch.directory,
+              batch.generation,
+              namesToFetch,
+              EMPTY_IGNORED,
+            ),
+          )
+        },
+      )
+    }
+  }, [effectiveState, ignoredRefreshVersion, loadIgnoredEntries, visibleRows])
+
+  useLayoutEffect(() => {
+    const pendingKey = pendingFocusKeyRef.current
+    if (!pendingKey) return
+    const element = rowElementsRef.current.get(pendingKey)
+    if (!element) return
+    pendingFocusKeyRef.current = undefined
+    element.focus({ preventScroll: true })
+  }, [visibleRows])
+
+  const registerRowElement = useCallback(
+    (domKey: string, element: HTMLButtonElement | null): void => {
+      if (element) rowElementsRef.current.set(domKey, element)
+      else rowElementsRef.current.delete(domKey)
+    },
+    [],
+  )
+
+  const handleRowKeyDown = useCallback(
+    (
+      event: KeyboardEvent<HTMLButtonElement>,
+      row: DirectoryTreeRow | FileTreeRow,
+    ): void => {
+      const actionType: FileType =
+        row.kind === 'directory' ? (row.linked ? 'symlink' : 'dir') : row.entryType
+      if (actions?.openFromKeyboard(event, row.path, row.label, actionType)) return
+      const action = resolveTreeKeyboardTarget(effectiveState, metrics, row, event.key, {
+        rootLabel,
+        showFiles,
+        hasResolveEntry,
+      })
+      if (action.kind === 'none') return
+      event.preventDefault()
+      if (action.kind === 'expand') {
+        openDirectory(action.path)
+        return
+      }
+      if (action.kind === 'collapse') {
+        closeDirectory(action.path)
+        return
+      }
+      scrollFlatIndexIntoView(action.flatIndex)
+      const mounted = rowElementsRef.current.get(action.rowKey)
+      if (mounted) {
+        pendingFocusKeyRef.current = undefined
+        mounted.focus({ preventScroll: true })
+      } else {
+        pendingFocusKeyRef.current = action.rowKey
+      }
+    },
+    [
+      actions,
+      closeDirectory,
+      effectiveState,
+      hasResolveEntry,
+      metrics,
+      openDirectory,
+      rootLabel,
+      scrollFlatIndexIntoView,
+      showFiles,
+    ],
+  )
+
+  const topSpacerHeight = windowRange.start * TREE_ROW_HEIGHT
+  const bottomSpacerHeight =
+    Math.max(0, metrics.totalRows - windowRange.end) * TREE_ROW_HEIGHT
+
   return (
     <>
-      <div className="directory-tree" role="tree">
-        <DirectoryNode
-          path={root}
-          label={rootLabel}
-          depth={0}
-          initiallyOpen
-          loadEntries={loadEntries}
-          loadIgnoredEntries={loadIgnoredEntries}
-          resolveEntry={resolveEntry}
-          refreshVersion={refreshVersion}
-          ignoredRefreshVersion={ignoredRefreshVersion}
-          gitDecorations={gitDecorations}
-          selected={selected}
-          revealRequest={revealRequest}
-          showFiles={showFiles}
-          entryActions={actions}
-          isDraggable={isDraggable}
-          dropTarget={dropTarget}
-          onSelectDirectory={onSelectDirectory}
-          onOpenFile={onOpenFile}
-          onPointerActivate={onPointerActivate}
-          onExpandedChange={onExpandedChange}
-        />
+      <div ref={treeRef} className="directory-tree" role="tree">
+        {topSpacerHeight > 0 ? (
+          <div
+            className="tree-virtual-spacer"
+            aria-hidden="true"
+            style={{ height: topSpacerHeight }}
+          />
+        ) : null}
+        {visibleRows.map((row) => (
+          <DirectoryTreeRowView
+            key={row.key}
+            row={row}
+            selected={selected}
+            gitDecorations={gitDecorations}
+            dropTarget={dropTarget}
+            isDraggable={isDraggable}
+            actions={actions}
+            registerRowElement={registerRowElement}
+            toggleDirectory={toggleDirectory}
+            onOpenFile={onOpenFile}
+            onPointerActivate={onPointerActivate}
+            handleRowKeyDown={handleRowKeyDown}
+          />
+        ))}
+        {bottomSpacerHeight > 0 ? (
+          <div
+            className="tree-virtual-spacer"
+            aria-hidden="true"
+            style={{ height: bottomSpacerHeight }}
+          />
+        ) : null}
       </div>
       {pathCopyRoot && !entryActions ? (
         <PathCopyMenu workspaceRoot={pathCopyRoot} controller={pathCopyMenu} />
@@ -158,635 +768,81 @@ export function DirectoryTree({
   )
 }
 
-interface DirectoryNodeProps extends Omit<
-  DirectoryTreeProps,
-  'root' | 'rootLabel' | 'pathCopyRoot'
-> {
-  readonly path: HostPath
-  readonly label: string
-  readonly depth: number
-  readonly initiallyOpen?: boolean
-  readonly linked?: boolean
-  readonly gitIgnored?: boolean
-  readonly gitIgnoredRoot?: boolean
-  readonly pathTraversesSymlink?: boolean
-  readonly refreshVersion: number
-  readonly ignoredRefreshVersion: number
-  readonly showFiles: boolean
-}
-
-function DirectoryNode({
-  path,
-  label,
-  depth,
-  initiallyOpen = false,
-  linked = false,
-  gitIgnored = false,
-  gitIgnoredRoot = false,
-  pathTraversesSymlink = false,
-  loadEntries,
-  loadIgnoredEntries,
-  resolveEntry,
-  refreshVersion,
-  ignoredRefreshVersion,
-  gitDecorations,
-  selected,
-  revealRequest,
-  showFiles,
-  entryActions,
-  isDraggable,
-  dropTarget,
-  onSelectDirectory,
-  onOpenFile,
-  onPointerActivate,
-  onExpandedChange,
-}: DirectoryNodeProps): ReactElement {
-  const stablePath = useMemo(
-    () => hostPath(path.hostId, path.path),
-    [path.hostId, path.path],
-  )
-  const shouldReveal = Boolean(
-    revealRequest && containsHostPath(stablePath, revealRequest.path),
-  )
-  const [open, setOpen] = useState(initiallyOpen || shouldReveal)
-  const [entries, setEntries] = useState<readonly DirEntry[]>([])
-  const [ignoredNames, setIgnoredNames] = useState<ReadonlySet<string>>(new Set())
-  const [loading, setLoading] = useState(false)
-  const [loadedOnce, setLoadedOnce] = useState(false)
-  const [error, setError] = useState<string>()
-  const isSelected = Boolean(selected && hostPathEquals(selected, stablePath))
-  const isRevealTarget = Boolean(
-    revealRequest && hostPathEquals(revealRequest.path, stablePath),
-  )
-  const rowRef = useRef<HTMLButtonElement>(null)
-  const gitDecoration = gitDecorations?.directories.get(treeGitPathKey(stablePath))
-  const isDropTarget = Boolean(dropTarget && hostPathEquals(dropTarget.path, stablePath))
-  const entryNames = useMemo(() => entries.map((entry) => entry.name), [entries])
-
-  useEffect(() => {
-    if (shouldReveal) setOpen(true)
-  }, [shouldReveal])
-
-  useEffect(() => {
-    if (isSelected && isRevealTarget) {
-      rowRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+function findScrollContainer(element: HTMLElement): HTMLElement | null {
+  let current: HTMLElement | null = element
+  while (current) {
+    const overflowY = getComputedStyle(current).overflowY
+    if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
+      return current
     }
-  }, [isRevealTarget, isSelected, revealRequest?.token])
-
-  useEffect(() => {
-    onExpandedChange?.(stablePath, open)
-    return () => {
-      if (open) onExpandedChange?.(stablePath, false)
-    }
-  }, [onExpandedChange, open, stablePath])
-
-  useEffect(() => {
-    if (!open) return
-    let cancelled = false
-    setLoading(true)
-    void loadEntries(stablePath)
-      .then((nextEntries) => {
-        if (cancelled) return
-        const sortedEntries = [...nextEntries].sort(compareDirectoryEntries)
-        setEntries((current) =>
-          directoryEntriesEqual(current, sortedEntries) ? current : sortedEntries,
-        )
-        setError(undefined)
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled)
-          setError(reason instanceof Error ? reason.message : String(reason))
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false)
-          setLoadedOnce(true)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [loadEntries, open, refreshVersion, stablePath])
-
-  useEffect(() => {
-    if (!open) return
-    if (!loadIgnoredEntries || gitIgnored || entryNames.length === 0) {
-      setIgnoredNames((current) => (current.size === 0 ? current : new Set()))
-      return
-    }
-    let cancelled = false
-    void loadIgnoredEntries(stablePath, entryNames).then(
-      (nextIgnored) => {
-        if (!cancelled) setIgnoredNames(nextIgnored)
-      },
-      () => {
-        if (!cancelled) setIgnoredNames(new Set())
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [
-    entryNames,
-    gitIgnored,
-    ignoredRefreshVersion,
-    loadIgnoredEntries,
-    open,
-    stablePath,
-  ])
-
-  return (
-    <div className="tree-directory" role="none">
-      <button
-        ref={rowRef}
-        type="button"
-        role="treeitem"
-        aria-expanded={open}
-        aria-selected={isSelected}
-        data-file-host={stablePath.hostId}
-        data-file-path={stablePath.path}
-        data-file-type={linked ? 'symlink' : 'dir'}
-        data-project-file-unavailable={pathTraversesSymlink ? 'true' : undefined}
-        data-file-drop-target={isDropTarget ? dropTarget?.effect : undefined}
-        draggable={
-          !pathTraversesSymlink &&
-          (isDraggable?.(stablePath, linked ? 'symlink' : 'dir') ?? false)
-        }
-        className={
-          `tree-row directory-row${isSelected ? ' selected' : ''}${linked ? ' symlink-row' : ''}${gitIgnored ? ' gitignored' : ''}${gitDecoration ? ` git-status-${gitDecoration.tone}` : ''}${isDropTarget ? ' file-drop-target-row' : ''}` +
-          ' hvir-button hvir-row'
-        }
-        style={{ paddingLeft: 10 + depth * 14, zIndex: depth + 1 }}
-        onContextMenu={(event) =>
-          entryActions?.openFromPointer(
-            event,
-            stablePath,
-            label,
-            linked ? 'symlink' : 'dir',
-          )
-        }
-        onClick={(event) => {
-          if (onSelectDirectory) {
-            onSelectDirectory(stablePath)
-            setOpen((value) => (isSelected ? !value : true))
-          } else {
-            setOpen((value) => !value)
-          }
-          if (event.detail !== 0) onPointerActivate?.()
-        }}
-        onKeyDown={(event) => {
-          if (
-            entryActions?.openFromKeyboard(
-              event,
-              stablePath,
-              label,
-              linked ? 'symlink' : 'dir',
-            )
-          ) {
-            return
-          }
-          if (event.key === 'ArrowRight') {
-            event.preventDefault()
-            if (open) focusFirstTreeChild(event.currentTarget)
-            else setOpen(true)
-          } else if (event.key === 'ArrowLeft') {
-            event.preventDefault()
-            if (open) setOpen(false)
-            else focusParentTreeItem(event.currentTarget)
-          } else {
-            moveTreeFocus(event)
-          }
-        }}
-        title={`${
-          linked
-            ? `${stablePath.path} · symbolic link to directory (target confined to project)`
-            : stablePath.path
-        }${gitIgnored ? ' · Git ignored' : ''}`}
-      >
-        <TreeDepthGuides depth={depth} />
-        <span className="tree-chevron">{open ? '⌄' : '›'}</span>
-        {linked ? (
-          <span className="tree-symlink" aria-hidden="true">
-            ↗
-          </span>
-        ) : null}
-        <span className="tree-name">{label}</span>
-        {gitIgnoredRoot ? <span className="tree-gitignored">ignored</span> : null}
-        {gitDecoration ? <DirectoryGitStatus decoration={gitDecoration} /> : null}
-        {isDropTarget ? <TreeDropTargetMarker effect={dropTarget!.effect} /> : null}
-        {loading && !loadedOnce ? <span className="tree-loading">…</span> : null}
-      </button>
-      {open && error ? (
-        <div className="tree-error" style={{ paddingLeft: 24 + depth * 14 }}>
-          {error}
-        </div>
-      ) : null}
-      {open ? (
-        <div role="group">
-          {entries.flatMap((entry) => {
-            const child = joinHostPath(stablePath, entry.name)
-            const directlyIgnored = ignoredNames.has(entry.name)
-            const childGitIgnored = gitIgnored || directlyIgnored
-            const childGitIgnoredRoot = !gitIgnored && directlyIgnored
-            if (entry.type === 'dir') {
-              return [
-                <DirectoryNode
-                  key={`${child.hostId}:${child.path}`}
-                  path={child}
-                  label={entry.name}
-                  depth={depth + 1}
-                  gitIgnored={childGitIgnored}
-                  gitIgnoredRoot={childGitIgnoredRoot}
-                  pathTraversesSymlink={pathTraversesSymlink || linked}
-                  loadEntries={loadEntries}
-                  loadIgnoredEntries={loadIgnoredEntries}
-                  resolveEntry={resolveEntry}
-                  refreshVersion={refreshVersion}
-                  ignoredRefreshVersion={ignoredRefreshVersion}
-                  gitDecorations={gitDecorations}
-                  selected={selected}
-                  revealRequest={revealRequest}
-                  showFiles={showFiles}
-                  entryActions={entryActions}
-                  isDraggable={isDraggable}
-                  dropTarget={dropTarget}
-                  onSelectDirectory={onSelectDirectory}
-                  onOpenFile={onOpenFile}
-                  onPointerActivate={onPointerActivate}
-                  onExpandedChange={onExpandedChange}
-                />,
-              ]
-            }
-            if (entry.type === 'symlink') {
-              return [
-                <SymlinkNode
-                  key={`${child.hostId}:${child.path}`}
-                  path={child}
-                  label={entry.name}
-                  depth={depth + 1}
-                  gitIgnored={childGitIgnored}
-                  gitIgnoredRoot={childGitIgnoredRoot}
-                  pathTraversesSymlink={pathTraversesSymlink || linked}
-                  loadEntries={loadEntries}
-                  loadIgnoredEntries={loadIgnoredEntries}
-                  resolveEntry={resolveEntry}
-                  refreshVersion={refreshVersion}
-                  ignoredRefreshVersion={ignoredRefreshVersion}
-                  gitDecorations={gitDecorations}
-                  selected={selected}
-                  revealRequest={revealRequest}
-                  showFiles={showFiles}
-                  entryActions={entryActions}
-                  isDraggable={isDraggable}
-                  dropTarget={dropTarget}
-                  onSelectDirectory={onSelectDirectory}
-                  onOpenFile={onOpenFile}
-                  onPointerActivate={onPointerActivate}
-                  onExpandedChange={onExpandedChange}
-                />,
-              ]
-            }
-            if (!showFiles) return []
-            const fileSelected = Boolean(selected && hostPathEquals(selected, child))
-            const openable = entry.type === 'file'
-            const fileGitDecoration = gitDecorations?.files.get(treeGitPathKey(child))
-            return [
-              <button
-                type="button"
-                role="treeitem"
-                aria-selected={fileSelected}
-                data-file-host={child.hostId}
-                data-file-path={child.path}
-                data-file-type={entry.type}
-                data-project-file-unavailable={
-                  pathTraversesSymlink || linked ? 'true' : undefined
-                }
-                draggable={
-                  !(pathTraversesSymlink || linked) &&
-                  (isDraggable?.(child, entry.type) ?? false)
-                }
-                key={`${child.hostId}:${child.path}`}
-                className={
-                  `tree-row file-row${fileSelected ? ' selected' : ''}${childGitIgnored ? ' gitignored' : ''}${fileGitDecoration ? ` git-status-${fileGitDecoration.tone}` : ''}` +
-                  ' hvir-button hvir-row'
-                }
-                style={{ paddingLeft: 24 + (depth + 1) * 14 }}
-                onContextMenu={(event) =>
-                  entryActions?.openFromPointer(event, child, entry.name, entry.type)
-                }
-                onClick={(event) =>
-                  openable &&
-                  onOpenFile?.(child, false, event.detail === 0 ? 'keyboard' : 'pointer')
-                }
-                onDoubleClick={() => openable && onOpenFile?.(child, true, 'pointer')}
-                onKeyDown={(event) => {
-                  if (
-                    !entryActions?.openFromKeyboard(event, child, entry.name, entry.type)
-                  ) {
-                    handleLeafTreeKey(event)
-                  }
-                }}
-                aria-disabled={!openable}
-                title={`${child.path}${childGitIgnored ? ' · Git ignored' : ''}`}
-              >
-                <TreeDepthGuides depth={depth + 1} />
-                <FileTreeName name={entry.name} />
-                {fileGitDecoration ? (
-                  <FileGitStatus decoration={fileGitDecoration} />
-                ) : null}
-                {childGitIgnoredRoot ? (
-                  <span className="tree-gitignored">ignored</span>
-                ) : null}
-              </button>,
-            ]
-          })}
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
-function SymlinkNode({
-  path,
-  label,
-  depth,
-  gitIgnored = false,
-  gitIgnoredRoot = false,
-  pathTraversesSymlink = false,
-  loadEntries,
-  loadIgnoredEntries,
-  resolveEntry,
-  refreshVersion,
-  ignoredRefreshVersion,
-  gitDecorations,
-  selected,
-  revealRequest,
-  showFiles,
-  entryActions,
-  isDraggable,
-  dropTarget,
-  onSelectDirectory,
-  onOpenFile,
-  onPointerActivate,
-  onExpandedChange,
-}: DirectoryNodeProps): ReactElement | null {
-  const stablePath = useMemo(
-    () => hostPath(path.hostId, path.path),
-    [path.hostId, path.path],
-  )
-  const [targetType, setTargetType] = useState<FileType>()
-  const [error, setError] = useState<string>()
-
-  useEffect(() => {
-    if (!resolveEntry) return
-    let cancelled = false
-    void resolveEntry(stablePath).then(
-      (type) => {
-        if (!cancelled) {
-          setTargetType(type)
-          setError(undefined)
-        }
-      },
-      (reason: unknown) => {
-        if (!cancelled) {
-          setTargetType(undefined)
-          setError(reason instanceof Error ? reason.message : String(reason))
-        }
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [refreshVersion, resolveEntry, stablePath])
-
-  if (targetType === 'dir') {
-    return (
-      <DirectoryNode
-        path={stablePath}
-        label={label}
-        depth={depth}
-        gitIgnored={gitIgnored}
-        gitIgnoredRoot={gitIgnoredRoot}
-        pathTraversesSymlink={pathTraversesSymlink}
-        linked
-        loadEntries={loadEntries}
-        loadIgnoredEntries={loadIgnoredEntries}
-        resolveEntry={resolveEntry}
-        refreshVersion={refreshVersion}
-        ignoredRefreshVersion={ignoredRefreshVersion}
-        gitDecorations={gitDecorations}
-        selected={selected}
-        revealRequest={revealRequest}
-        showFiles={showFiles}
-        entryActions={entryActions}
-        isDraggable={isDraggable}
-        dropTarget={dropTarget}
-        onSelectDirectory={onSelectDirectory}
-        onOpenFile={onOpenFile}
-        onPointerActivate={onPointerActivate}
-        onExpandedChange={onExpandedChange}
-      />
-    )
+    current = current.parentElement
   }
-  if (targetType === 'file') {
-    if (!showFiles) return null
-    const fileSelected = Boolean(selected && hostPathEquals(selected, stablePath))
-    const fileGitDecoration = gitDecorations?.files.get(treeGitPathKey(stablePath))
-    return (
-      <button
-        type="button"
-        role="treeitem"
-        aria-selected={fileSelected}
-        data-file-host={stablePath.hostId}
-        data-file-path={stablePath.path}
-        data-file-type="symlink"
-        data-project-file-unavailable={pathTraversesSymlink ? 'true' : undefined}
-        draggable={
-          !pathTraversesSymlink && (isDraggable?.(stablePath, 'symlink') ?? false)
-        }
-        className={
-          `tree-row file-row symlink-row${fileSelected ? ' selected' : ''}${gitIgnored ? ' gitignored' : ''}${fileGitDecoration ? ` git-status-${fileGitDecoration.tone}` : ''}` +
-          ' hvir-button hvir-row'
-        }
-        style={{ paddingLeft: 24 + depth * 14 }}
-        onContextMenu={(event) =>
-          entryActions?.openFromPointer(event, stablePath, label, 'symlink')
-        }
-        onClick={(event) =>
-          onOpenFile?.(stablePath, false, event.detail === 0 ? 'keyboard' : 'pointer')
-        }
-        onDoubleClick={() => onOpenFile?.(stablePath, true, 'pointer')}
-        onKeyDown={(event) => {
-          if (!entryActions?.openFromKeyboard(event, stablePath, label, 'symlink')) {
-            handleLeafTreeKey(event)
-          }
-        }}
-        title={`${stablePath.path} · symbolic link to file (target confined to project)${gitIgnored ? ' · Git ignored' : ''}`}
-      >
-        <TreeDepthGuides depth={depth} />
-        <span className="tree-symlink" aria-hidden="true">
-          ↗
-        </span>
-        <FileTreeName name={label} />
-        {fileGitDecoration ? <FileGitStatus decoration={fileGitDecoration} /> : null}
-        {gitIgnoredRoot ? <span className="tree-gitignored">ignored</span> : null}
-      </button>
-    )
+  return null
+}
+
+function measureViewport(
+  treeElement: HTMLElement,
+  scrollContainer: HTMLElement | null,
+): {
+  readonly visibleTop: number
+  readonly viewportHeight: number
+  readonly hidden: boolean
+} {
+  if (
+    treeElement.closest('[hidden]') !== null ||
+    getComputedStyle(treeElement).display === 'none' ||
+    (scrollContainer && getComputedStyle(scrollContainer).display === 'none')
+  ) {
+    return { visibleTop: 0, viewportHeight: 0, hidden: true }
   }
-  if (!resolveEntry && !showFiles) return null
-  return (
-    <button
-      type="button"
-      role="treeitem"
-      aria-disabled="true"
-      data-file-host={stablePath.hostId}
-      data-file-path={stablePath.path}
-      data-file-type="symlink"
-      draggable={false}
-      className={
-        `tree-row file-row symlink-row${gitIgnored ? ' gitignored' : ''}` +
-        ' hvir-button hvir-row'
-      }
-      style={{ paddingLeft: 24 + depth * 14 }}
-      onContextMenu={(event) =>
-        entryActions?.openFromPointer(event, stablePath, label, 'symlink')
-      }
-      onKeyDown={(event) => {
-        if (!entryActions?.openFromKeyboard(event, stablePath, label, 'symlink')) {
-          handleLeafTreeKey(event)
-        }
-      }}
-      title={
-        error
-          ? `${stablePath.path} · ${error}${gitIgnored ? ' · Git ignored' : ''}`
-          : targetType
-            ? `${stablePath.path} · unsupported symbolic link target${gitIgnored ? ' · Git ignored' : ''}`
-            : `${stablePath.path} · resolving link…${gitIgnored ? ' · Git ignored' : ''}`
-      }
-    >
-      <TreeDepthGuides depth={depth} />
-      <span className="tree-symlink" aria-hidden="true">
-        ↗
-      </span>
-      <FileTreeName name={label} />
-      {gitIgnoredRoot ? <span className="tree-gitignored">ignored</span> : null}
-      {!error && !targetType ? <span className="tree-loading">…</span> : null}
-    </button>
-  )
-}
 
-function TreeDropTargetMarker({
-  effect,
-}: {
-  readonly effect: DirectoryTreeDropTarget['effect']
-}): ReactElement {
-  return (
-    <span className="tree-drop-target-marker">
-      <span aria-hidden="true">↳</span> {effect === 'move' ? 'Move here' : 'Copy here'}
-    </span>
-  )
-}
-
-function TreeDepthGuides({ depth }: { readonly depth: number }): ReactElement | null {
-  if (depth <= 0) return null
-  return (
-    <span className="tree-depth-guides" aria-hidden="true">
-      {Array.from({ length: depth }, (_, index) => (
-        <span className="tree-depth-guide" key={index} />
-      ))}
-    </span>
-  )
-}
-
-export function FileTreeName({ name }: { readonly name: string }): ReactElement {
-  const { stem, extension } = splitFileName(name)
-  return (
-    <span className="tree-name tree-file-name">
-      <span className="tree-file-stem">{stem}</span>
-      {extension ? <span className="tree-file-extension">{extension}</span> : null}
-    </span>
-  )
-}
-
-function FileGitStatus({
-  decoration,
-}: {
-  readonly decoration: TreeFileGitDecoration
-}): ReactElement {
-  return (
-    <span
-      className={`tree-git-status file ${decoration.tone}`}
-      aria-label={decoration.label}
-      title={decoration.label}
-    >
-      {decoration.marker}
-    </span>
-  )
-}
-
-function DirectoryGitStatus({
-  decoration,
-}: {
-  readonly decoration: TreeDirectoryGitDecoration
-}): ReactElement {
-  return (
-    <span
-      className={`tree-git-status directory ${decoration.tone}`}
-      aria-label={decoration.label}
-      title={decoration.label}
-    >
-      <span aria-hidden="true" />
-    </span>
-  )
-}
-
-function moveTreeFocus(event: KeyboardEvent<HTMLButtonElement>): void {
-  if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
-  const items = visibleTreeItems(event.currentTarget)
-  const current = items.indexOf(event.currentTarget)
-  if (current < 0 || items.length === 0) return
-  event.preventDefault()
-  const target =
-    event.key === 'Home'
-      ? items[0]
-      : event.key === 'End'
-        ? items.at(-1)
-        : items[current + (event.key === 'ArrowDown' ? 1 : -1)]
-  target?.focus()
-}
-
-function handleLeafTreeKey(event: KeyboardEvent<HTMLButtonElement>): void {
-  if (event.key === 'ArrowLeft') {
-    event.preventDefault()
-    focusParentTreeItem(event.currentTarget)
-    return
+  if (scrollContainer === treeElement) {
+    return {
+      visibleTop: Math.max(0, treeElement.scrollTop),
+      viewportHeight:
+        treeElement.clientHeight > 0
+          ? treeElement.clientHeight
+          : DEFAULT_TREE_VIEWPORT_HEIGHT,
+      hidden: false,
+    }
   }
-  moveTreeFocus(event)
-}
 
-function focusFirstTreeChild(current: HTMLButtonElement): void {
-  const directory = current.closest('.tree-directory')
-  if (!directory) return
-  const items = visibleTreeItems(current)
-  const next = items[items.indexOf(current) + 1]
-  if (next && directory.contains(next)) next.focus()
-}
+  if (scrollContainer) {
+    const containerRect = scrollContainer.getBoundingClientRect()
+    const treeRect = treeElement.getBoundingClientRect()
+    if (containerRect.height > 0) {
+      const visibleTop = Math.max(0, containerRect.top - treeRect.top)
+      const visibleBottom = Math.max(visibleTop, containerRect.bottom - treeRect.top)
+      return {
+        visibleTop,
+        viewportHeight: Math.max(TREE_ROW_HEIGHT, visibleBottom - visibleTop),
+        hidden: false,
+      }
+    }
+    return {
+      visibleTop: Math.max(0, scrollContainer.scrollTop),
+      viewportHeight: DEFAULT_TREE_VIEWPORT_HEIGHT,
+      hidden: false,
+    }
+  }
 
-function focusParentTreeItem(current: HTMLButtonElement): void {
-  const containingDirectory = current.closest('.tree-directory')
-  if (!containingDirectory) return
-  const parentDirectory = current.classList.contains('directory-row')
-    ? containingDirectory.parentElement?.closest('.tree-directory')
-    : containingDirectory
-  parentDirectory
-    ?.querySelector<HTMLButtonElement>(':scope > button[role="treeitem"]')
-    ?.focus()
-}
-
-function visibleTreeItems(current: HTMLButtonElement): readonly HTMLButtonElement[] {
-  const tree = current.closest('[role="tree"]')
-  if (!tree) return []
-  return [
-    ...tree.querySelectorAll<HTMLButtonElement>('button[role="treeitem"]:not(:disabled)'),
-  ].filter((item) => item.offsetParent !== null)
+  const treeRect = treeElement.getBoundingClientRect()
+  const windowHeight =
+    typeof window !== 'undefined' && window.innerHeight > 0
+      ? window.innerHeight
+      : DEFAULT_TREE_VIEWPORT_HEIGHT
+  if (treeRect.height > 0) {
+    const visibleTop = Math.max(0, -treeRect.top)
+    const visibleBottom = Math.max(visibleTop, windowHeight - treeRect.top)
+    return {
+      visibleTop,
+      viewportHeight: Math.max(TREE_ROW_HEIGHT, visibleBottom - visibleTop),
+      hidden: false,
+    }
+  }
+  return {
+    visibleTop: typeof window !== 'undefined' ? Math.max(0, window.scrollY) : 0,
+    viewportHeight: DEFAULT_TREE_VIEWPORT_HEIGHT,
+    hidden: false,
+  }
 }

@@ -46,8 +46,13 @@
   stroke-width: 1.4;
 }
 
-.files-panel .directory-tree > .tree-directory > .directory-row {
+.files-panel .directory-tree > .tree-directory.tree-root-directory > .directory-row {
   padding-right: 34px;
+}
+
+.tree-virtual-spacer {
+  flex: none;
+  pointer-events: none;
 }
 
 .filename-search {
@@ -392,6 +397,18 @@
   padding-bottom: 6px;
   color: var(--danger-text);
   font-size: calc(11px * var(--hvir-interface-scale));
+}
+
+.tree-error-row {
+  height: 25px;
+  padding-top: 0;
+  padding-right: 8px;
+  padding-bottom: 0;
+  overflow: hidden;
+  line-height: 25px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-sizing: border-box;
 }
 
 .tree-scope-notice {
