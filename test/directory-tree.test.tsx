@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DirectoryTree } from '../src/renderer/src/tree/DirectoryTree'
+import { TREE_ROW_HEIGHT } from '../src/renderer/src/tree/directory-tree-model'
 import {
   asHostId,
   hostPath,
@@ -325,6 +326,96 @@ describe('DirectoryTree wide directory responsiveness and lifecycle', () => {
     })
     expect(rowByPath('/repo-a/link')).toBeUndefined()
     expect(rowByPath('/repo-b/remote.ts')?.dataset.fileHost).toBe('ssh:remote')
+  })
+
+  it('constrains virtualized error rows to the fixed row height and preserves downstream row offsets and navigation', async () => {
+    const root = localPath('/repo')
+    const longError =
+      'Permission denied while opening /repo/restricted over ssh:prod — ' +
+      'ensure remote directory permissions allow listing this subtree and retry.'
+    const siblingFiles: readonly DirEntry[] = Array.from({ length: 200 }, (_, i) => ({
+      name: `item-${i}.ts`,
+      type: 'file',
+    }))
+
+    act(() => {
+      reactRoot.render(
+        <DirectoryTree
+          root={root}
+          rootLabel="repo"
+          loadEntries={(path) => {
+            if (path.path === '/repo') {
+              return Promise.resolve([
+                { name: 'restricted', type: 'dir' },
+                { name: 'siblings', type: 'dir' },
+              ])
+            }
+            if (path.path === '/repo/restricted') {
+              return Promise.reject(new Error(longError))
+            }
+            if (path.path === '/repo/siblings') {
+              return Promise.resolve(siblingFiles)
+            }
+            return Promise.resolve([])
+          }}
+        />,
+      )
+    })
+
+    await waitFor(() => rowByPath('/repo/restricted') !== undefined)
+    act(() => {
+      rowByPath('/repo/restricted')!.click()
+      rowByPath('/repo/siblings')!.click()
+    })
+
+    await waitFor(() => scrollBox.querySelector('.tree-error-row') !== null)
+    await waitFor(() => rowByPath('/repo/siblings/item-0.ts') !== undefined)
+
+    const errorRow = scrollBox.querySelector<HTMLDivElement>('.tree-error.tree-error-row')
+    expect(errorRow).not.toBeNull()
+    expect(errorRow?.textContent).toBe(longError)
+    expect(errorRow?.getAttribute('title')).toBe(longError)
+
+    // Keyboard ArrowDown from the failed directory skips the non-focusable error row
+    // directly to the next sibling directory.
+    const restrictedRow = rowByPath('/repo/restricted')!
+    restrictedRow.focus()
+    await act(async () => {
+      restrictedRow.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowDown',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      await Promise.resolve()
+    })
+    expect(document.activeElement).toBe(rowByPath('/repo/siblings'))
+
+    // Virtual height accounts for: root (1) + restricted (1) + error (1) + siblings (1) + 200 files = 204 rows.
+    // Scrolling near the end mounts the exact tail row and computes the expected top spacer offset.
+    await act(async () => {
+      rowByPath('/repo/siblings')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await waitFor(() => rowByPath('/repo/siblings/item-199.ts') !== undefined)
+    expect(document.activeElement).toBe(rowByPath('/repo/siblings/item-199.ts'))
+
+    const spacers = [
+      ...scrollBox.querySelectorAll<HTMLDivElement>('.tree-virtual-spacer'),
+    ]
+    expect(spacers.length).toBeGreaterThanOrEqual(1)
+    const totalSpacerHeight = spacers.reduce(
+      (sum, spacer) => sum + Number.parseInt(spacer.style.height, 10),
+      0,
+    )
+    const mountedCount = scrollBox.querySelectorAll(
+      '[role="treeitem"], .tree-error-row',
+    ).length
+    expect(totalSpacerHeight + mountedCount * TREE_ROW_HEIGHT).toBe(204 * TREE_ROW_HEIGHT)
   })
 })
 

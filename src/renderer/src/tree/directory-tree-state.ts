@@ -9,9 +9,16 @@ import {
   type FileType,
   type HostPath,
 } from '../../../shared'
-import { compareDirectoryEntryNames } from './directory-entry-sort'
+import {
+  compareDirectoryEntryNames,
+  countDirectoryLikePrefix,
+  extractDirOnlyEntriesSync,
+  type PreparedDirectoryListing,
+} from './directory-entry-sort'
 import { directoryEntriesEqual } from './git-ignore-refresh'
 import { treeGitPathKey } from './git-status-decoration'
+
+export { countDirectoryLikePrefix } from './directory-entry-sort'
 
 export type DirectoryKey = string
 
@@ -97,41 +104,11 @@ export function createInitialTreeState(
   }
 }
 
-export function countDirectoryLikePrefix(sortedEntries: readonly DirEntry[]): number {
-  let low = 0
-  let high = sortedEntries.length
-  while (low < high) {
-    const mid = (low + high) >>> 1
-    const type = sortedEntries[mid]!.type
-    if (type === 'dir' || type === 'symlink') low = mid + 1
-    else high = mid
-  }
-  return low
-}
-
 export function extractDirOnlyEntries(
   sortedEntries: readonly DirEntry[],
   directoryLikeCount: number,
 ): readonly DirEntry[] {
-  if (directoryLikeCount === 0) return EMPTY_ENTRIES
-  let allDirs = true
-  for (let index = 0; index < directoryLikeCount; index += 1) {
-    if (sortedEntries[index]!.type !== 'dir') {
-      allDirs = false
-      break
-    }
-  }
-  if (allDirs) {
-    return directoryLikeCount === sortedEntries.length
-      ? sortedEntries
-      : sortedEntries.slice(0, directoryLikeCount)
-  }
-  const result: DirEntry[] = []
-  for (let index = 0; index < directoryLikeCount; index += 1) {
-    const entry = sortedEntries[index]!
-    if (entry.type === 'dir') result.push(entry)
-  }
-  return result
+  return extractDirOnlyEntriesSync(sortedEntries, directoryLikeCount)
 }
 
 export function openDirectoryState(
@@ -229,20 +206,30 @@ export function applyDirectoryEntries(
   state: DirectoryTreeState,
   dirPath: HostPath,
   expectedGeneration: number,
-  sortedEntries: readonly DirEntry[],
+  listing: readonly DirEntry[] | PreparedDirectoryListing,
 ): DirectoryTreeState {
   const key = treePathKey(dirPath)
   const existing = state.directories.get(key)
   if (!existing?.open || existing.loadGeneration !== expectedGeneration) return state
 
-  const unchanged = directoryEntriesEqual(existing.entries, sortedEntries)
-  const entries = unchanged ? existing.entries : sortedEntries
+  const isPrepared = !Array.isArray(listing)
+  const nextEntries = isPrepared
+    ? (listing as PreparedDirectoryListing).entries
+    : (listing as readonly DirEntry[])
+  const unchanged = isPrepared
+    ? existing.entries === nextEntries
+    : directoryEntriesEqual(existing.entries, nextEntries)
+  const entries = unchanged ? existing.entries : nextEntries
   const directoryLikeCount = unchanged
     ? existing.directoryLikeCount
-    : countDirectoryLikePrefix(entries)
+    : isPrepared
+      ? (listing as PreparedDirectoryListing).directoryLikeCount
+      : countDirectoryLikePrefix(entries)
   const dirOnlyEntries = unchanged
     ? existing.dirOnlyEntries
-    : extractDirOnlyEntries(entries, directoryLikeCount)
+    : isPrepared
+      ? (listing as PreparedDirectoryListing).dirOnlyEntries
+      : extractDirOnlyEntriesSync(entries, directoryLikeCount)
 
   const nextDirs = new Map(state.directories)
   nextDirs.set(key, {

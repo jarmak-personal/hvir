@@ -75,7 +75,11 @@ export function DirectoryTreeRowView({
 }: DirectoryTreeRowViewProps): ReactElement {
   if (row.kind === 'error') {
     return (
-      <div className="tree-error" style={{ paddingLeft: 24 + row.depth * 14 }}>
+      <div
+        className="tree-error tree-error-row"
+        style={{ paddingLeft: 24 + row.depth * 14 }}
+        title={row.message}
+      >
         {row.message}
       </div>
     )

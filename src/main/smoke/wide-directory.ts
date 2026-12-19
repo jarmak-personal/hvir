@@ -1,6 +1,7 @@
 import type { BrowserWindow } from 'electron'
 
 import { dirnameHostPath, joinHostPath, type HostPath } from '../../shared'
+import { UI_RESPONSIVENESS_BUDGET } from '../../shared/ui-responsiveness-budget'
 import type { ProjectHost } from '../project-host'
 import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 
@@ -23,8 +24,8 @@ interface WideDirectoryEvidence {
  * Focused Electron evidence with 10,000 + 2,000 real files through the production
  * ProjectHost -> fs:readdir -> FileTree -> DirectoryTree path. Measures frame gaps
  * and input latency through listing application, scrolling, keyboard navigation,
- * multi-directory expansion, and collapse cleanup. Timing values are local evidence,
- * not a controlled-machine quantitative gate.
+ * multi-directory expansion, and collapse cleanup, and enforces the shared
+ * `UI_RESPONSIVENESS_BUDGET` on both frame-gap and input-latency distributions.
  */
 export async function verifyWideDirectoryResponsiveness(
   win: BrowserWindow,
@@ -291,9 +292,38 @@ export async function verifyWideDirectoryResponsiveness(
     const latencies = timing.inputs.map((received, index) =>
       Math.max(0, received - sent[index]!),
     )
-    const maxGapMs = Math.round(Math.max(...timing.gaps))
-    const maxLatencyMs = Math.round(Math.max(...latencies))
-    const summary = `10000+2000 entries · max-rows=${result.maxRows} · max-elements=${result.maxElements} · frame-gap-max=${maxGapMs}ms · input-latency-max=${maxLatencyMs}ms · samples=${latencies.length}`
+    const rawP99GapMs = percentile99(timing.gaps)
+    const rawMaxGapMs = Math.max(...timing.gaps)
+    const rawP99LatencyMs = percentile99(latencies)
+    const rawMaxLatencyMs = Math.max(...latencies)
+    const budgetViolations: string[] = []
+    if (rawP99GapMs >= UI_RESPONSIVENESS_BUDGET.responsivenessP99Ms) {
+      budgetViolations.push(
+        `frame-gap-p99=${Math.round(rawP99GapMs)}ms >= ${UI_RESPONSIVENESS_BUDGET.responsivenessP99Ms}ms`,
+      )
+    }
+    if (rawMaxGapMs >= UI_RESPONSIVENESS_BUDGET.responsivenessMaxMs) {
+      budgetViolations.push(
+        `frame-gap-max=${Math.round(rawMaxGapMs)}ms >= ${UI_RESPONSIVENESS_BUDGET.responsivenessMaxMs}ms`,
+      )
+    }
+    if (rawP99LatencyMs >= UI_RESPONSIVENESS_BUDGET.responsivenessP99Ms) {
+      budgetViolations.push(
+        `input-latency-p99=${Math.round(rawP99LatencyMs)}ms >= ${UI_RESPONSIVENESS_BUDGET.responsivenessP99Ms}ms`,
+      )
+    }
+    if (rawMaxLatencyMs >= UI_RESPONSIVENESS_BUDGET.responsivenessMaxMs) {
+      budgetViolations.push(
+        `input-latency-max=${Math.round(rawMaxLatencyMs)}ms >= ${UI_RESPONSIVENESS_BUDGET.responsivenessMaxMs}ms`,
+      )
+    }
+    if (budgetViolations.length > 0) {
+      throw new Error(
+        `Wide directory exceeded UI responsiveness budget: ${budgetViolations.join(', ')} (samples=${latencies.length}, frames=${timing.gaps.length})`,
+      )
+    }
+
+    const summary = `10000+2000 entries · max-rows=${result.maxRows} · max-elements=${result.maxElements} · frame-gap-p99=${Math.round(rawP99GapMs)}ms · frame-gap-max=${Math.round(rawMaxGapMs)}ms · input-latency-p99=${Math.round(rawP99LatencyMs)}ms · input-latency-max=${Math.round(rawMaxLatencyMs)}ms · samples=${latencies.length}`
     console.log(`[smoke] wide directory OK (${summary})`)
     return summary
   } finally {
@@ -342,4 +372,9 @@ async function populateStagedDirectories(
   if (result.code !== 0) {
     throw new Error(`Failed to stage wide directory fixtures: ${result.stderr}`)
   }
+}
+
+function percentile99(values: readonly number[]): number {
+  const sorted = [...values].sort((left, right) => left - right)
+  return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.99) - 1)]!
 }

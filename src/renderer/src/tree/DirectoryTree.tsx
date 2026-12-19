@@ -20,9 +20,10 @@ import {
 } from '../../../shared'
 import type { DirectoryTreeRevealRequest } from './directory-tree-reveal'
 import {
-  sortDirectoryEntriesChunked,
-  sortDirectoryEntriesSync,
+  prepareDirectoryListingChunked,
+  prepareDirectoryListingSync,
   SYNC_DIRECTORY_SORT_LIMIT,
+  type PreparedDirectoryListing,
 } from './directory-entry-sort'
 import {
   applyDirectoryEntries,
@@ -292,13 +293,25 @@ export function DirectoryTree({
       readonly key: DirectoryKey
       readonly path: HostPath
       readonly generation: number
+      readonly previous?: PreparedDirectoryListing
     }[] = []
     for (const [key, dirState] of effectiveState.directories) {
       if (!dirState.open) continue
       if (activeLoads.get(key)?.signature === loadSignature) continue
       const generation = ++nextOperationGenerationRef.current
       activeLoads.set(key, { generation, signature: loadSignature })
-      toLoad.push({ key, path: dirState.path, generation })
+      toLoad.push({
+        key,
+        path: dirState.path,
+        generation,
+        previous: dirState.loadedOnce
+          ? {
+              entries: dirState.entries,
+              directoryLikeCount: dirState.directoryLikeCount,
+              dirOnlyEntries: dirState.dirOnlyEntries,
+            }
+          : undefined,
+      })
     }
     if (toLoad.length === 0) return
 
@@ -319,17 +332,20 @@ export function DirectoryTree({
         (rawEntries) => {
           if (isCancelled()) return
           if (rawEntries.length <= SYNC_DIRECTORY_SORT_LIMIT) {
-            const sorted = sortDirectoryEntriesSync(rawEntries)
+            const prepared = prepareDirectoryListingSync(rawEntries)
             if (isCancelled()) return
             setTreeState((prev) =>
-              applyDirectoryEntries(prev, item.path, item.generation, sorted),
+              applyDirectoryEntries(prev, item.path, item.generation, prepared),
             )
             return
           }
-          void sortDirectoryEntriesChunked(rawEntries, { isCancelled }).then((sorted) => {
-            if (!sorted || isCancelled()) return
+          void prepareDirectoryListingChunked(rawEntries, {
+            isCancelled,
+            previous: item.previous,
+          }).then((prepared) => {
+            if (!prepared || isCancelled()) return
             setTreeState((prev) =>
-              applyDirectoryEntries(prev, item.path, item.generation, sorted),
+              applyDirectoryEntries(prev, item.path, item.generation, prepared),
             )
           })
         },

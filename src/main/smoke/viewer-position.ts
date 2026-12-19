@@ -9,6 +9,7 @@ import {
 import type { ProjectHost } from '../project-host'
 import type { SmokeFailureCheckpoint } from './failure-evidence.mts'
 import { focusSmokeWindow } from './window-focus'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 import { verifyViewerFind } from './viewer-find'
 import { verifyViewerWorkload } from './viewer-workload'
 import {
@@ -94,9 +95,10 @@ async function verifyDiffRefreshStability(
       window.__hvirDiffRefreshReady = false;
       window.__hvirDiffRefreshComplete = false;
       return (async () => {
+        ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
         const waitFor = async (test, message) => {
           for (;;) {
-            const value = test();
+            const value = await test();
             if (value) return value;
             await new Promise((painted) => requestAnimationFrame(painted));
           }
@@ -104,8 +106,10 @@ async function verifyDiffRefreshStability(
         const modeButton = (mode) => [...document.querySelectorAll('.mode-control button')]
           .find((node) => node.textContent?.trim() === mode);
         const file = await waitFor(
-          () => [...document.querySelectorAll('.file-row')]
-            .find((node) => node.getAttribute('title') === ${JSON.stringify(path.path)}),
+          () => findVirtualTreeRow(
+            '.file-row',
+            (node) => node.getAttribute('title') === ${JSON.stringify(path.path)}
+          ),
           'diff refresh fixture missing'
         );
         file.click();
@@ -329,14 +333,14 @@ export function verifyViewerPositions(
 ): Promise<string> {
   return win.webContents.executeJavaScript(`
     (async () => {
-      const waitFor = (test) => new Promise((resolve) => {
-        const poll = () => {
-          const value = test();
-          if (value) return resolve(value);
-          setTimeout(poll, 25);
-        };
-        poll();
-      });
+      ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+      const waitFor = async (test) => {
+        for (;;) {
+          const value = await test();
+          if (value) return value;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      };
       const modeButton = (mode) => [...document.querySelectorAll('.mode-control button')]
         .find((node) => node.textContent?.trim() === mode);
       const activeMode = () => document.querySelector('.mode-control button.active')
@@ -372,8 +376,10 @@ export function verifyViewerPositions(
       );
 
       const file = await waitFor(
-        () => [...document.querySelectorAll('.file-row')]
-          .find((node) => node.getAttribute('title') === ${JSON.stringify(path.path)}),
+        () => findVirtualTreeRow(
+          '.file-row',
+          (node) => node.getAttribute('title') === ${JSON.stringify(path.path)}
+        ),
         'viewer position fixture missing'
       );
       file.click();
@@ -510,8 +516,10 @@ export function verifyViewerPositions(
       let cleanLine;
       if (${JSON.stringify(includeEmptyDiff)}) {
         const cleanFile = await waitFor(
-          () => [...document.querySelectorAll('.file-row')]
-            .find((node) => node.getAttribute('title')?.endsWith('/package.json')),
+          () => findVirtualTreeRow(
+            '.file-row',
+            (node) => node.getAttribute('title')?.endsWith('/package.json')
+          ),
           'clean diff fixture missing'
         );
         cleanFile.click();
@@ -567,8 +575,10 @@ export function verifyViewerPositions(
       );
       secondary.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
       const secondaryFile = await waitFor(
-        () => [...document.querySelectorAll('.file-row')]
-          .find((node) => node.getAttribute('title')?.endsWith('/tsconfig.json')),
+        () => findVirtualTreeRow(
+          '.file-row',
+          (node) => node.getAttribute('title')?.endsWith('/tsconfig.json')
+        ),
         'secondary viewer fixture missing'
       );
       secondaryFile.click();
@@ -679,6 +689,7 @@ export function verifySourceDiffPosition(
 ): Promise<string> {
   return win.webContents.executeJavaScript(`
     (async () => {
+      ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
       const sourceSelector = '.source-shell .cm-scroller';
       const sourceGutter = '.cm-lineNumbers .cm-gutterElement';
       const diffSelector = '.cm-mergeView';
@@ -753,7 +764,7 @@ export function verifySourceDiffPosition(
         const deadline = Date.now() + 20_000;
         for (;;) {
           snapshot();
-          const value = test();
+          const value = await test();
           if (value) return value;
           if (Date.now() >= deadline) fail(message);
           await new Promise((painted) => requestAnimationFrame(painted));
@@ -784,8 +795,10 @@ export function verifySourceDiffPosition(
 
       phase = 'open-source';
       const file = await waitFor(
-        () => [...document.querySelectorAll('.file-row')]
-          .find((node) => node.getAttribute('title') === ${JSON.stringify(path.path)}),
+        () => findVirtualTreeRow(
+          '.file-row',
+          (node) => node.getAttribute('title') === ${JSON.stringify(path.path)}
+        ),
         'viewer position fixture missing'
       );
       file.click();
