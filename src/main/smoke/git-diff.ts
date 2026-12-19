@@ -1,20 +1,25 @@
 import type { BrowserWindow } from 'electron'
 
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
+
 /** Behavioral acceptance for the three user-visible Git diff bases. */
 export function verifyGitDiffBases(win: BrowserWindow): Promise<string> {
   return win.webContents.executeJavaScript(`
     (async () => {
+      ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
       const waitFor = async (test, message) => {
         for (;;) {
-          const value = test();
+          const value = await test();
           if (value) return value;
 
           await new Promise((painted) => requestAnimationFrame(painted));
         }
       };
       const file = await waitFor(
-        () => [...document.querySelectorAll('.file-row')]
-          .find((node) => node.getAttribute('title')?.endsWith('/package.json')),
+        () => findVirtualTreeRow(
+          '.file-row',
+          (node) => node.getAttribute('title')?.endsWith('/package.json')
+        ),
         'package.json missing'
       );
       file.click();

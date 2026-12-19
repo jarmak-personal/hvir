@@ -2,6 +2,7 @@ import type { BrowserWindow } from 'electron'
 import type { HostPath } from '../../shared'
 import type { ProjectHost } from '../project-host'
 import type { SmokeFailureCheckpoint } from './failure-evidence.mts'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 import { runViewerPositionOperation } from './viewer-position-operation'
 
 /** Exercise the intended document's real CodeMirror viewport across an external write. */
@@ -20,7 +21,7 @@ export async function verifyLiveReloadScroll(options: {
     const waitFor = async (test, condition) => {
       const deadline = Date.now() + 10000;
       while (Date.now() < deadline) {
-        const value = test();
+        const value = await test();
         if (value) return value;
         await new Promise(resolve => setTimeout(resolve, 25));
       }
@@ -44,8 +45,11 @@ export async function verifyLiveReloadScroll(options: {
         if (stale) { stale.querySelector('.tab-close')?.click(); return false; }
         return true;
       }, 'live-reload dirty fixture did not close');
-      const file = await waitFor(() => [...document.querySelectorAll('.file-row')]
-        .find(node => node.title === ${JSON.stringify(path.path)}), 'live-reload fixture missing');
+      ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+      const file = await waitFor(
+        () => findVirtualTreeRow('.file-row', (node) => node.title === ${JSON.stringify(path.path)}),
+        'live-reload fixture missing',
+      );
       file.click();
       await waitFor(leaf, 'live-reload document did not activate');
       await waitFor(() => {

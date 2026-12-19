@@ -1,4 +1,6 @@
 import { verifyRenderedResponsiveness } from './rendered-responsiveness'
+import { verifyWideDirectoryResponsiveness } from './wide-directory'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 import { verifyPresentationFeedback } from './presentation-feedback'
 import { focusSmokeWindow } from './window-focus'
 import {
@@ -93,139 +95,132 @@ export async function verifyViewerContent(options: {
     console.log(`[smoke] filename search OK (${filenameSearchStatus})`)
 
     const renderedFixture = (await win.webContents.executeJavaScript(`
-        new Promise((resolve, reject) => {
-          const findBySuffix = (suffix) => [...document.querySelectorAll('.tree-row')]
-            .find((node) => node.getAttribute('title')?.endsWith(suffix));
-          const openWhenReady = (suffix, next) => {
-            const node = findBySuffix(suffix);
-            if (node) {
-              const closedDirectory = node.classList.contains('directory-row') &&
-                node.querySelector('.tree-chevron')?.textContent?.trim() === '›';
-              if (!node.classList.contains('directory-row') || closedDirectory) node.click();
-              next();
-            }  else {
-              setTimeout(() => openWhenReady(suffix, next), 50);
+        (async () => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+          const openWhenReady = async (suffix) => {
+            for (;;) {
+              const node = await findVirtualTreeRow(
+                '.tree-row',
+                (candidate) => candidate.getAttribute('title')?.endsWith(suffix),
+              );
+              if (node) {
+                const closedDirectory = node.classList.contains('directory-row') &&
+                  node.querySelector('.tree-chevron')?.textContent?.trim() === '›';
+                if (!node.classList.contains('directory-row') || closedDirectory) node.click();
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 50));
             }
           };
-          openWhenReady('/test', () =>
-            openWhenReady('/test/fixtures', () =>
-              openWhenReady('/test/fixtures/rendered.md', () => {
-                const waitForRendered = () => {
-                  const tasks = document.querySelectorAll('.task-list-item-checkbox');
-                  const image = document.querySelector('img[alt="Repository image fixture"]');
-                  const toml = [...document.querySelectorAll('.markdown-body pre.shiki')]
-                    .find((node) => node.textContent?.includes('[language_catalog_fixture]'));
-                  const mermaidDiagrams = document.querySelectorAll('.mermaid-diagram svg');
-                  if (mermaidDiagrams.length === 1 &&
-                      document.querySelector('.markdown-body .shiki') &&
-                      toml?.querySelector('span') &&
-                      image?.getAttribute('src')?.startsWith('blob:') &&
-                      image.complete && image.naturalWidth > 0 &&
-                      tasks.length === 4 &&
-                      document.querySelectorAll('.task-list-item-checkbox:checked').length === 1) {
-                    if (document.querySelectorAll('.task-list-item-checkbox.inapplicable').length !== 1) {
-                      return reject(new Error('GitLab inapplicable task did not render'));
-                    }
-                    const renderedTab = [...document.querySelectorAll('.viewer-tab')]
-                      .find((node) => node.querySelector('.tab-name')?.textContent?.trim() === 'rendered.md');
-                    renderedTab?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-                    const body = document.querySelector('.markdown-body');
-                    body?.dispatchEvent(new Event('scroll', { bubbles: true }));
-                    if (document.querySelectorAll('.mermaid-diagram svg').length !== 1) {
-                      return reject(new Error('scroll destroyed the canonical Mermaid diagram'));
-                    }
-                    return openWhenReady('/test/fixtures/rendered-mmd.md', () => {
-                      const waitForMmd = () => {
-                        const activeTitle = document.querySelector('.viewer-tab.active .tab-name')?.textContent?.trim();
-                        if (activeTitle === 'rendered-mmd.md' &&
-                            document.querySelectorAll('.mermaid-diagram svg').length === 1) {
-                          return resolve('lazy TOML Shiki + canonical Mermaid + mmd alias + ProjectHost image + task lists + stable scroll');
-                        }
-                        setTimeout(waitForMmd, 50);
-                      };
-                      waitForMmd();
-                    });
-                  }
-
-                  setTimeout(waitForRendered, 50);
-                };
-                waitForRendered();
-              })
-            )
-          );
-        })
+          await openWhenReady('/test');
+          await openWhenReady('/test/fixtures');
+          await openWhenReady('/test/fixtures/rendered.md');
+          for (;;) {
+            const tasks = document.querySelectorAll('.task-list-item-checkbox');
+            const image = document.querySelector('img[alt="Repository image fixture"]');
+            const toml = [...document.querySelectorAll('.markdown-body pre.shiki')]
+              .find((node) => node.textContent?.includes('[language_catalog_fixture]'));
+            const mermaidDiagrams = document.querySelectorAll('.mermaid-diagram svg');
+            if (mermaidDiagrams.length === 1 &&
+                document.querySelector('.markdown-body .shiki') &&
+                toml?.querySelector('span') &&
+                image?.getAttribute('src')?.startsWith('blob:') &&
+                image.complete && image.naturalWidth > 0 &&
+                tasks.length === 4 &&
+                document.querySelectorAll('.task-list-item-checkbox:checked').length === 1) {
+              if (document.querySelectorAll('.task-list-item-checkbox.inapplicable').length !== 1) {
+                throw new Error('GitLab inapplicable task did not render');
+              }
+              const renderedTab = [...document.querySelectorAll('.viewer-tab')]
+                .find((node) => node.querySelector('.tab-name')?.textContent?.trim() === 'rendered.md');
+              renderedTab?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+              const body = document.querySelector('.markdown-body');
+              body?.dispatchEvent(new Event('scroll', { bubbles: true }));
+              if (document.querySelectorAll('.mermaid-diagram svg').length !== 1) {
+                throw new Error('scroll destroyed the canonical Mermaid diagram');
+              }
+              await openWhenReady('/test/fixtures/rendered-mmd.md');
+              for (;;) {
+                const activeTitle = document.querySelector('.viewer-tab.active .tab-name')?.textContent?.trim();
+                if (activeTitle === 'rendered-mmd.md' &&
+                    document.querySelectorAll('.mermaid-diagram svg').length === 1) {
+                  return 'lazy TOML Shiki + canonical Mermaid + mmd alias + ProjectHost image + task lists + stable scroll';
+                }
+                await new Promise((resolve) => setTimeout(resolve, 50));
+              }
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        })()
       `)) as string
     console.log(`[smoke] rendered Markdown fixture OK (${renderedFixture})`)
 
     const extendedSourceStatus = (await win.webContents.executeJavaScript(`
-        new Promise((resolve, reject) => {
+        (async () => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
           const fixtures = [
             { suffix: '/test/fixtures/Dockerfile.dev', name: 'Dockerfile.dev', language: 'docker' },
             { suffix: '/test/fixtures/highlight.toml', name: 'highlight.toml', language: 'toml' },
           ];
           const results = [];
-          const open = (index) => {
-            const fixture = fixtures[index];
-            if (!fixture) return resolve(results.join(' · '));
-            const row = [...document.querySelectorAll('.tree-row')]
-              .find((node) => node.getAttribute('title')?.endsWith(fixture.suffix));
-            if (!row) {
-              return setTimeout(() => open(index), 50);
+          for (const fixture of fixtures) {
+            let row;
+            while (!row) {
+              row = await findVirtualTreeRow(
+                '.tree-row',
+                (node) => node.getAttribute('title')?.endsWith(fixture.suffix),
+              );
+              if (!row) await new Promise((resolve) => setTimeout(resolve, 50));
             }
             row.click();
-            const waitForHighlight = () => {
+            for (;;) {
               const active = document.querySelector('.viewer-tab.active .tab-name')?.textContent?.trim();
               const status = document.querySelector('.source-meta')?.textContent || '';
               const colored = document.querySelector('.cm-content [style*="color"]');
               if (active === fixture.name && status.includes(fixture.language) && colored) {
                 results.push(fixture.name + ':' + fixture.language);
-                return open(index + 1);
+                break;
               }
-
-              setTimeout(waitForHighlight, 50);
-            };
-            waitForHighlight();
-          };
-          open(0);
-        })
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+          }
+          return results.join(' · ');
+        })()
       `)) as string
     console.log(`[smoke] lazy source grammar workers OK (${extendedSourceStatus})`)
 
     const richerViewerStatus = (await win.webContents.executeJavaScript(`
-        new Promise((resolve, reject) => {
-          const findBySuffix = (suffix) => [...document.querySelectorAll('.tree-row')]
-            .find((node) => node.getAttribute('title')?.endsWith(suffix));
-          const openWhenReady = (suffix, next) => {
-            const node = findBySuffix(suffix);
-            if (node) {
-              node.click();
-              next();
-            }  else {
-              setTimeout(() => openWhenReady(suffix, next), 50);
-            }
-          };
-          openWhenReady('/test/fixtures/rendered.csv', () => {
-            const waitForCsv = () => {
-              const cells = [...document.querySelectorAll('.csv-view td')]
-                .map((node) => node.textContent || '');
-              if (cells.includes('Ada Lovelace') && cells.includes('compiler pioneer')) {
-                openWhenReady('/test/fixtures/rendered-image.svg', () => {
-                  const waitForImage = () => {
-                    const image = document.querySelector('.image-view img');
-                    if (image?.getAttribute('src')?.startsWith('blob:') && image.complete) {
-                      return resolve('worker CSV table + repository image view');
-                    }
-                    setTimeout(waitForImage, 50);
-                  };
-                  waitForImage();
-                });
+        (async () => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+          const openWhenReady = async (suffix) => {
+            for (;;) {
+              const node = await findVirtualTreeRow(
+                '.tree-row',
+                (candidate) => candidate.getAttribute('title')?.endsWith(suffix),
+              );
+              if (node) {
+                node.click();
                 return;
               }
-              setTimeout(waitForCsv, 50);
-            };
-            waitForCsv();
-          });
-        })
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+          };
+          await openWhenReady('/test/fixtures/rendered.csv');
+          for (;;) {
+            const cells = [...document.querySelectorAll('.csv-view td')]
+              .map((node) => node.textContent || '');
+            if (cells.includes('Ada Lovelace') && cells.includes('compiler pioneer')) break;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          await openWhenReady('/test/fixtures/rendered-image.svg');
+          for (;;) {
+            const image = document.querySelector('.image-view img');
+            if (image?.getAttribute('src')?.startsWith('blob:') && image.complete) {
+              return 'worker CSV table + repository image view';
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        })()
       `)) as string
     console.log(`[smoke] richer rendered views OK (${richerViewerStatus})`)
     await verifyPresentationFeedback(win)
@@ -236,24 +231,28 @@ export async function verifyViewerContent(options: {
     await captureStatePresentationVisuals(win, host)
 
     const stablePngSource = (await win.webContents.executeJavaScript(`
-        new Promise((resolve, reject) => {
-          const findBySuffix = (suffix) => [...document.querySelectorAll('.tree-row')]
-            .find((node) => node.getAttribute('title')?.endsWith(suffix));
-          const openWhenReady = (suffix, next) => {
-            const node = findBySuffix(suffix);
-            if (node) {
-              const closedDirectory = node.classList.contains('directory-row') &&
-                node.querySelector('.tree-chevron')?.textContent?.trim() === '›';
-              if (!node.classList.contains('directory-row') || closedDirectory) node.click();
-              next();
-            }  else {
-              setTimeout(() => openWhenReady(suffix, next), 50);
+        (async () => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+          const openWhenReady = async (suffix) => {
+            for (;;) {
+              const node = await findVirtualTreeRow(
+                '.tree-row',
+                (candidate) => candidate.getAttribute('title')?.endsWith(suffix),
+              );
+              if (node) {
+                const closedDirectory = node.classList.contains('directory-row') &&
+                  node.querySelector('.tree-chevron')?.textContent?.trim() === '›';
+                if (!node.classList.contains('directory-row') || closedDirectory) node.click();
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 50));
             }
           };
-          openWhenReady('/build', () =>
-            openWhenReady('/build/icons-linux', () =>
-              openWhenReady('/build/icons-linux/64x64.png', () => {
-                const waitForImage = () => {
+          await openWhenReady('/build');
+          await openWhenReady('/build/icons-linux');
+          await openWhenReady('/build/icons-linux/64x64.png');
+          return await new Promise((resolve, reject) => {
+            const waitForImage = () => {
                   const image = document.querySelector('.image-view img');
                   const source = image?.getAttribute('src') || '';
                   const activeTitle = document.querySelector('.viewer-tab.active .tab-name')?.textContent?.trim();
@@ -285,6 +284,14 @@ export async function verifyViewerContent(options: {
                     if (!split) return reject(new Error('PNG stability split control missing'));
                     split.click();
                     let openedLiveReload = false;
+                    const scrollToBottom = () => {
+                      const scroller = document.querySelector('.files-panel .tree-scroll');
+                      if (scroller) {
+                        scroller.scrollTop = scroller.scrollHeight;
+                        scroller.dispatchEvent(new Event('scroll'));
+                      }
+                    };
+                    scrollToBottom();
                     const waitForLiveReload = () => {
                       const current = document.querySelector('.image-view img');
                       if (probe.changed || current !== image || current?.getAttribute('src') !== source) {
@@ -298,9 +305,15 @@ export async function verifyViewerContent(options: {
                         openedLiveReload = true;
                         return setTimeout(() => {
                           liveReloadFile.click();
+                          const scroller = document.querySelector('.files-panel .tree-scroll');
+                          if (scroller) {
+                            scroller.scrollTop = 0;
+                            scroller.dispatchEvent(new Event('scroll'));
+                          }
                           waitForLiveReload();
                         }, 50);
                       }
+                      if (!openedLiveReload) scrollToBottom();
                       const activePath = secondary?.querySelector('.viewer-tab.active .tab-main')
                         ?.getAttribute('title');
                       const sourceContent = secondary?.querySelector('.cm-content')?.textContent || '';
@@ -316,10 +329,8 @@ export async function verifyViewerContent(options: {
                   setTimeout(waitForImage, 50);
                 };
                 waitForImage();
-              })
-            )
-          );
-        })
+          });
+        })()
       `)) as string
     await host.writeFile(
       liveReloadPath,
@@ -406,83 +417,83 @@ export async function verifyViewerContent(options: {
     )
 
     const renderedLinkStatus = (await win.webContents.executeJavaScript(`
-        new Promise((resolve, reject) => {
+        (async () => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
           const link = (text) => [...document.querySelectorAll('.markdown-body a')]
             .find((node) => node.textContent?.trim() === text);
           let missingActivated = false;
           const renderedTab = [...document.querySelectorAll('.viewer-tab')]
             .find((node) => node.querySelector('.tab-name')?.textContent?.trim() === 'rendered.md');
           renderedTab?.querySelector('.tab-main')?.click();
-          const waitForYaml = () => {
-            const title = document.querySelector('.viewer-tab.active .tab-name')?.textContent || '';
-            const keys = [...document.querySelectorAll('.json-key')]
-              .map((node) => node.textContent || '');
-            const fixturesOpen = [...document.querySelectorAll('.directory-row')]
-              .some((node) => node.getAttribute('title')?.endsWith('/test/fixtures') &&
-                node.querySelector('.tree-chevron')?.textContent?.trim() === '⌄');
-            if (title.includes('rendered.yml') && keys.some((key) => key.includes('name')) && fixturesOpen) {
-              return resolve('internal tab · YAML tree · tree preserved · ' + location.protocol);
-            }
-
-            setTimeout(waitForYaml, 50);
-          };
-          const waitForContainedError = () => {
+          for (;;) {
             if (document.querySelector('.viewer-empty.error')) {
-              const renderedTab = [...document.querySelectorAll('.viewer-tab')]
+              const originalTab = [...document.querySelectorAll('.viewer-tab')]
                 .find((node) => node.querySelector('.tab-name')?.textContent?.trim() === 'rendered.md');
-              renderedTab?.querySelector('.tab-main')?.click();
-              const waitForOriginal = () => {
+              originalTab?.querySelector('.tab-main')?.click();
+              for (;;) {
                 const yaml = link('Open the YAML fixture');
                 if (yaml) {
                   yaml.click();
-                  return waitForYaml();
+                  break;
                 }
-                setTimeout(waitForOriginal, 50);
-              };
-              return waitForOriginal();
+                await new Promise((resolve) => setTimeout(resolve, 50));
+              }
+              break;
             }
             const missing = missingActivated ? undefined : link('Missing target');
             if (missing && !missingActivated) {
               missingActivated = true;
               missing.click();
-              return setTimeout(waitForContainedError, 50);
             }
-
-            setTimeout(waitForContainedError, 50);
-          };
-          waitForContainedError();
-        })
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          for (;;) {
+            const title = document.querySelector('.viewer-tab.active .tab-name')?.textContent || '';
+            const keys = [...document.querySelectorAll('.json-key')]
+              .map((node) => node.textContent || '');
+            const fixturesOpen = Boolean(
+              await findVirtualTreeRow(
+                '.directory-row',
+                (node) => node.getAttribute('title')?.endsWith('/test/fixtures') &&
+                  node.querySelector('.tree-chevron')?.textContent?.trim() === '⌄',
+              ),
+            );
+            if (title.includes('rendered.yml') && keys.some((key) => key.includes('name')) && fixturesOpen) {
+              return 'internal tab · YAML tree · tree preserved · ' + location.protocol;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        })()
       `)) as string
     console.log(`[smoke] rendered link routing + YAML OK (${renderedLinkStatus})`)
 
     const sandboxPolicy = (await win.webContents.executeJavaScript(`
-        new Promise((resolve, reject) => {
-          const findBySuffix = (suffix) => [...document.querySelectorAll('.tree-row')]
-            .find((node) => node.getAttribute('title')?.endsWith(suffix));
-          const openWhenReady = (suffix, next) => {
-            const node = findBySuffix(suffix);
-            if (node) {
-              const closedDirectory = node.classList.contains('directory-row') &&
-                node.querySelector('.tree-chevron')?.textContent?.trim() === '›';
-              if (!node.classList.contains('directory-row') || closedDirectory) node.click();
-              next();
-            }  else {
-              setTimeout(() => openWhenReady(suffix, next), 50);
+        (async () => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+          const openWhenReady = async (suffix) => {
+            for (;;) {
+              const node = await findVirtualTreeRow(
+                '.tree-row',
+                (candidate) => candidate.getAttribute('title')?.endsWith(suffix),
+              );
+              if (node) {
+                const closedDirectory = node.classList.contains('directory-row') &&
+                  node.querySelector('.tree-chevron')?.textContent?.trim() === '›';
+                if (!node.classList.contains('directory-row') || closedDirectory) node.click();
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 50));
             }
           };
-          openWhenReady('/test', () =>
-            openWhenReady('/test/fixtures', () =>
-              openWhenReady('/test/fixtures/html-sandbox-attack.html', () => {
-                const waitForFrame = () => {
-                  const frame = document.querySelector('.html-preview');
-                  if (frame) return resolve(frame.getAttribute('sandbox') || '');
-                  setTimeout(waitForFrame, 50);
-                };
-                waitForFrame();
-              })
-            )
-          );
-        })
+          await openWhenReady('/test');
+          await openWhenReady('/test/fixtures');
+          await openWhenReady('/test/fixtures/html-sandbox-attack.html');
+          for (;;) {
+            const frame = document.querySelector('.html-preview');
+            if (frame) return frame.getAttribute('sandbox') || '';
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        })()
       `)) as string
     if (sandboxPolicy !== 'allow-scripts') {
       throw new Error(`unsafe HTML sandbox policy: ${sandboxPolicy}`)
@@ -536,14 +547,18 @@ export async function verifyViewerContent(options: {
     console.log('[smoke] sandboxed HTML blocked node, navigation, and popups')
 
     const jsonStatus = (await win.webContents.executeJavaScript(`
-        new Promise((resolve, reject) => {
-          const open = () => {
-            const file = [...document.querySelectorAll('.file-row')]
-              .find((node) => node.getAttribute('title') === ${JSON.stringify(largeJsonPath.path)});
-            if (!file) {
-              return setTimeout(open, 50);
-            }
-            file.click();
+        (async () => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+          let file;
+          while (!file) {
+            file = await findVirtualTreeRow(
+              '.file-row',
+              (node) => node.getAttribute('title') === ${JSON.stringify(largeJsonPath.path)},
+            );
+            if (!file) await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          file.click();
+          return await new Promise((resolve, reject) => {
             const waitForTree = () => {
               const summary = document.querySelector('.json-tree summary')?.textContent || '';
               const renderedNodes = document.querySelectorAll('.json-tree details').length;
@@ -554,23 +569,26 @@ export async function verifyViewerContent(options: {
               setTimeout(waitForTree, 50);
             };
             waitForTree();
-          };
-          open();
-        })
+          });
+        })()
       `)) as string
     console.log(`[smoke] worker-backed lazy JSON OK (${jsonStatus})`)
     await verifyJsonLines(win, host, largeJsonPath)
 
     const largeFileStatus = (await win.webContents.executeJavaScript(`
-        new Promise((resolve, reject) => {
-          const open = () => {
-            const file = [...document.querySelectorAll('.file-row')]
-              .find((node) => node.getAttribute('title') === ${JSON.stringify(largeTextPath.path)});
-            if (!file) {
-              return setTimeout(open, 50);
-            }
-            const started = performance.now();
-            file.click();
+        (async () => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
+          let file;
+          while (!file) {
+            file = await findVirtualTreeRow(
+              '.file-row',
+              (node) => node.getAttribute('title') === ${JSON.stringify(largeTextPath.path)},
+            );
+            if (!file) await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          const started = performance.now();
+          file.click();
+          return await new Promise((resolve) => {
             requestAnimationFrame(() => {
               const firstFrameMs = Math.round(performance.now() - started);
               const waitForPreview = () => {
@@ -583,9 +601,8 @@ export async function verifyViewerContent(options: {
               };
               waitForPreview();
             });
-          };
-          open();
-        })
+          });
+        })()
       `)) as string
     console.log(`[smoke] bounded large-file view OK (${largeFileStatus})`)
 
@@ -647,8 +664,14 @@ export async function verifyViewerContent(options: {
       options.projectState.get().activeWorkspaceId,
       options.checkpoint,
     )
+    const wideDirectoryStatus = await verifyWideDirectoryResponsiveness(
+      win,
+      host,
+      dirnameHostPath(liveReloadPath),
+    )
     const result = [
       diffReadability,
+      wideDirectoryStatus,
       viewerStatus,
       filenameSearchStatus,
       bareNameStatus,

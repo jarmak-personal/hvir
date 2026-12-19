@@ -6,6 +6,7 @@ import type { ProjectHost } from '../project-host'
 import { verifyGitChangesLayout } from './git-changes-layout'
 import { verifyGitDiffBases } from './git-diff'
 import { verifyDirtyBranchSwitch } from './git-dirty-navigation'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 
 /** Exercise renderer and system-Git contracts without unrelated feature workflows. */
 export async function verifyGitWorkflow(options: {
@@ -135,6 +136,7 @@ export async function verifyGitWorkflow(options: {
 
     const blameStatus = (await win.webContents.executeJavaScript(`
         new Promise((resolve, reject) => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
           const button = (text) => [...document.querySelectorAll('button')]
             .find((node) => node.textContent?.trim() === text);
           button('Files')?.click();
@@ -169,12 +171,14 @@ export async function verifyGitWorkflow(options: {
             };
             waitForBlame();
           };
-          const openTracked = () => {
-            const tracked = [...document.querySelectorAll('.file-row')]
-              .find((node) => node.getAttribute('title')?.endsWith('/package-lock.json'));
+          const openTracked = async () => {
+            const tracked = await findVirtualTreeRow(
+              '.file-row',
+              (node) => node.getAttribute('title')?.endsWith('/package-lock.json')
+            );
             if (!tracked) {
 
-              return setTimeout(openTracked, 50);
+              return setTimeout(() => { void openTracked(); }, 50);
             }
             tracked.click();
             const activateTracked = () => {
@@ -188,37 +192,35 @@ export async function verifyGitWorkflow(options: {
             };
             activateTracked();
           };
-          openTracked();
+          void openTracked();
         })
       `)) as string
     console.log(`[smoke] lazy blame gutter OK (${blameStatus})`)
 
     const decorationsStatus = (await win.webContents.executeJavaScript(`
-        new Promise((resolve, reject) => {
+        (async () => {
+          ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
           [...document.querySelectorAll('button')]
             .find((candidate) => candidate.textContent?.trim().startsWith('Files'))
             ?.click();
-          const inspect = () => {
-            const rows = [...document.querySelectorAll('[aria-label="Files"] button[title]')];
-            const file = rows.find((candidate) =>
-              candidate.getAttribute('title') === ${JSON.stringify(untrackedPath.path)}
+          for (;;) {
+            const file = await findVirtualTreeRow(
+              '[aria-label="Files"] button[title]',
+              (candidate) => candidate.getAttribute('title') === ${JSON.stringify(untrackedPath.path)}
             );
-            const root = rows.find((candidate) =>
-              candidate.getAttribute('title') === ${JSON.stringify(root.path)}
+            const fileLabel = file?.querySelector('[aria-label="Git untracked"]')?.getAttribute('aria-label');
+            const rootRow = await findVirtualTreeRow(
+              '[aria-label="Files"] button[title]',
+              (candidate) => candidate.getAttribute('title') === ${JSON.stringify(root.path)}
             );
-            const fileStatus = file?.querySelector('[aria-label="Git untracked"]');
-            const rootStatus = root?.querySelector('[aria-label*="changed file"]');
-            if (fileStatus && rootStatus) {
-              return resolve(
-                fileStatus.getAttribute('aria-label') + ' · ' +
-                  rootStatus.getAttribute('aria-label')
-              );
+            const rootLabel = rootRow?.querySelector('[aria-label*="changed file"]')?.getAttribute('aria-label');
+            if (fileLabel && rootLabel) {
+              return fileLabel + ' · ' + rootLabel;
             }
 
-            setTimeout(inspect, 25);
-          };
-          inspect();
-        })
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+        })()
       `)) as string
     console.log(`[smoke] Files Git decorations OK (${decorationsStatus})`)
 
