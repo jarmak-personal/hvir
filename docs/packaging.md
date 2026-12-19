@@ -218,8 +218,10 @@ The `Release` workflow (`.github/workflows/release.yml`) is the publication path
    `inspect-packaged-runtime.mts`, `native-terminal/inspect-package.mts`).
 5. `publish` downloads the three packages, runs `npm run assemble:native-release` to generate
    `install.sh`, `SHA256SUMS`, `release-manifest.json`, `hvir-skillager-<version>.zip`, and
-   `THIRD_PARTY_NOTICES.md`, uploads everything into a draft GitHub Release first (so partial
-   uploads never go live), and publishes it as Latest unless `draft=true`.
+   `THIRD_PARTY_NOTICES.md`, creates the release tag at the exact prepared commit via the release
+   ref-write token (avoiding `GITHUB_TOKEN` 403s if `.github/workflows/` changes on `main` during
+   the build), uploads everything into a draft GitHub Release first using `--verify-tag` (so
+   partial uploads never go live), and publishes it as Latest unless `draft=true`.
 
 Full installed-package smoke scripts (`npm run smoke:linux:installed`, `npm run smoke:macos:installed`)
 remain available for local and native-terminal PR qualification without gating releases on Xvfb/CDP
