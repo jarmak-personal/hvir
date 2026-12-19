@@ -371,7 +371,9 @@ describe('Electron smoke process failure artifacts', () => {
         command: process.execPath,
         args: [
           '-e',
-          `process.stderr.write(${JSON.stringify(first)}); setImmediate(() => { process.stderr.write(${JSON.stringify(second)}); console.log('HVIR_SMOKE_OK') })`,
+          "process.stderr.write(process.argv[1] ?? ''); setImmediate(() => { process.stderr.write(process.argv[2] ?? ''); console.log('HVIR_SMOKE_OK') })",
+          first,
+          second,
         ],
         timeoutMs: 1_000,
       })
