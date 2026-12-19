@@ -379,6 +379,7 @@ jobs:
     needs: [prepare, build-linux, build-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment: native-release-signing
     permissions:
       contents: write
     steps:
@@ -428,9 +429,29 @@ jobs:
         env:
           DRAFT: ${{ inputs.draft }}
           GH_TOKEN: ${{ github.token }}
+          RELEASE_REF_WRITE_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN || secrets.IMMUTABLE_RELEASES_READ_TOKEN || github.token }}
           RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          remote_tag_sha=$(git ls-remote origin "refs/tags/$TAG^{}" | awk '{print $1}')
+          if [ -z "$remote_tag_sha" ]; then
+            remote_tag_sha=$(git ls-remote origin "refs/tags/$TAG" | awk '{print $1}')
+          fi
+          if [ -n "$remote_tag_sha" ] && [ "$remote_tag_sha" != "$RELEASE_SHA" ]; then
+            echo "::error::$TAG points at $remote_tag_sha, expected $RELEASE_SHA"
+            exit 1
+          fi
+          if [ -z "$remote_tag_sha" ]; then
+            GH_TOKEN="$RELEASE_REF_WRITE_TOKEN" gh api \
+              --method POST \
+              -H 'Accept: application/vnd.github+json' \
+              -H 'X-GitHub-Api-Version: 2022-11-28' \
+              "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$TAG" \
+              -f sha="$RELEASE_SHA" \
+              >/dev/null
+          fi
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
             if [ "$is_draft" != true ]; then
@@ -441,7 +462,7 @@ jobs:
           else
             gh release create "$TAG" dist/release/* \
               --repo "$GITHUB_REPOSITORY" \
-              --target "$RELEASE_SHA" \
+              --verify-tag \
               --title "$TAG" \
               --generate-notes \
               --draft
