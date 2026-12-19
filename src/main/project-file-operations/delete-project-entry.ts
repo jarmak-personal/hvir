@@ -179,8 +179,9 @@ async function planDeletion(
   const entries: DeletionPlanEntry[] = []
   const visit = async (path: HostPath, depth: number): Promise<void> => {
     signal.throwIfAborted()
-    if (depth > limits.maxDepth) throw new Error('The entry exceeds the depth limit')
-    if (entries.length >= limits.maxEntries) {
+    if (limits.maxDepth !== undefined && depth > limits.maxDepth)
+      throw new Error('The entry exceeds the depth limit')
+    if (limits.maxEntries !== undefined && entries.length >= limits.maxEntries) {
       throw new Error('The entry exceeds the entry limit')
     }
     const stat = await host.stat(path)

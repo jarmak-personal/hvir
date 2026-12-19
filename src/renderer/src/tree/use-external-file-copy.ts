@@ -1,6 +1,7 @@
 import {
   unwrapOperation,
   type HostPath,
+  type ProjectFileConflictDecision,
   type ProjectFileOperationProgress,
   type ProjectFileOperationResult,
 } from '../../../shared'
@@ -9,8 +10,10 @@ import { useProjectFileOperation } from './use-project-file-operation'
 export interface ExternalFileCopyController {
   readonly pending: boolean
   readonly progress?: ProjectFileOperationProgress
+  readonly resolvingConflict: boolean
   copyClipboard(destinationDirectory: HostPath): void
   copyDropped(files: readonly File[], destinationDirectory: HostPath): void
+  resolveConflict(decision: ProjectFileConflictDecision): void
   cancel(): void
 }
 
@@ -43,12 +46,14 @@ export function useExternalFileCopy(options: {
   return {
     pending: operation.pending,
     progress: operation.progress,
+    resolvingConflict: operation.resolvingConflict,
     copyClipboard: (destinationDirectory) =>
       copy(destinationDirectory, () =>
         window.hvir.invoke('fs:acquire-clipboard-files', undefined),
       ),
     copyDropped: (files, destinationDirectory) =>
       copy(destinationDirectory, () => window.hvir.externalFiles.acquireDropped(files)),
+    resolveConflict: (decision) => operation.resolveConflict(decision),
     cancel: () => operation.cancel(),
   }
 }

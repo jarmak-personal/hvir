@@ -5,6 +5,7 @@ import {
   type ExternalMoveGrantResult,
   type ExternalMovePickerSelection,
   type HostPath,
+  type ProjectFileConflictDecision,
   type ProjectFileCreateKind,
   type ProjectFileDownloadRequest,
   type ProjectFileDownloadStartResult,
@@ -52,6 +53,7 @@ import {
 import { ProjectFileStagingCleanup } from './staging-cleanup'
 import {
   PROJECT_FILE_COPY_LIMITS,
+  UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
   type ProjectFileCopyLimits,
 } from './verified-project-copy'
 
@@ -103,6 +105,7 @@ export class ProjectFileOperationCoordinator {
       readonly externalMovePicker?: ExternalMovePickerPort
       readonly readClipboardPaths?: () => readonly string[] | Promise<readonly string[]>
       readonly createOperationId?: () => string
+      readonly createConflictId?: () => string
       readonly createStagingId?: () => string
       readonly createTemporaryId?: () => string
       readonly deadlineMs?: number
@@ -115,6 +118,7 @@ export class ProjectFileOperationCoordinator {
       resolveWorkspace: options.resolveWorkspace,
       resources: options.resources,
       createOperationId: options.createOperationId,
+      createConflictId: options.createConflictId,
       deadlineMs: options.deadlineMs,
     })
   }
@@ -164,7 +168,7 @@ export class ProjectFileOperationCoordinator {
       stagingCleanup: this.stagingCleanup,
       localHost: this.options.localHost,
       picker: this.options.downloadPicker,
-      limits: this.options.copyLimits ?? PROJECT_FILE_COPY_LIMITS,
+      limits: this.options.copyLimits ?? UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
       createStagingId: this.options.createStagingId,
       input,
     })
@@ -232,7 +236,7 @@ export class ProjectFileOperationCoordinator {
       runtime: this.runtime,
       externalFiles: this.requireExternalFiles(),
       stagingCleanup: this.stagingCleanup,
-      limits: this.options.copyLimits ?? PROJECT_FILE_COPY_LIMITS,
+      limits: this.options.copyLimits ?? UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
       createStagingId: this.options.createStagingId,
       input,
       purpose: 'copy',
@@ -257,7 +261,7 @@ export class ProjectFileOperationCoordinator {
       runtime: this.runtime,
       externalFiles: this.requireExternalFiles(),
       stagingCleanup: this.stagingCleanup,
-      limits: this.options.copyLimits ?? PROJECT_FILE_COPY_LIMITS,
+      limits: this.options.copyLimits ?? UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
       createStagingId: this.options.createStagingId,
       input,
     })
@@ -376,6 +380,22 @@ export class ProjectFileOperationCoordinator {
 
   cancel(owner: RendererOwner, operationId: string, generation: number): boolean {
     return this.runtime.cancel(owner, operationId, generation)
+  }
+
+  resolveConflict(
+    owner: RendererOwner,
+    operationId: string,
+    generation: number,
+    conflictId: string,
+    decision: ProjectFileConflictDecision,
+  ): boolean {
+    return this.runtime.resolveConflict(
+      owner,
+      operationId,
+      generation,
+      conflictId,
+      decision,
+    )
   }
 
   async dispose(): Promise<void> {

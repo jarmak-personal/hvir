@@ -6,6 +6,7 @@ import {
   type ExternalFileGrantDescriptor,
   type ExternalMovePickerSelection,
   type HostPath,
+  type ProjectFileConflictDecision,
   type ProjectFileExternalMoveDisclosure,
   type ProjectFileOperationProgress,
   type ProjectFileOperationResult,
@@ -34,10 +35,12 @@ export interface ExternalFileMoveController {
   readonly dialog?: ExternalMoveDialogRequest
   readonly pending: boolean
   readonly progress?: ProjectFileOperationProgress
+  readonly resolvingConflict: boolean
   begin(destinationDirectory: HostPath): void
   choose(selection: ExternalMovePickerSelection): void
   confirm(): void
   dismiss(): void
+  resolveConflict(decision: ProjectFileConflictDecision): void
   cancel(): void
 }
 
@@ -231,6 +234,7 @@ export function useExternalFileMove(options: {
     dialog,
     pending: acquiring || operation.pending,
     progress: operation.progress,
+    resolvingConflict: operation.resolvingConflict,
     begin,
     choose,
     confirm,
@@ -241,6 +245,7 @@ export function useExternalFileMove(options: {
         setDialog(undefined)
       }
     },
+    resolveConflict: (decision) => operation.resolveConflict(decision),
     cancel: () => operation.cancel(),
   }
 }

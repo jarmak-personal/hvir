@@ -383,6 +383,7 @@ installation.
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-081](adr/ADR-081-trusted-selected-source-trash.md) | partial | Visible workspace selection for recoverable deletion: permit the exact registered workspace visibly identified by a trusted extension-requested Trash review.
 > Superseded by: [ADR-061](adr/ADR-061-explicit-managed-extension-delivery.md) | partial | External source acquisition and no-replacement rules only for explicitly granted managed extension delivery; ordinary Files remains unchanged.
+> Superseded by: [ADR-101](adr/ADR-101-user-selected-file-transfer-policy.md) | partial | External-source registered-project exclusion, non-replacing transfer collision rule, and hard entry, depth, and wall-clock caps for user-selected transfers.
 
 One main-owned coordinator applies fixed targeting, confinement, collision, transfer,
 verification, deletion, and lifecycle policy over immediate `ProjectHost` primitives; explicit
@@ -876,7 +877,8 @@ filesystem or application IPC authority.
 
 ### [ADR-085 — Picker-scoped local destinations for SSH downloads](adr/ADR-085-picker-scoped-ssh-downloads.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-101](adr/ADR-101-user-selected-file-transfer-policy.md) | partial | Non-replacing collision rule and inherited ADR-030 entry, depth, and wall-clock limits for SSH downloads.
 
 A native folder selection authorizes one verified SSH download to that exact local directory,
 with operation-scoped authority and no additional confirmation.
@@ -1048,6 +1050,18 @@ queries the existing filename search owner case-insensitively under its ignore f
 single complete match directly with full path and line/column navigation, and shows a
 bounded-`stat` mtime-sorted picker for multiple matches or incomplete searches while preserving
 [ADR-045](adr/ADR-045-explicit-outside-project-viewing.md)'s no-read-on-print and full-path rules.
+
+### [ADR-101 — User-selected file transfer sources, replacement confirmation, and lifted caps](adr/ADR-101-user-selected-file-transfer-policy.md)
+
+> Lifecycle: Active
+> Supersedes: [ADR-030](adr/ADR-030-bounded-project-file-operations.md) | partial | External-source registered-project exclusion, non-replacing transfer collision rule, and hard entry, depth, and wall-clock caps for user-selected transfers.
+> Supersedes: [ADR-085](adr/ADR-085-picker-scoped-ssh-downloads.md) | partial | Non-replacing collision rule and inherited ADR-030 entry, depth, and wall-clock limits for SSH downloads.
+
+User-selected uploads and downloads admit files and folders inside registered projects while
+blocking same-host self-copy and copy-into-self, prompt `Replace`, `Skip`, or `Cancel` for
+clean verified replacement without merging directories, continue skipping symbolic links, and
+lift the hard 4,096-entry, depth-32, and ten-minute caps while keeping bounded streaming and
+cancellation.
 
 ## 5. Architecture
 

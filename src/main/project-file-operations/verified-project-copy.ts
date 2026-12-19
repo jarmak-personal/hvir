@@ -1,19 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 import {
+  containsHostPath,
   hostPathEquals,
   joinHostPath,
+  type FileType,
   type HostPath,
+  type ProjectFileConflictDecision,
   type ProjectFileItemResult,
 } from '../../shared'
 import {
   isProjectPathExistsError,
-  ProjectPathExistsError,
   type ProjectFileTransferPort,
   type ProjectHost,
 } from '../project-host'
 import {
   PROJECT_FILE_COPY_LIMITS,
+  UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
   type ProjectFileCopyLimits,
 } from './project-file-copy-limits'
 import {
@@ -26,13 +29,25 @@ import {
   type PlannedTree,
   type TreeReadPort,
 } from './verified-project-copy-manifest'
-import { isMissingProjectPathError } from './project-file-path-errors'
+import { publishVerifiedCopy, statIfExists } from './publish-verified-copy'
 
-export { PROJECT_FILE_COPY_LIMITS, type ProjectFileCopyLimits }
+export {
+  PROJECT_FILE_COPY_LIMITS,
+  UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
+  type ProjectFileCopyLimits,
+}
 export type VerifiedProjectCopyDestination = Pick<
   ProjectHost,
   'stat' | 'readdir' | 'createDirectoryExclusive' | 'fileTransfer'
 >
+
+export interface VerifiedProjectCopyConflict {
+  readonly itemId: string
+  readonly name: string
+  readonly destination: HostPath
+  readonly sourceType: 'file' | 'directory'
+  readonly existingType: FileType
+}
 
 export interface VerifiedProjectCopySource extends TreeReadPort {
   readonly root: HostPath
@@ -63,6 +78,12 @@ export async function copyVerifiedProjectEntry(options: {
   readonly limits?: ProjectFileCopyLimits
   readonly createStagingId?: () => string
   readonly cleanupStaging: (path: HostPath) => Promise<void>
+  readonly cleanupBackup?: (path: HostPath) => Promise<void>
+  readonly resolveConflict?: (
+    conflict: VerifiedProjectCopyConflict,
+  ) => Promise<ProjectFileConflictDecision>
+  readonly onReplaceApproved?: () => void
+  readonly onEntryProgress?: (completedEntries: number, totalEntries: number) => void
 }): Promise<VerifiedProjectCopyOutcome> {
   const limits = options.limits ?? PROJECT_FILE_COPY_LIMITS
   const destination = joinHostPath(options.visibleDestinationDirectory, options.name)
@@ -75,11 +96,51 @@ export async function copyVerifiedProjectEntry(options: {
       options.canonicalDestinationDirectory,
       options.name,
     )
-    if (await pathExists(options.destinationHost, canonicalDestination)) {
+    const overlapReason = sameHostOverlapReason(
+      options.source.root,
+      options.sourceType,
+      options.canonicalDestinationDirectory,
+      canonicalDestination,
+    )
+    if (overlapReason) {
       return {
-        result: conflict(options.itemId, destination),
+        result: {
+          itemId: options.itemId,
+          destination,
+          status: 'skipped',
+          effect: 'none',
+          reason: overlapReason,
+        },
         entryCount: 0,
       }
+    }
+    let replaceApproved = false
+    const existing = await statIfExists(options.destinationHost, canonicalDestination)
+    if (existing) {
+      if (!options.resolveConflict) {
+        return {
+          result: conflict(options.itemId, destination),
+          entryCount: 0,
+        }
+      }
+      const decision = await options.resolveConflict({
+        itemId: options.itemId,
+        name: options.name,
+        destination,
+        sourceType: options.sourceType,
+        existingType: existing.type,
+      })
+      if (decision === 'skip') {
+        return {
+          result: skippedConflict(options.itemId, destination),
+          entryCount: 0,
+        }
+      }
+      if (decision === 'cancel' || options.signal.aborted) {
+        return { result: cancelledItem(options), entryCount: 0 }
+      }
+      replaceApproved = true
+      options.onReplaceApproved?.()
     }
     const plan = await preflight(
       options.source,
@@ -92,7 +153,7 @@ export async function copyVerifiedProjectEntry(options: {
         'The top-level source type changed after acquisition',
       )
     }
-    const copied = await copyOne(options, plan)
+    const copied = await copyOne(options, plan, replaceApproved)
     return {
       ...copied,
       entryCount: plan.entries.length,
@@ -117,6 +178,7 @@ export async function copyVerifiedProjectEntry(options: {
 async function copyOne(
   options: Parameters<typeof copyVerifiedProjectEntry>[0],
   plan: PlannedTree,
+  replaceApproved: boolean,
 ): Promise<{
   readonly result: ProjectFileItemResult
   readonly receipt?: VerifiedProjectCopyReceipt
@@ -126,16 +188,18 @@ async function copyOne(
     options.canonicalDestinationDirectory,
     options.name,
   )
+  const stagingId = options.createStagingId?.() ?? randomUUID()
   const staging = joinHostPath(
     options.canonicalDestinationDirectory,
-    `.hvir-import-${options.createStagingId?.() ?? randomUUID()}`,
+    `.hvir-import-${stagingId}`,
+  )
+  const backup = joinHostPath(
+    options.canonicalDestinationDirectory,
+    `.hvir-import-replace-${stagingId}`,
   )
   let stagingCreated = false
   try {
     options.assertCurrent()
-    if (await pathExists(options.destinationHost, canonicalDestination)) {
-      throw new ProjectPathExistsError()
-    }
     const expected = await stageTree(
       options,
       options.source,
@@ -165,35 +229,62 @@ async function copyOne(
     ) {
       throw new Error('The complete staged entry did not match its source')
     }
-    options.assertCurrent()
-    const revalidatedDestinationDirectory = await options.revalidateDestinationDirectory()
-    options.assertCurrent()
-    if (
-      !hostPathEquals(
-        revalidatedDestinationDirectory,
-        options.canonicalDestinationDirectory,
-      )
-    ) {
-      throw new Error('The destination directory changed during transfer')
-    }
-    if (await pathExists(options.destinationHost, canonicalDestination)) {
-      throw new ProjectPathExistsError()
-    }
-    options.assertCurrent()
-    await requireTransfer(options.destinationHost).renameNoReplace(
+    const published = await publishVerifiedCopy({
       staging,
+      backup,
       canonicalDestination,
-      { signal: options.signal },
-    )
-    stagingCreated = false
+      canonicalDestinationDirectory: options.canonicalDestinationDirectory,
+      destinationHost: options.destinationHost,
+      signal: options.signal,
+      assertCurrent: options.assertCurrent,
+      revalidateDestinationDirectory: options.revalidateDestinationDirectory,
+      replaceApproved,
+      resolveConflict: options.resolveConflict
+        ? (existingType) =>
+            options.resolveConflict!({
+              itemId: options.itemId,
+              name: options.name,
+              destination,
+              sourceType: options.sourceType,
+              existingType,
+            })
+        : undefined,
+      onReplaceApproved: options.onReplaceApproved,
+      cleanupBackup: options.cleanupBackup ?? options.cleanupStaging,
+    })
+    if (published.outcome === 'published') {
+      stagingCreated = false
+      return {
+        result: {
+          itemId: options.itemId,
+          destination,
+          status: 'completed',
+          effect: options.sourceType === 'directory' ? 'copied-directory' : 'copied-file',
+        },
+        receipt: { plan, manifest: expected },
+      }
+    }
+    if (stagingCreated) {
+      await options.cleanupStaging(staging).catch(() => undefined)
+      stagingCreated = false
+    }
+    if (published.outcome === 'conflicted') {
+      return { result: conflict(options.itemId, destination) }
+    }
+    if (published.outcome === 'skipped') {
+      return { result: skippedConflict(options.itemId, destination, published.reason) }
+    }
+    if (published.outcome === 'cancelled') {
+      return { result: cancelledItem(options) }
+    }
     return {
       result: {
         itemId: options.itemId,
         destination,
-        status: 'completed',
-        effect: options.sourceType === 'directory' ? 'copied-directory' : 'copied-file',
+        status: 'failed',
+        effect: 'none',
+        reason: published.reason,
       },
-      receipt: { plan, manifest: expected },
     }
   } catch (reason) {
     if (stagingCreated) {
@@ -309,6 +400,7 @@ async function stageTree(
         })
       }
       rows.push(entry)
+      options.onEntryProgress?.(rows.length, plan.entries.length)
       continue
     }
     let streamedBytes = 0
@@ -337,6 +429,7 @@ async function stageTree(
       signal: options.signal,
     })
     rows.push({ ...entry, sha256: hash.digest('hex') })
+    options.onEntryProgress?.(rows.length, plan.entries.length)
   }
   for (const entry of [...plan.entries].reverse()) {
     if (entry.type !== 'directory') continue
@@ -369,17 +462,25 @@ function destinationReadPort(host: VerifiedProjectCopyDestination): TreeReadPort
   }
 }
 
-async function pathExists(
-  host: Pick<ProjectHost, 'stat'>,
-  path: HostPath,
-): Promise<boolean> {
-  try {
-    await host.stat(path)
-    return true
-  } catch (reason) {
-    if (isMissingProjectPathError(reason)) return false
-    throw reason
+function sameHostOverlapReason(
+  sourceRoot: HostPath,
+  sourceType: 'file' | 'directory',
+  canonicalDestinationDirectory: HostPath,
+  canonicalDestination: HostPath,
+): string | undefined {
+  if (hostPathEquals(sourceRoot, canonicalDestination)) {
+    return 'A file or folder cannot be copied onto itself'
   }
+  if (
+    sourceType === 'directory' &&
+    containsHostPath(sourceRoot, canonicalDestinationDirectory)
+  ) {
+    return 'A folder cannot be copied into itself or one of its descendants'
+  }
+  if (containsHostPath(canonicalDestination, sourceRoot)) {
+    return 'The destination contains the selected source'
+  }
+  return undefined
 }
 
 function conflict(itemId: string, destination: HostPath): ProjectFileItemResult {
@@ -389,6 +490,20 @@ function conflict(itemId: string, destination: HostPath): ProjectFileItemResult 
     status: 'conflicted',
     effect: 'none',
     reason: 'The destination already exists',
+  }
+}
+
+function skippedConflict(
+  itemId: string,
+  destination: HostPath,
+  reason = 'Skipped existing destination',
+): ProjectFileItemResult {
+  return {
+    itemId,
+    destination,
+    status: 'skipped',
+    effect: 'none',
+    reason,
   }
 }
 

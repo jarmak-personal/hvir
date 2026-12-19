@@ -2,6 +2,7 @@ import {
   joinHostPath,
   type ExternalFileGrantPurpose,
   type HostPath,
+  type ProjectFileConflictDecision,
   type ProjectFileItemResult,
   type ProjectFileOperationProgress,
   type ProjectFileOperationResult,
@@ -24,6 +25,7 @@ import type {
   ProjectFileOperationIdentity,
 } from './project-file-operation-runtime'
 import type { ProjectFileStagingCleanup } from './staging-cleanup'
+import type { VerifiedProjectCopyConflict } from './verified-project-copy'
 
 export interface ExternalFileOperationExecution {
   readonly operationId: string
@@ -38,10 +40,17 @@ export interface ExternalFileOperationExecution {
   readonly limits: ProjectFileCopyLimits
   readonly createStagingId?: () => string
   readonly cleanupStaging: (host: ProjectHost, path: HostPath) => Promise<void>
+  readonly resolveConflict: (
+    conflict: VerifiedProjectCopyConflict,
+  ) => Promise<ProjectFileConflictDecision>
   readonly onProgress: (
     completedItems: number,
     totalItems: number,
     currentName?: string,
+    entryProgress?: {
+      readonly completedEntries: number
+      readonly totalEntries: number
+    },
   ) => void
 }
 
@@ -123,7 +132,9 @@ export async function startExternalFileOperation(options: {
   }
   let admission
   try {
-    admission = runtime.activate(identity, input.publish, grant.items.length)
+    admission = runtime.activate(identity, input.publish, grant.items.length, {
+      noDeadline: true,
+    })
   } catch (reason) {
     grant.revoke()
     stagingReservation.release()
@@ -135,6 +146,7 @@ export async function startExternalFileOperation(options: {
     return admission
   }
   const { operation } = admission
+  let lastEntryProgressAt = 0
   runtime.launch(
     operation,
     () =>
@@ -165,8 +177,27 @@ export async function startExternalFileOperation(options: {
           }
           return stagingReservation.cleanup(path)
         },
-        onProgress: (completedItems, totalItems, currentName) => {
+        resolveConflict: (conflict) =>
+          runtime.awaitConflict(operation, conflict, {
+            resumePhase: options.phase,
+            completedItems: operation.latestCompletedItems,
+            totalItems: grant.items.length,
+          }),
+        onProgress: (completedItems, totalItems, currentName, entryProgress) => {
           operation.latestCompletedItems = completedItems
+          if (entryProgress) {
+            if (entryProgress.totalEntries <= 1) return
+            const now = Date.now()
+            if (
+              entryProgress.completedEntries < entryProgress.totalEntries &&
+              now - lastEntryProgressAt < 100
+            ) {
+              return
+            }
+            lastEntryProgressAt = now
+          } else {
+            lastEntryProgressAt = 0
+          }
           runtime.publish(operation, {
             workspaceRoot: identity.workspaceRoot,
             operationId: identity.operationId,
@@ -174,6 +205,7 @@ export async function startExternalFileOperation(options: {
             phase: operation.abort.signal.aborted ? 'cancelling' : options.phase,
             completedItems,
             totalItems,
+            ...(entryProgress ?? {}),
             ...(currentName ? { currentName } : {}),
           })
         },

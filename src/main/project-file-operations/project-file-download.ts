@@ -53,7 +53,7 @@ export async function startProjectFileDownload(options: {
     throw new Error('The source name is unsupported for file transfers')
   }
   const identity = await runtime.prepare(input.owner, input.workspaceRoot)
-  const admission = runtime.activate(identity, input.publish, 1)
+  const admission = runtime.activate(identity, input.publish, 1, { noDeadline: true })
   if (admission.outcome === 'busy') return admission
   const { operation } = admission
   const assertCurrent = () => runtime.assertCurrent(identity, operation.abort.signal)
@@ -106,6 +106,8 @@ export async function startProjectFileDownload(options: {
     runtime.launch(
       operation,
       async () => {
+        const entryName = basenameHostPath(input.source)
+        let lastEntryProgressAt = 0
         runtime.publish(operation, {
           workspaceRoot: identity.workspaceRoot,
           operationId: identity.operationId,
@@ -113,12 +115,12 @@ export async function startProjectFileDownload(options: {
           phase: 'downloading',
           completedItems: 0,
           totalItems: 1,
-          currentName: basenameHostPath(input.source),
+          currentName: entryName,
         })
         await destination.revalidate()
         const copied = await copyVerifiedProjectEntry({
           itemId: 'download:0',
-          name: basenameHostPath(input.source),
+          name: entryName,
           source: confinedProjectCopySource({
             host: identity.host,
             workspaceRoot: identity.canonicalRoot,
@@ -135,6 +137,33 @@ export async function startProjectFileDownload(options: {
           limits: options.limits,
           createStagingId: () => stagingId,
           cleanupStaging: (path) => reservation.cleanup(path),
+          cleanupBackup: (path) => reservation.cleanup(path),
+          onReplaceApproved: () => destination.approveReplace(),
+          resolveConflict: (conflict) =>
+            runtime.awaitConflict(operation, conflict, {
+              resumePhase: 'downloading',
+              completedItems: 0,
+              totalItems: 1,
+            }),
+          onEntryProgress: (completedEntries, totalEntries) => {
+            if (totalEntries <= 1) return
+            const now = Date.now()
+            if (completedEntries < totalEntries && now - lastEntryProgressAt < 100) {
+              return
+            }
+            lastEntryProgressAt = now
+            runtime.publish(operation, {
+              workspaceRoot: identity.workspaceRoot,
+              operationId: identity.operationId,
+              generation: identity.generation,
+              phase: operation.abort.signal.aborted ? 'cancelling' : 'downloading',
+              completedItems: 0,
+              totalItems: 1,
+              completedEntries,
+              totalEntries,
+              currentName: entryName,
+            })
+          },
         })
         return {
           outcome: 'completed',

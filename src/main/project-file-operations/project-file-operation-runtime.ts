@@ -4,6 +4,8 @@ import {
   hostPathEquals,
   type Disposer,
   type HostPath,
+  type ProjectFileConflictDecision,
+  type ProjectFileConflictPrompt,
   type ProjectFileOperationProgress,
   type ProjectFileOperationResult,
 } from '../../shared'
@@ -46,15 +48,22 @@ export interface ProjectFileOperationIdentity {
   readonly canonicalRoot: HostPath
 }
 
+interface PendingConflictResolution {
+  readonly conflictId: string
+  readonly resolve: (decision: ProjectFileConflictDecision) => void
+  readonly reject: (reason: Error) => void
+}
+
 export interface ActiveProjectFileOperation {
   readonly identity: ProjectFileOperationIdentity
   readonly abort: AbortController
   readonly publish?: (progress: ProjectFileOperationProgress) => void
   readonly totalItems?: number
   latestCompletedItems: number
+  pendingConflict?: PendingConflictResolution
   readonly lease: ProjectFileOperationResourceLease
   readonly stopConnection: Disposer
-  readonly deadline: ReturnType<typeof setTimeout>
+  readonly deadline?: ReturnType<typeof setTimeout>
 }
 
 export class ProjectFileOperationRuntime {
@@ -70,6 +79,7 @@ export class ProjectFileOperationRuntime {
       ) => ProjectFileWorkspaceAuthority | undefined
       readonly resources: ProjectFileOperationResourcePort
       readonly createOperationId?: () => string
+      readonly createConflictId?: () => string
       readonly deadlineMs?: number
     },
   ) {}
@@ -106,6 +116,7 @@ export class ProjectFileOperationRuntime {
     identity: ProjectFileOperationIdentity,
     publish?: (progress: ProjectFileOperationProgress) => void,
     totalItems?: number,
+    options?: { readonly noDeadline?: boolean },
   ):
     | { readonly outcome: 'busy'; readonly reason: string }
     | { readonly outcome: 'active'; readonly operation: ActiveProjectFileOperation } {
@@ -124,10 +135,20 @@ export class ProjectFileOperationRuntime {
       identity.operationId,
       () => abort.abort(new Error('Project file operation authority was revoked')),
     )
-    const deadline = setTimeout(
-      () => abort.abort(new Error('The project file operation reached its deadline')),
-      this.options.deadlineMs ?? PROJECT_FILE_OPERATION_DEADLINE_MS,
-    )
+    const deadlineMs =
+      this.options.deadlineMs !== undefined
+        ? this.options.deadlineMs
+        : options?.noDeadline
+          ? undefined
+          : PROJECT_FILE_OPERATION_DEADLINE_MS
+    const deadline =
+      deadlineMs === undefined
+        ? undefined
+        : setTimeout(
+            () =>
+              abort.abort(new Error('The project file operation reached its deadline')),
+            deadlineMs,
+          )
     let stopConnection: Disposer
     try {
       stopConnection = identity.host.onConnectionState((state) => {
@@ -135,7 +156,7 @@ export class ProjectFileOperationRuntime {
       })
     } catch (reason) {
       try {
-        clearTimeout(deadline)
+        if (deadline) clearTimeout(deadline)
       } finally {
         lease.release()
       }
@@ -220,7 +241,14 @@ export class ProjectFileOperationRuntime {
 
   async release(operation: ActiveProjectFileOperation): Promise<void> {
     if (this.active.get(operation.identity.operationId) !== operation) return
-    clearTimeout(operation.deadline)
+    if (operation.deadline) clearTimeout(operation.deadline)
+    if (operation.pendingConflict) {
+      const pending = operation.pendingConflict
+      operation.pendingConflict = undefined
+      pending.reject(
+        new Error('The project file operation ended before conflict resolution'),
+      )
+    }
     try {
       await operation.stopConnection()
     } finally {
@@ -230,6 +258,119 @@ export class ProjectFileOperationRuntime {
         this.active.delete(operation.identity.operationId)
       }
     }
+  }
+
+  awaitConflict(
+    operation: ActiveProjectFileOperation,
+    conflict: Omit<ProjectFileConflictPrompt, 'conflictId'>,
+    progress: {
+      readonly resumePhase: Exclude<
+        ProjectFileOperationProgress['phase'],
+        'awaiting-conflict' | 'cancelling' | 'completed'
+      >
+      readonly completedItems: number
+      readonly totalItems: number
+    },
+  ): Promise<ProjectFileConflictDecision> {
+    this.assertCurrent(operation.identity, operation.abort.signal)
+    if (operation.pendingConflict) {
+      throw new Error('Another conflict decision is already pending for this operation')
+    }
+    const conflictId = this.options.createConflictId?.() ?? randomUUID()
+    return new Promise<ProjectFileConflictDecision>((resolve, reject) => {
+      const onAbort = (): void => {
+        if (operation.pendingConflict?.conflictId === conflictId) {
+          operation.pendingConflict = undefined
+        }
+        reject(
+          operation.abort.signal.reason instanceof Error
+            ? operation.abort.signal.reason
+            : new Error('The project file operation was cancelled'),
+        )
+      }
+      operation.pendingConflict = {
+        conflictId,
+        resolve: (decision) => {
+          operation.abort.signal.removeEventListener('abort', onAbort)
+          if (decision !== 'cancel') {
+            this.publish(operation, {
+              workspaceRoot: operation.identity.workspaceRoot,
+              operationId: operation.identity.operationId,
+              generation: operation.identity.generation,
+              phase: progress.resumePhase,
+              completedItems: progress.completedItems,
+              totalItems: progress.totalItems,
+              currentName: conflict.name,
+            })
+          }
+          resolve(decision)
+        },
+        reject: (reason) => {
+          operation.abort.signal.removeEventListener('abort', onAbort)
+          reject(reason)
+        },
+      }
+      operation.abort.signal.addEventListener('abort', onAbort, { once: true })
+      this.publish(operation, {
+        workspaceRoot: operation.identity.workspaceRoot,
+        operationId: operation.identity.operationId,
+        generation: operation.identity.generation,
+        phase: 'awaiting-conflict',
+        completedItems: progress.completedItems,
+        totalItems: progress.totalItems,
+        currentName: conflict.name,
+        conflict: { conflictId, ...conflict },
+      })
+    })
+  }
+
+  resolveConflict(
+    owner: RendererOwner,
+    operationId: string,
+    generation: number,
+    conflictId: string,
+    decision: ProjectFileConflictDecision,
+  ): boolean {
+    this.assertRenderer(owner)
+    if (typeof operationId !== 'string' || !operationId || operationId.length > 256) {
+      throw new Error('Invalid project file operation ID')
+    }
+    if (!Number.isSafeInteger(generation) || generation < 1) {
+      throw new Error('Invalid project file operation generation')
+    }
+    if (typeof conflictId !== 'string' || !conflictId || conflictId.length > 256) {
+      throw new Error('Invalid project file conflict ID')
+    }
+    if (decision !== 'replace' && decision !== 'skip' && decision !== 'cancel') {
+      throw new Error('Invalid project file conflict decision')
+    }
+    const operation = this.active.get(operationId)
+    if (
+      !operation ||
+      operation.identity.generation !== generation ||
+      operation.identity.owner.id !== owner.id ||
+      operation.identity.owner.generation !== owner.generation ||
+      operation.pendingConflict?.conflictId !== conflictId
+    ) {
+      return false
+    }
+    const pending = operation.pendingConflict
+    operation.pendingConflict = undefined
+    if (decision === 'cancel') {
+      pending.resolve('cancel')
+      operation.abort.abort(new Error('The project file operation was cancelled'))
+      this.publish(operation, {
+        workspaceRoot: operation.identity.workspaceRoot,
+        operationId,
+        generation,
+        phase: 'cancelling',
+        completedItems: operation.latestCompletedItems,
+        totalItems: operation.totalItems ?? 0,
+      })
+      return true
+    }
+    pending.resolve(decision)
+    return true
   }
 
   cancel(owner: RendererOwner, operationId: string, generation: number): boolean {

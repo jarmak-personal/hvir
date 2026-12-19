@@ -47,41 +47,55 @@ export async function preflight(
   limits: ProjectFileCopyLimits,
 ): Promise<PlannedTree> {
   const entries: PlannedEntry[] = []
-  const visit = async (path: HostPath, relativePath: string, depth: number) => {
+  const stack: {
+    readonly path: HostPath
+    readonly relativePath: string
+    readonly depth: number
+  }[] = [{ path: root, relativePath: '', depth: 0 }]
+  while (stack.length > 0) {
+    const current = stack.pop()!
     signal.throwIfAborted()
-    if (depth > limits.maxDepth) {
+    if (limits.maxDepth !== undefined && current.depth > limits.maxDepth) {
       throw new UnsupportedSourceError('The source exceeds the depth limit')
     }
-    if (entries.length >= limits.maxEntries) {
+    if (limits.maxEntries !== undefined && entries.length >= limits.maxEntries) {
       throw new UnsupportedSourceError('The source exceeds the entry limit')
     }
-    const stat = await source.stat(path)
+    const stat = await source.stat(current.path)
     if (stat.type === 'symlink') {
       throw new UnsupportedSourceError(
-        `Symbolic links are unsupported${relativePath ? ` at ${relativePath}` : ''}`,
+        `Symbolic links are unsupported${current.relativePath ? ` at ${current.relativePath}` : ''}`,
       )
     }
     if (stat.type !== 'file' && stat.type !== 'dir') {
       throw new UnsupportedSourceError(
-        `Unsupported filesystem entry${relativePath ? ` at ${relativePath}` : ''}`,
+        `Unsupported filesystem entry${current.relativePath ? ` at ${current.relativePath}` : ''}`,
       )
     }
-    const entry = plannedEntry(relativePath, stat)
+    const entry = plannedEntry(current.relativePath, stat)
     entries.push(entry)
     if (entry.type === 'directory') {
-      const children = [...(await source.readdir(path))].sort((a, b) =>
+      const children = [...(await source.readdir(current.path))].sort((a, b) =>
         a.name.localeCompare(b.name, 'en'),
       )
       for (const child of children) {
         if (!isProjectFileEntryName(child.name)) {
           throw new UnsupportedSourceError('A source contains an invalid entry name')
         }
-        const relative = relativePath ? `${relativePath}/${child.name}` : child.name
-        await visit(joinHostPath(path, child.name), relative, depth + 1)
+      }
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        const child = children[index]!
+        const relative = current.relativePath
+          ? `${current.relativePath}/${child.name}`
+          : child.name
+        stack.push({
+          path: joinHostPath(current.path, child.name),
+          relativePath: relative,
+          depth: current.depth + 1,
+        })
       }
     }
   }
-  await visit(root, '', 0)
   return { entries }
 }
 
@@ -91,6 +105,17 @@ export async function manifestTree(
   signal: AbortSignal,
   plan: PlannedTree,
 ): Promise<readonly ManifestRow[]> {
+  const childrenByParent = new Map<string, string[]>()
+  for (const entry of plan.entries) {
+    if (!entry.relativePath) continue
+    const parent = parentRelative(entry.relativePath)
+    const base = basenameRelative(entry.relativePath)
+    const siblings = childrenByParent.get(parent)
+    if (siblings) siblings.push(base)
+    else childrenByParent.set(parent, [base])
+  }
+  for (const siblings of childrenByParent.values()) siblings.sort()
+
   const rows: ManifestRow[] = []
   for (const expected of plan.entries) {
     signal.throwIfAborted()
@@ -101,14 +126,7 @@ export async function manifestTree(
       throw new Error('A manifest entry changed type, size, mode, or modification time')
     }
     if (actual.type === 'directory') {
-      const expectedChildren = plan.entries
-        .filter(
-          (entry) =>
-            entry.relativePath &&
-            parentRelative(entry.relativePath) === expected.relativePath,
-        )
-        .map((entry) => basenameRelative(entry.relativePath))
-        .sort()
+      const expectedChildren = childrenByParent.get(expected.relativePath) ?? []
       const actualChildren = (await source.readdir(path))
         .map((entry) => entry.name)
         .sort()

@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom'
 import { useViewportContextMenuPosition } from '../context-menu/viewport-context-menu'
 import { displayHostPath } from '../../../shared'
 import { PATH_COPY_LABELS, type PathCopyKind } from '../path-copy/path-copy'
+import { FileConflictDialog } from './FileConflictDialog'
 import { FileOrganizationDialog } from './FileOrganizationDialog'
 import { FileDeletionDialog } from './FileDeletionDialog'
 import { FileExternalMoveDialog } from './FileExternalMoveDialog'
@@ -273,6 +274,11 @@ export function FileCreateOverlays({
       <FileOrganizationDialog controller={controller.organization} />
       <FileDeletionDialog controller={controller.deletion} />
       <FileExternalMoveDialog controller={controller.externalMove} />
+      <FileConflictDialog
+        progress={copyProgress}
+        resolving={controller.resolvingConflict}
+        onResolve={(decision) => controller.resolveConflict(decision)}
+      />
       {feedback ? (
         <div
           className={`file-operation-feedback ${feedback.kind}`}
@@ -305,6 +311,9 @@ export function FileCreateOverlays({
             {progressLabel(copyProgress.phase)} {copyProgress.completedItems} of{' '}
             {copyProgress.totalItems}
             {copyProgress.currentName ? ` · ${copyProgress.currentName}` : ''}
+            {copyProgress.totalEntries && copyProgress.totalEntries > 1
+              ? ` (${(copyProgress.completedEntries ?? 0).toLocaleString()} / ${copyProgress.totalEntries.toLocaleString()} entries)`
+              : ''}
           </span>
           <button
             type="button"
@@ -341,6 +350,8 @@ function progressLabel(
       return 'Duplicating'
     case 'deleting':
       return 'Deleting'
+    case 'awaiting-conflict':
+      return 'Waiting for decision'
     default:
       return 'Copying'
   }
