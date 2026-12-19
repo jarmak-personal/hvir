@@ -21,8 +21,10 @@ import type {
 import { fileActionDestination } from './file-action-destination'
 import {
   deletionFeedback,
+  FILE_OPERATION_NOTICE_AUTO_DISMISS_MS,
   organizationFeedback,
   projectFileResultHasEffect,
+  shouldAutoDismissFileFeedback,
   type FileActionFeedback,
 } from './file-operation-feedback'
 import { projectFileEntryNameError } from './project-file-entry-name'
@@ -108,17 +110,26 @@ export function useFileCreateActions(
   const [dialog, setDialog] = useState<FileCreateDialogRequest>()
   const [dialogError, setDialogError] = useState<string>()
   const [pending, setPending] = useState(false)
-  const [feedback, setFeedback] = useState<FileActionFeedback>()
+  const [feedbackNotice, setFeedbackNotice] = useState<{
+    readonly id: number
+    readonly feedback: FileActionFeedback
+  }>()
   const [selectedDirectory, setSelectedDirectory] = useState<HostPath>()
   const [revealRequest, setRevealRequest] = useState<DirectoryTreeRevealRequest>()
   const [refreshVersion, setRefreshVersion] = useState(0)
   const nextRequestId = useRef(0)
+  const nextFeedbackId = useRef(0)
   const nextRevealToken = useRef(0)
   const activeDialogId = useRef<number | undefined>(undefined)
   const alive = useRef(true)
   const ownerKey = projectFileOwnerKey(root)
   const latestOwnerKey = useRef(ownerKey)
   latestOwnerKey.current = ownerKey
+  const setFeedback = useCallback((next: FileActionFeedback | undefined) => {
+    setFeedbackNotice(
+      next ? { id: (nextFeedbackId.current += 1), feedback: next } : undefined,
+    )
+  }, [])
 
   useEffect(() => {
     alive.current = true
@@ -132,22 +143,28 @@ export function useFileCreateActions(
     setDialog(undefined)
     setDialogError(undefined)
     setPending(false)
-    setFeedback(undefined)
+    setFeedbackNotice(undefined)
     setSelectedDirectory(undefined)
     setRevealRequest(undefined)
   }, [ownerKey])
   useEffect(() => {
-    if (!feedback || feedback.kind === 'error' || feedback.details?.length) return
-    const timeout = window.setTimeout(() => setFeedback(undefined), 4_000)
+    if (!feedbackNotice || !shouldAutoDismissFileFeedback(feedbackNotice.feedback)) return
+    const { id } = feedbackNotice
+    const timeout = window.setTimeout(() => {
+      setFeedbackNotice((current) => (current?.id === id ? undefined : current))
+    }, FILE_OPERATION_NOTICE_AUTO_DISMISS_MS)
     return () => window.clearTimeout(timeout)
-  }, [feedback])
+  }, [feedbackNotice])
   const handleCopyStart = useCallback(() => {
     setMenu(undefined)
     setFeedback(undefined)
-  }, [])
-  const handleCopyError = useCallback((message: string) => {
-    setFeedback({ kind: 'error', message })
-  }, [])
+  }, [setFeedback])
+  const handleCopyError = useCallback(
+    (message: string) => {
+      setFeedback({ kind: 'error', message })
+    },
+    [setFeedback],
+  )
   const handleExternalRefresh = useCallback(
     () => setRefreshVersion((value) => value + 1),
     [],
@@ -179,7 +196,7 @@ export function useFileCreateActions(
         })
       }
     },
-    [onWorkspaceContentChanged],
+    [onWorkspaceContentChanged, setFeedback],
   )
   const organization = useFileOrganizationActions({
     root,
@@ -307,7 +324,7 @@ export function useFileCreateActions(
       setFeedback(undefined)
       setMenu(undefined)
     },
-    [menu, operationPending, root],
+    [menu, operationPending, root, setFeedback],
   )
 
   const submitCreate = useCallback(
@@ -356,6 +373,7 @@ export function useFileCreateActions(
               kind: 'success',
               message:
                 item.effect === 'created-file' ? 'File created.' : 'Folder created.',
+              autoDismiss: true,
             })
             if (item.effect === 'created-file') {
               setSelectedDirectory(undefined)
@@ -383,7 +401,7 @@ export function useFileCreateActions(
           if (requestIsCurrent()) setPending(false)
         })
     },
-    [dialog, onCreatedFile, onWorkspaceContentChanged, operationPending],
+    [dialog, onCreatedFile, onWorkspaceContentChanged, operationPending, setFeedback],
   )
 
   const copyPath = usePathCopyAction(
@@ -409,7 +427,7 @@ export function useFileCreateActions(
     dialog,
     dialogError,
     pending: operationPending,
-    feedback,
+    feedback: feedbackNotice?.feedback,
     organization,
     deletion,
     externalMove: externalFiles.move,

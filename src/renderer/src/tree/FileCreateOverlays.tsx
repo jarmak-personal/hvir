@@ -16,6 +16,7 @@ import { FileDeletionDialog } from './FileDeletionDialog'
 import { FileExternalMoveDialog } from './FileExternalMoveDialog'
 import { projectFileEntryNameError } from './project-file-entry-name'
 import { fileManagerRevealLabel } from './file-manager-reveal'
+import { shouldAutoDismissFileFeedback } from './file-operation-feedback'
 import type { FileCreateActionsController } from './use-file-create-actions'
 
 export function FileCreateOverlays({
@@ -285,7 +286,9 @@ export function FileCreateOverlays({
               ))}
             </ul>
           ) : null}
-          {feedback.kind === 'error' || feedback.details?.length ? (
+          {feedback.kind === 'error' ||
+          feedback.details?.length ||
+          !shouldAutoDismissFileFeedback(feedback) ? (
             <button
               type="button"
               onClick={() => controller.dismissFeedback()}
