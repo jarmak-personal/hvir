@@ -54,9 +54,17 @@ const CAPACITY_SMOKE_ATTEMPT_TIMEOUT_MS = 600_000
 const FAILURE_ARTIFACT_TIMEOUT_MS = 1_000
 const SMOKE_TERMINATION_GRACE_MS = 15_000
 const SMOKE_FORCE_KILL_SETTLE_MS = 1_000
-// Independent acceptance oracle for Electron's native standard-error text.
+// Independent acceptance oracles for Electron's native standard-error text.
 const DISPOSED_RENDER_FRAME_MESSAGE =
   'Render frame was disposed before WebFrameMain could be accessed'
+const SHUTDOWN_IPC_ERROR_MARKERS = [
+  'worker client disposed',
+  'No handler registered for ',
+] as const
+const STDERR_MARKER_OVERLAP = Math.max(
+  DISPOSED_RENDER_FRAME_MESSAGE.length,
+  ...SHUTDOWN_IPC_ERROR_MARKERS.map((marker) => marker.length),
+)
 
 export interface SmokeScenarioInvocationOptions {
   readonly command?: string
@@ -171,12 +179,14 @@ export function classifySmokeAttempt(options: {
   readonly signal: NodeJS.Signals | null
   readonly successSentinel: boolean
   readonly disposedFrameDeliveryFailure?: boolean
+  readonly shutdownIpcErrorFailure?: boolean
   readonly durationMs: number
 }): Omit<SmokeScenarioResult, 'scenario' | 'iteration' | 'repetitionCount'> {
   const status =
     options.exitCode === 0 &&
     options.successSentinel &&
-    options.disposedFrameDeliveryFailure !== true
+    options.disposedFrameDeliveryFailure !== true &&
+    options.shutdownIpcErrorFailure !== true
       ? 'passed'
       : 'failed'
   return {
@@ -185,9 +195,14 @@ export function classifySmokeAttempt(options: {
     ...(options.signal === null ? {} : { signal: options.signal }),
     ...(options.disposedFrameDeliveryFailure
       ? { error: 'disposed renderer frame delivery reached standard error' }
-      : !options.successSentinel && options.exitCode === 0
-        ? { error: 'missing success sentinel' }
-        : {}),
+      : options.shutdownIpcErrorFailure
+        ? {
+            error:
+              'shutdown IPC disposal or missing-handler error reached standard error',
+          }
+        : !options.successSentinel && options.exitCode === 0
+          ? { error: 'missing success sentinel' }
+          : {}),
     durationMs: options.durationMs,
   }
 }
@@ -222,6 +237,7 @@ export function invokeSmokeScenario(
     child.stderr.setEncoding('utf8')
     let settled = false
     let disposedFrameDeliveryFailure = false
+    let shutdownIpcErrorFailure = false
     let stderrMarkerSuffix = ''
     const timers: {
       attempt?: ReturnType<typeof setTimeout>
@@ -317,7 +333,10 @@ export function invokeSmokeScenario(
       collector.observe('stderr', chunk)
       const candidate = `${stderrMarkerSuffix}${chunk}`
       disposedFrameDeliveryFailure ||= candidate.includes(DISPOSED_RENDER_FRAME_MESSAGE)
-      stderrMarkerSuffix = candidate.slice(-(DISPOSED_RENDER_FRAME_MESSAGE.length - 1))
+      shutdownIpcErrorFailure ||= SHUTDOWN_IPC_ERROR_MARKERS.some((marker) =>
+        candidate.includes(marker),
+      )
+      stderrMarkerSuffix = candidate.slice(-(STDERR_MARKER_OVERLAP - 1))
     })
     timers.attempt = setTimeout(
       () =>
@@ -374,6 +393,7 @@ export function invokeSmokeScenario(
         signal,
         successSentinel,
         disposedFrameDeliveryFailure,
+        shutdownIpcErrorFailure,
         durationMs,
       })
       if (result.status === 'passed') {

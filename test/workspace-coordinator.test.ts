@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ProjectHost } from '../src/main/project-host'
+import { WorkerClientDisposedError } from '../src/main/worker-host'
 import {
   WorkspaceCoordinator,
   type WorkspaceRegistryPort,
@@ -627,5 +628,33 @@ describe('WorkspaceCoordinator', () => {
     await Promise.all([first, second])
 
     expect(calls).toEqual(['first', 'second'])
+  })
+
+  it('prevents late refreshes after disposal and suppresses worker-disposed noise during shutdown', async () => {
+    vi.useFakeTimers()
+    try {
+      const { coordinator, discovery, errors } = fixture()
+      let rejectDiscover: ((error: Error) => void) | undefined
+      discovery.discover.mockImplementationOnce(
+        () =>
+          new Promise<WorktreeDiscovery>((_resolve, reject) => {
+            rejectDiscover = reject
+          }),
+      )
+
+      coordinator.scheduleRefresh('project-1', 10)
+      await vi.advanceTimersByTimeAsync(10)
+      await vi.waitFor(() => expect(rejectDiscover).toBeTypeOf('function'))
+
+      const disposing = coordinator.dispose()
+      rejectDiscover?.(new WorkerClientDisposedError())
+      await disposing
+
+      expect(errors).toEqual([])
+      await coordinator.refresh('project-1')
+      expect(discovery.discover).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

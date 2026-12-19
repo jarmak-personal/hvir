@@ -1,5 +1,18 @@
 import { hostPathEquals, type HostPath } from '../shared'
 
+export class RendererOwnerRevokedError extends Error {
+  readonly code = 'RENDERER_OWNER_REVOKED'
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'RendererOwnerRevokedError'
+  }
+}
+
+export function isRendererOwnerRevokedError(error: unknown): boolean {
+  return error instanceof RendererOwnerRevokedError
+}
+
 export interface RendererOwner {
   readonly id: number
   readonly generation: number
@@ -89,14 +102,16 @@ export class RendererResourceScopes {
 
   currentOwner(id: number): RendererOwner {
     const owner = this.activeOwners.get(id)
-    if (!owner) throw new Error(`Renderer owner ${id} is not active`)
+    if (!owner) {
+      throw new RendererOwnerRevokedError(`Renderer owner ${id} is not active`)
+    }
     return owner
   }
 
   currentIpcOwner(id: number): RendererOwner {
     const owner = this.currentOwner(id)
     if (this.ipcBlockedOwners.has(ownerKey(owner))) {
-      throw new Error(
+      throw new RendererOwnerRevokedError(
         `Renderer owner ${owner.id}:${owner.generation} is not ready for IPC`,
       )
     }
@@ -115,7 +130,9 @@ export class RendererResourceScopes {
 
   assertCurrent(owner: RendererOwner): void {
     if (!this.isCurrent(owner)) {
-      throw new Error(`Renderer owner ${owner.id}:${owner.generation} has been revoked`)
+      throw new RendererOwnerRevokedError(
+        `Renderer owner ${owner.id}:${owner.generation} has been revoked`,
+      )
     }
   }
 

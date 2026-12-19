@@ -56,6 +56,20 @@ describe('Electron smoke result aggregation', () => {
       error: 'disposed renderer frame delivery reached standard error',
       durationMs: 10,
     })
+    expect(
+      classifySmokeAttempt({
+        exitCode: 0,
+        signal: null,
+        successSentinel: true,
+        shutdownIpcErrorFailure: true,
+        durationMs: 10,
+      }),
+    ).toEqual({
+      status: 'failed',
+      exitCode: 0,
+      error: 'shutdown IPC disposal or missing-handler error reached standard error',
+      durationMs: 10,
+    })
   })
 
   it('runs every group for every iteration and continues after failures', async () => {
@@ -332,6 +346,43 @@ describe('Electron smoke process failure artifacts', () => {
       error: 'disposed renderer frame delivery reached standard error',
     })
   })
+
+  it.each([
+    [
+      'worker client disposed',
+      "Error occurred in handler for 'git:changes': Error: worker ",
+      'client disposed\n',
+    ],
+    [
+      'No handler registered',
+      "Error occurred in handler for 'extensions:context': Error: No handler ",
+      "registered for 'extensions:context'\n",
+    ],
+  ])(
+    'fails an otherwise passing smoke attempt on %s stderr',
+    async (_label, first, second) => {
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+      const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+      onTestFinished(() => {
+        stderr.mockRestore()
+        stdout.mockRestore()
+      })
+      const result = await invokeSmokeScenario('renderer-authority', 1, 1, {
+        command: process.execPath,
+        args: [
+          '-e',
+          `process.stderr.write(${JSON.stringify(first)}); setImmediate(() => { process.stderr.write(${JSON.stringify(second)}); console.log('HVIR_SMOKE_OK') })`,
+        ],
+        timeoutMs: 1_000,
+      })
+
+      expect(result).toMatchObject({
+        status: 'failed',
+        exitCode: 0,
+        error: 'shutdown IPC disposal or missing-handler error reached standard error',
+      })
+    },
+  )
 
   it('contains a never-settling attempt and retains its last completed phase first', async () => {
     const evidence = JSON.stringify({

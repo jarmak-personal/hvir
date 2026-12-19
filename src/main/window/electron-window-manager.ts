@@ -50,6 +50,7 @@ export interface ElectronWindowManagerDependencies {
   readonly rendererReady: (owner: RendererOwner) => void
   readonly recordWindowHealth: (event: WindowHealthDiagnostic) => void
   readonly onLastWindowClosed: () => void
+  readonly onQuitCancelled?: () => void
   readonly isShuttingDown: () => boolean
 }
 
@@ -58,6 +59,7 @@ export interface ElectronWindowManager {
   readonly createWindow: (
     discardRendererResources?: (ownerId: number) => void,
   ) => BrowserWindow
+  readonly closeAllWindows: () => void
   readonly updateWebPaneBindings: (ownerId: number, bindings: KeybindingMap) => void
   readonly updateWebPaneFullPage: (ownerId: number, paneId?: string) => void
   readonly rendererReady: (owner: RendererOwner, reportedGeneration: number) => boolean
@@ -349,6 +351,9 @@ export function createElectronWindowManager(
       }
     })
     win.webContents.once('destroyed', revokeRendererResources)
+    win.webContents.on('will-prevent-unload', () => {
+      dependencies.onQuitCancelled?.()
+    })
     let handlingUnresponsive = false
     win.webContents.on('unresponsive', () => {
       if (handlingUnresponsive || win.isDestroyed() || recovery.owns(rendererOwner))
@@ -480,10 +485,17 @@ export function createElectronWindowManager(
     return win
   }
 
+  const closeAllWindows = (): void => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.destroy()
+    }
+  }
+
   app.on('login', handleLogin)
   return {
     routes: webPaneRoutes,
     createWindow,
+    closeAllWindows,
     updateWebPaneBindings: (ownerId, bindings) => webPaneBindings.set(ownerId, bindings),
     updateWebPaneFullPage: (ownerId, paneId) => {
       if (paneId) fullPageWebPanes.set(ownerId, paneId)
@@ -493,6 +505,7 @@ export function createElectronWindowManager(
       rendererReadyHandlers.get(owner.id)?.(owner, reportedGeneration) ?? false,
     dispose: async () => {
       app.off('login', handleLogin)
+      closeAllWindows()
       for (const disposeRecovery of windowRecoveryDisposers.values()) disposeRecovery()
       windowRecoveryDisposers.clear()
       rendererReadyHandlers.clear()

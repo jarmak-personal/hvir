@@ -27,7 +27,6 @@ import {
 import { createViewerFixtures } from './viewer-fixtures'
 import { createSmokeProjectState } from './project-state-fixture'
 import type { BrowserWindow } from 'electron'
-import { dispatchWorkerHostCall } from '../git/worker-host-broker'
 import { createFilenameSearchCoordinator } from '../filename-search'
 import { createProjectFileOperationCoordinator } from '../project-file-operations'
 import { ProjectFolderPickerCoordinator } from '../project-folder-picker'
@@ -40,6 +39,7 @@ import {
 } from '../harness/harness-provider'
 import { sendRendererEvent } from '../renderer-event-delivery'
 import { registerIpcHandlers } from '../ipc'
+import type { IpcAuthorityRouter } from '../ipc/authority-router'
 import { PtySupervisor } from '../pty/pty-supervisor'
 import { SessionsObservationPort } from '../sessions/sessions-observation-port'
 import { createWorkerClient, workerPath } from '../worker-host'
@@ -59,7 +59,7 @@ import { verifyDevelopmentPerformanceMode } from './development-performance'
 import { verifyDocumentReviewWorkflow } from './document-review'
 import { verifyGitWorkflow } from './git-workflow'
 import { verifyPlatformContracts } from './platform-contracts'
-import { verifyRendererAuthorityLifecycle } from './renderer-authority'
+import { acquireSmokeGitWorker, runRendererAuthorityScenario } from './shutdown-lifecycle'
 import { createExternalMoveSmokeControl } from './external-file-move'
 import { verifyProjectFileOperationsSmoke } from './project-file-operations'
 import { verifyFocusedViewer } from './viewer-position'
@@ -77,12 +77,7 @@ import { extensionPtyPorts, verifyExtensionScenario } from './extensions'
 import { verifyWebPaneWorkflow } from './web-pane'
 import { verifyWorkspaceRemoteWorkflow } from './workspace-remote'
 import { workspaceCloseSmokeCommands } from './workspace-close'
-import {
-  joinHostPath,
-  type Disposer,
-  type EchoWorkerProtocol,
-  type GitWorkerProtocol,
-} from '../../shared'
+import { joinHostPath, type Disposer, type EchoWorkerProtocol } from '../../shared'
 
 /** Production-composed Electron acceptance workflow selected by `HVIR_SMOKE=1`. */
 export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise<number> {
@@ -100,6 +95,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
   } = dependencies
   let smokeWindow: BrowserWindow | undefined
   let smokeSupervisor: PtySupervisor | undefined
+  let ipcRouter: IpcAuthorityRouter | undefined
   let cleanupFailureResource: ReturnType<typeof smokeCleanupResource> = null
   let stopSmokeWatch: Disposer | undefined
   const cleanup = new SmokeCleanup((name) => interruptionCheckpoint.disposed(name), {
@@ -169,15 +165,10 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       (worker) => worker.dispose(),
     )
 
-    const git = cleanup.acquire(
-      'Git worker',
-      () =>
-        createWorkerClient<GitWorkerProtocol>(
-          workerPath('git-worker.js'),
-          'hvir-git-smoke',
-          (call) => dispatchWorkerHostCall(call, { host, root: projectRoot }),
-        ),
-      (worker) => worker.dispose(),
+    const { worker: git, gate: gitHostGate } = acquireSmokeGitWorker(
+      host,
+      projectRoot,
+      cleanup,
     )
 
     const filenameSearch = createFilenameSearchCoordinator(git)
@@ -373,7 +364,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       rendererResources,
     )
     const readiness = new SmokeRendererReadiness()
-    const ipcRouter = registerIpcHandlers({
+    ipcRouter = registerIpcHandlers({
       ...dependencies,
       ...native.ipc,
       echoWorker: worker,
@@ -422,7 +413,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       openExternal,
       emit,
     })
-    cleanup.defer('IPC authority router', () => ipcRouter.dispose())
+    cleanup.defer('IPC authority router', () => ipcRouter?.dispose())
     stopSmokeWatch = watchSmokeProject(host, smokeRoot, emit)
     cleanup.defer('project watch', async () => {
       await stopSmokeWatch?.()
@@ -572,10 +563,16 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       return 0
     }
     if (mode === 'renderer-authority') {
-      const result = await verifyRendererAuthorityLifecycle({
+      const result = await runRendererAuthorityScenario({
         win,
+        root: smokeRoot,
+        host,
+        extensions: dependencies.extensions,
+        context,
+        cleanup,
         resources: rendererResources,
         checkpoint: recordSmokeCheckpoint,
+        pauseNextGitHostCall: gitHostGate.pauseNext,
       })
       console.log(`[smoke] renderer authority lifecycle OK (${result})`)
       console.log('HVIR_SMOKE_OK')
@@ -740,6 +737,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     console.error('HVIR_SMOKE_FAIL', err)
     return 1
   } finally {
+    ipcRouter?.beginShutdown()
     try {
       await cleanup.run()
     } catch (cleanupError) {

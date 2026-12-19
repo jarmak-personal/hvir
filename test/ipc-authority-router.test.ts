@@ -14,7 +14,11 @@ import {
   type IpcMainRegistrationPort,
 } from '../src/main/ipc/authority-router'
 import type { ProjectHost } from '../src/main/project-host'
-import type { RendererResourceScopes } from '../src/main/renderer-resource-scopes'
+import {
+  RendererOwnerRevokedError,
+  type RendererResourceScopes,
+} from '../src/main/renderer-resource-scopes'
+import { WorkerClientDisposedError } from '../src/main/worker-host'
 import {
   EVENT_CHANNELS,
   INVOKE_CHANNELS,
@@ -820,6 +824,92 @@ describe('IpcAuthorityRouter', () => {
       grantId: 'opaque-grant',
       grantGeneration: 8,
     })
+  })
+
+  it('settles pending disposal cancellations and ignores late requests during shutdown', async () => {
+    const { deps, transport } = fixture()
+    const router = new IpcAuthorityRouter(deps, transport)
+    let rejectGit: ((error: Error) => void) | undefined
+    const gitHandler = vi.fn(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          rejectGit = reject
+        }),
+    )
+    const contextHandler = vi.fn(() => {
+      throw new RendererOwnerRevokedError('Renderer owner 7 is not active')
+    })
+    const demandHandler = vi.fn()
+    const sendHandler = vi.fn()
+    router.handle('git:changes', gitHandler)
+    router.handle('extensions:context', contextHandler)
+    router.handle('extensions:demand', demandHandler)
+    router.handleSend('extensions:presentation', sendHandler)
+
+    const inFlight = transport.invokes.get('git:changes')?.[0]?.(ipcEvent(), { root })
+    expect(gitHandler).toHaveBeenCalledOnce()
+
+    router.beginShutdown()
+    rejectGit?.(new WorkerClientDisposedError())
+    await expect(inFlight).resolves.toBeUndefined()
+
+    // Late requests after shutdown begin cannot touch or restart disposed handlers.
+    expect(
+      transport.invokes.get('git:changes')?.[0]?.(ipcEvent(), { root }),
+    ).toBeUndefined()
+    expect(
+      transport.invokes.get('extensions:context')?.[0]?.(ipcEvent(), undefined),
+    ).toBeUndefined()
+    expect(
+      transport.invokes.get('extensions:demand')?.[0]?.(ipcEvent(), []),
+    ).toBeUndefined()
+    transport.sends.get('extensions:presentation')?.[0]?.(ipcSendEvent(), {})
+    expect(gitHandler).toHaveBeenCalledOnce()
+    expect(contextHandler).not.toHaveBeenCalled()
+    expect(demandHandler).not.toHaveBeenCalled()
+    expect(sendHandler).not.toHaveBeenCalled()
+
+    // Disposing after beginShutdown retains quiesced invoke stubs for queued Mojo invokes.
+    router.dispose()
+    expect(transport.removedInvokes).toEqual([])
+    expect(
+      transport.invokes.get('git:changes')?.[0]?.(ipcEvent(), { root }),
+    ).toBeUndefined()
+    expect(gitHandler).toHaveBeenCalledOnce()
+
+    // Destroyed senders also settle without invoking handlers or failing visibly.
+    const activeRouter = new IpcAuthorityRouter(deps, transport)
+    const activeHandler = vi.fn()
+    activeRouter.handle('extensions:context', activeHandler)
+    const destroyedEvent = ipcEvent()
+    ;(destroyedEvent.sender as { isDestroyed: () => boolean }).isDestroyed = () => true
+    expect(
+      transport.invokes.get('extensions:context')?.[0]?.(destroyedEvent, undefined),
+    ).toBeUndefined()
+    expect(activeHandler).not.toHaveBeenCalled()
+  })
+
+  it('keeps genuine normal-operation failures and unexpected shutdown bugs visible', async () => {
+    const { deps, transport } = fixture()
+    const router = new IpcAuthorityRouter(deps, transport)
+    let rejectPending: ((error: Error) => void) | undefined
+    router.handle('git:changes', () => Promise.reject(new WorkerClientDisposedError()))
+    router.handle(
+      'git:branches',
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          rejectPending = reject
+        }),
+    )
+
+    await expect(
+      transport.invokes.get('git:changes')?.[0]?.(ipcEvent(), { root }),
+    ).rejects.toThrow('worker client disposed')
+
+    const pendingBug = transport.invokes.get('git:branches')?.[0]?.(ipcEvent(), { root })
+    router.beginShutdown()
+    rejectPending?.(new TypeError('unexpected programmer bug'))
+    await expect(pendingBug).rejects.toThrow('unexpected programmer bug')
   })
 })
 

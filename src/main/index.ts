@@ -1,12 +1,18 @@
 import { app, BrowserWindow, dialog, shell } from 'electron'
 import { installTerminalApplication } from './terminal/terminal-application'
 import { registerIpcHandlers } from './ipc'
+import type { IpcAuthorityRouter } from './ipc/authority-router'
 import { createProjectCommands } from './ipc/project-commands'
 import { GitMutationCoordinator } from './git/mutation-coordinator'
 import { GitMutationAuthorization } from './git/mutation-authorization'
 import { GitWorkerHostRouter } from './git/worker-host-router'
 import { installDocumentSurfaces } from './application-document-surfaces'
-import { createWorkerClient, workerPath, type WorkerClient } from './worker-host'
+import {
+  createWorkerClient,
+  isWorkerClientDisposedError,
+  workerPath,
+  type WorkerClient,
+} from './worker-host'
 import { electronTrash, ProjectHostCatalog, RendererSshPrompter } from './project-host'
 import { ProjectFolderPickerCoordinator as FolderPicker } from './project-folder-picker'
 import { electronReveal } from './project-host/electron-project-reveal'
@@ -28,6 +34,7 @@ import { RendererResourceScopes, type RendererOwner } from './renderer-resource-
 import { createRendererPresentationInstaller } from './renderer-presentation-resources'
 import { createElectronWindowManager } from './window/electron-window-manager'
 import { WorkbenchRuntime } from './workbench-runtime'
+import { attachApplicationShutdown } from './application-shutdown'
 import { RuntimeDiagnostics } from './diagnostics/runtime-diagnostics'
 import { createDiagnosticReportCoordinator } from './diagnostics/diagnostic-report-coordinator'
 import { RendererEventPublisher } from './renderer-event-publisher'
@@ -84,17 +91,19 @@ function createWorkbenchEntry(): void {
     new GitMutationAuthorization(),
     (authorizations) => authorizations.dispose(),
   )
-  let echoWorker: WorkerClient<EchoWorkerProtocol> | null = null
-  let gitWorker: WorkerClient<GitWorkerProtocol> | null = null
-  let projectRegistry: ProjectRegistry | null = null
-  let sshPrompter: RendererSshPrompter | null = null
-  let ptySupervisor: PtySupervisor | null = null
-  let terminalSessionRegistry: TerminalSessionRegistry | null = null
-  let harnessProfileStore: HarnessProfileStore | null = null
-  let documentReview: DocumentReviewRuntime | null = null
-  let attentionBadge: AttentionBadge | null = null
-  let workspaceCoordinator: WorkspaceCoordinator | null = null
-  let hostCatalog: ProjectHostCatalog | null = null
+  let echoWorker: WorkerClient<EchoWorkerProtocol> | null = null,
+    gitWorker: WorkerClient<GitWorkerProtocol> | null = null,
+    projectRegistry: ProjectRegistry | null = null,
+    sshPrompter: RendererSshPrompter | null = null,
+    ptySupervisor: PtySupervisor | null = null,
+    terminalSessionRegistry: TerminalSessionRegistry | null = null,
+    harnessProfileStore: HarnessProfileStore | null = null,
+    documentReview: DocumentReviewRuntime | null = null,
+    attentionBadge: AttentionBadge | null = null,
+    workspaceCoordinator: WorkspaceCoordinator | null = null,
+    hostCatalog: ProjectHostCatalog | null = null,
+    ipcRouter: IpcAuthorityRouter | null = null
+  const shutdownController = attachApplicationShutdown(app, runtime, diagnostics)
   const installRendererPresentation = createRendererPresentationInstaller({
     scopes: rendererScopes,
     reports: diagnosticReports,
@@ -136,7 +145,8 @@ function createWorkbenchEntry(): void {
             console.error('[session] cleanup after window close failed', error),
           )
       },
-      isShuttingDown: () => runtime.isShuttingDown,
+      onQuitCancelled: () => shutdownController.handleQuitCancelled(),
+      isShuttingDown: () => shutdownController.isQuitting,
     }),
     (manager) => manager.dispose(),
   )
@@ -348,7 +358,7 @@ function createWorkbenchEntry(): void {
       git: gitMutations,
       withSshPresentation,
     })
-    runtime.own(
+    ipcRouter = runtime.own(
       'IPC authority router',
       registerIpcHandlers({
         ...surfaces,
@@ -397,13 +407,17 @@ function createWorkbenchEntry(): void {
       }),
       (router) => router.dispose(),
     )
+    if (runtime.isShuttingDown) return
     void surfaces.start(sessionsPorts.context, hostCatalog, terminals)
     createWindow() // Paint before background watch and Git discovery touches a slow directory.
     if (projectRegistry.active.host.connectionState === 'connected') {
       void workspaceCoordinator
         .replaceWatch(projectRegistry.active)
         .then(() => workspaceCoordinator?.refresh(projectRegistry!.active.projectId))
-        .catch((error) => console.error('[workspace] initial discovery failed', error))
+        .catch((error) => {
+          if (!runtime.isShuttingDown || !isWorkerClientDisposedError(error))
+            console.error('[workspace] initial discovery failed', error)
+        })
     }
     workspaceCoordinator.startPolling()
   }
@@ -459,23 +473,6 @@ function createWorkbenchEntry(): void {
     if (__HVIR_SMOKE_BUILD__ && process.env['HVIR_SMOKE']) return
     void runtime.reopen().catch((error) => console.error('[window] reopen failed', error))
   })
-  app.on('before-quit', (event) => {
-    if (runtime.isShutdown) return
-    event.preventDefault()
-    if (runtime.isShuttingDown) return
-    diagnostics.recordApplication('application-shutdown-starting')
-    void runtime
-      .shutdown()
-      .then(() => diagnostics.recordApplication('application-shutdown-completed'))
-      .catch((error) => {
-        diagnostics.recordApplication('application-shutdown-failed')
-        console.error('[shutdown] workbench cleanup failed', error)
-      })
-      .finally(async () => {
-        await diagnostics.dispose()
-        app.quit()
-      })
-  })
   async function suspendWorkbenchSessions(): Promise<void> {
     await workspaceCoordinator?.stopWatch()
     await workspaceCoordinator?.settle()
@@ -498,10 +495,13 @@ function createWorkbenchEntry(): void {
     await hostCatalog?.disconnectSshHosts()
   }
   async function shutdown(): Promise<void> {
+    ipcRouter?.beginShutdown()
+    windowManager.closeAllWindows()
     workspaceCoordinator?.stopPolling()
     await workspaceCoordinator
       ?.stopWatch()
       .catch((error) => console.error('[shutdown] watcher cleanup failed', error))
+    gitWorker?.dispose()
     await workspaceCoordinator?.settle()
   }
 }
