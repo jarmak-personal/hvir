@@ -116,6 +116,7 @@ export class SshTransportPool {
     const { value: channel, reservation } = await this.openWithChannelRetry(
       role,
       (transport) => open(transport.client),
+      closeLateChannel,
       signal,
       channelOpenAttempts,
     )
@@ -196,6 +197,7 @@ export class SshTransportPool {
         if (failure) throw failure
         return session
       },
+      (lateSession) => lateSession.end(),
     )
     reservation.release()
     const { transport } = reservation
@@ -371,24 +373,40 @@ export class SshTransportPool {
   private async openWithChannelRetry<T>(
     role: SshTransportRole,
     open: (transport: SshTransport) => Promise<T>,
+    onLateValue: (value: T) => void,
     signal?: AbortSignal,
     attempts = SSH_CHANNEL_OPEN_ATTEMPTS,
   ): Promise<{ value: T; reservation: SshTransportReservation }> {
     const excluded = new Set<number>()
+    const lifecycleSignal = this.owner.lifecycleSignal()
     for (let attempt = 0; attempt < attempts; attempt++) {
-      throwIfAborted(signal, this.owner.lifecycleSignal())
-      const reservation = await this.reserveTransport(role, excluded)
+      throwIfAborted(signal, lifecycleSignal)
+      const reservation = await awaitWithAbort(
+        this.reserveTransport(role, excluded),
+        (lateReservation) => lateReservation.release(),
+        signal,
+      )
       try {
-        const value = await open(reservation.transport)
+        const value = await awaitWithAbort(
+          open(reservation.transport),
+          onLateValue,
+          signal,
+          lifecycleSignal,
+        )
         return { value, reservation }
       } catch (error) {
         reservation.release()
-        if (!isChannelOpenFailure(error) || attempt + 1 >= attempts) {
+        if (
+          signal?.aborted ||
+          lifecycleSignal.aborted ||
+          !isChannelOpenFailure(error) ||
+          attempt + 1 >= attempts
+        ) {
           throw error
         }
         this.noteChannelRefusal(reservation.transport)
         if (attempt > 0) excluded.add(reservation.transport.id)
-        await abortableDelay(25 * 2 ** attempt, signal, this.owner.lifecycleSignal())
+        await abortableDelay(25 * 2 ** attempt, signal, lifecycleSignal)
       }
     }
     throw sshCapacityError(role)
@@ -497,6 +515,72 @@ function abortableDelay(
       signal.addEventListener('abort', abort, { once: true })
     }
   })
+}
+
+function awaitWithAbort<T>(
+  operation: Promise<T>,
+  onLateResolve: (value: T) => void,
+  ...signals: Array<AbortSignal | undefined>
+): Promise<T> {
+  const activeSignals = signals.filter(
+    (signal): signal is AbortSignal => signal !== undefined,
+  )
+  if (activeSignals.some((signal) => signal.aborted)) {
+    void operation.then(onLateResolve, () => undefined)
+    return Promise.reject(abortError())
+  }
+  if (activeSignals.length === 0) return operation
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const cleanup = (): void => {
+      for (const signal of activeSignals) signal.removeEventListener('abort', abort)
+    }
+    const abort = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(abortError())
+    }
+    for (const signal of activeSignals) {
+      signal.addEventListener('abort', abort, { once: true })
+    }
+    void operation.then(
+      (value) => {
+        if (settled) {
+          onLateResolve(value)
+          return
+        }
+        if (activeSignals.some((signal) => signal.aborted)) {
+          settled = true
+          cleanup()
+          onLateResolve(value)
+          reject(abortError())
+          return
+        }
+        settled = true
+        cleanup()
+        resolve(value)
+      },
+      (reason: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(asError(reason))
+      },
+    )
+  })
+}
+
+function closeLateChannel(channel: Channel): void {
+  // This late channel never reaches a consumer; keep errors handled until close.
+  const drainError = (): void => undefined
+  channel.on('error', drainError)
+  channel.once('close', () => channel.removeListener('error', drainError))
+  try {
+    channel.close()
+  } catch {
+    channel.removeListener('error', drainError)
+  }
 }
 
 function throwIfAborted(...signals: Array<AbortSignal | undefined>): void {
