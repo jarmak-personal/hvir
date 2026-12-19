@@ -9,8 +9,10 @@ import {
   type HostPath,
   type TerminalIdentityStatus,
   type TerminalName,
+  type TerminalPersistenceSummary,
 } from '../../../shared'
 import type { TerminalAttention } from './terminal-attention'
+import { isAttachablePersistentSshState } from './persistent-ssh-policy'
 
 export type TerminalSplitPane = 'primary' | 'secondary'
 export type TerminalStartMode = 'interactive' | 'bulk'
@@ -44,6 +46,10 @@ export interface TerminalSession extends TerminalName {
   readonly resumeOnStart: boolean
   /** Restored metadata exists, but no terminal engine or PTY has been allocated. */
   readonly dormant?: boolean
+  /** Main-owned persistent SSH session summary; absent for local and legacy rows. */
+  readonly persistence?: TerminalPersistenceSummary
+  /** Explicit off-workspace presentation/reattach demand (e.g. Sessions Interact). */
+  readonly persistentDemanded?: boolean
   /** Bulk starts alone use the main-owned per-host admission queue. */
   readonly startMode?: TerminalStartMode
   readonly pane: TerminalSplitPane
@@ -90,6 +96,8 @@ export type TerminalWorkspaceAction =
     }
   | { readonly type: 'session-focused'; readonly id: string }
   | { readonly type: 'session-selected'; readonly id: string }
+  | { readonly type: 'session-demanded'; readonly id: string }
+  | { readonly type: 'session-demand-released'; readonly id: string }
   | { readonly type: 'session-updated'; readonly session: TerminalSession }
   | { readonly type: 'session-closed'; readonly id: string }
   | { readonly type: 'session-moved'; readonly id: string }
@@ -166,6 +174,30 @@ export function terminalWorkspaceReducer(
         activeId: session.id,
         activePane: session.pane,
         activeByPane: { ...model.activeByPane, [session.pane]: session.id },
+      }
+    }
+    case 'session-demanded': {
+      const session = model.sessions.find((candidate) => candidate.id === action.id)
+      if (!session) return model
+      return {
+        ...model,
+        sessions: model.sessions.map((candidate) => {
+          if (candidate.id !== action.id) return candidate
+          const woke = requestTerminalStart(candidate, 'interactive')
+          return woke.persistentDemanded ? woke : { ...woke, persistentDemanded: true }
+        }),
+      }
+    }
+    case 'session-demand-released': {
+      const session = model.sessions.find((candidate) => candidate.id === action.id)
+      if (!session || !session.persistentDemanded) return model
+      return {
+        ...model,
+        sessions: model.sessions.map((candidate) =>
+          candidate.id === action.id
+            ? { ...candidate, persistentDemanded: undefined }
+            : candidate,
+        ),
       }
     }
     case 'session-updated': {
@@ -444,6 +476,15 @@ function requestTerminalStart(
   mode: TerminalStartMode,
 ): TerminalSession {
   if (!session.dormant) return session
+  if (session.persistence?.state === 'termination-pending') return session
+  if (isAttachablePersistentSshState(session.persistence?.state)) {
+    return {
+      ...session,
+      dormant: false,
+      startMode: mode,
+      status: 'Reattaching…',
+    }
+  }
   const action = session.resumeOnStart ? 'resume' : 'start'
   return {
     ...session,

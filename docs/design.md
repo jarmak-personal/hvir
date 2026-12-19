@@ -142,6 +142,7 @@ mutations hvir exposes are exact, bounded navigation operations.
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-020](adr/ADR-020-two-explicit-recovery-skips-forget-record.md) | partial | Indefinite recovery-record retention until explicit close.
 > Superseded by: [ADR-031](adr/ADR-031-transparent-provider-context-assumptions.md) | partial | Requiring an authoritative context window for pressure presentation and one universal threshold pair.
+> Superseded by: [ADR-097](adr/ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | SSH terminal continuity, attachment-versus-termination cleanup, exact live attachment before provider recovery, and minimal in-memory remote tmux ownership/incarnation markers; local direct PTYs, no PTY daemon, no tmux control mode, no second remote registry, and exact harness recovery after confirmed loss remain unchanged.
 
 The PTY supervisor and providers recover exact harness conversations from provider-owned
 persistence; hvir does not guess ambient sessions or preserve PTYs in a daemon.
@@ -170,6 +171,7 @@ worktree orchestrator.
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-019](adr/ADR-019-working-output-is-not-actionable-attention.md) | partial | Classifying ongoing post-submission output as actionable new-output attention.
 > Superseded by: [ADR-053](adr/ADR-053-local-agent-workbench-access.md) | partial | Terminal-only attention vocabulary: add separate quiet report attention, cleared by viewing that report.
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Idle-after-submission Ready timing during persistent SSH detachment: detached transport silence pauses the idle timer without raising Ready while offline, and application restart drops unavailable in-memory turn evidence; submission boundaries, focus clearing, signal priority, parent/OS rollups, and local attention remain unchanged.
 
 Terminal focus is the single clearing rule; workspace/project and OS surfaces only aggregate
 the appropriate unseen child attention.
@@ -180,6 +182,7 @@ the appropriate unseen child attention.
 > Superseded by: [ADR-045](adr/ADR-045-explicit-outside-project-viewing.md) | partial | Temporary document viewing addendum: location, document-type, and automatic image-read scope.
 > Superseded by: [ADR-055](adr/ADR-055-connection-scoped-remote-agent-client.md) | partial | Prohibition on cached remote helper files, only for the bundled connection-scoped hvir-agent client; no remote service or daemon is authorized.
 > Superseded by: [ADR-051](adr/ADR-051-approved-finite-connector-execution.md) | partial | Registered-root requirement for explicit approved connector execution and its application-local working context only.
+> Superseded by: [ADR-097](adr/ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Approved installed remote tmux >= 3.4 prerequisite, optional SSH-only persistentTerminals port on ProjectHost, and SSH transport detachment semantics; host-qualified paths, LocalHost direct PTYs, role-aware transport pooling, and no remote hvir server or daemon remain unchanged.
 
 All project operations and paths are host-qualified behind `ProjectHost`; SSH remains a
 bounded transport owned by one logical host, not an installed remote service.
@@ -202,6 +205,7 @@ Apple-silicon macOS targets.
 > Superseded by: [ADR-053](adr/ADR-053-local-agent-workbench-access.md) | partial | Protected terminal environment vocabulary only: add instance endpoint and exact workspace/session targeting.
 > Superseded by: [ADR-058](adr/ADR-058-explicit-command-once-terminal-handoff.md) | partial | Explicit fresh ordinary-shell command handoff only; persistent profiles, trusted providers, protected environment, and exact harness recovery remain unchanged.
 > Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane as the named provider-blind terminal boundary.
+> Superseded by: [ADR-097](adr/ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Matching-launch-revision requirement only for exact live attachment to a surviving persistent SSH process; fresh launches, confirmed-loss provider resume, host/trust checks, and provider-owned composition remain unchanged.
 
 Trusted main-owned providers supply exact harness semantics; data-only profiles customize
 launches without opaque shell commands or third-party harness providers. General extension
@@ -269,14 +273,16 @@ platform selection, integrity, and provenance authority.
 > Lifecycle: Partially superseded
 > Supersedes: [ADR-009](adr/ADR-009-hierarchical-attention.md) | partial | Classifying ongoing post-submission output as actionable new-output attention.
 > Superseded by: [ADR-034](adr/ADR-034-project-name-working-presentation.md) | partial | Working presentation being confined to the terminal row.
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Unqualified silence-to-Ready timing during persistent SSH detachment: detached transport silence neither completes an armed turn nor asserts live Working progress, and restart drops unavailable turn evidence; local attention, submission boundaries, focus clearing, and rollups remain unchanged.
 
 Ongoing output after a submitted turn remains visible as low-salience Working state while
 workspace and project rollups count only actionable Ready and bell signals.
 
 ### [ADR-020 — Two explicit recovery skips forget the hvir record](adr/ADR-020-two-explicit-recovery-skips-forget-record.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-006](adr/ADR-006-exact-harness-recovery.md) | partial | Indefinite recovery-record retention until explicit close.
+> Superseded by: [ADR-097](adr/ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Recovery-skip forgetting only for persistent SSH records whose remote process is live, unknown, or pending termination; two-skip forgetting still applies after confirmed remote process loss and to all local records.
 
 One explicit skip retains and marks a decision-ready recovery record; a second consecutive skip
 forgets only hvir's host-qualified metadata while provider-native recovery remains untouched.
@@ -306,6 +312,7 @@ distribution is retired after cumulative acceptance.
 > Lifecycle: Partially superseded
 > Supersedes: [ADR-008](adr/ADR-008-project-worktree-workspaces.md) | partial | Every present discovered worktree remaining open and visible.
 > Superseded by: [ADR-027](adr/ADR-027-demand-driven-workspace-activity.md) | partial | Fixed per-worktree periodic status cadence.
+> Superseded by: [ADR-097](adr/ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Confirmed workspace close immediately forgetting every terminal record only for persistent SSH sessions with unresolved offline termination; renderer/view teardown still runs while main retains the unresolved record until confirmed terminated or absent.
 
 Present inactive worktrees may close without changing Git; closed workspaces retain no runtime and
 return without activation after comparable bounded Git activity or successful rediscovery.
@@ -316,6 +323,7 @@ return without activation after comparable bounded Git activity or successful re
 > Supersedes: [ADR-012](adr/ADR-012-harness-providers-launch-profiles.md) | partial | Bare Shell defaults implicitly launching a session in an empty workspace.
 > Supersedes: [ADR-008](adr/ADR-008-project-worktree-workspaces.md) | partial | Registration or discovery implying renderer terminal runtime materialization.
 > Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Renderer-side ownership of materialized terminal runtime and presentation behind TerminalPane.
+> Superseded by: [ADR-097](adr/ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Persistent SSH session-versus-attachment lifecycle vocabulary, demand-driven automatic exact reattachment on host return, and explicit single-target materialization from Sessions without launching a fresh process; local demand-driven lifecycle and passive observation rules remain unchanged.
 
 Registered worktrees allocate no terminal runtime by registration alone; explicit materialization,
 session, PTY, presentation, and focus lifecycles remain independently owned.
@@ -335,6 +343,7 @@ remain at their owning seams, while ADR-046 replaces hvir's development measure 
 > Lifecycle: Partially superseded
 > Supersedes: [ADR-017](adr/ADR-017-defer-direct-diagnostic-report-delivery.md) | partial | Remote image staging and PTY injection prohibition only for explicit image paste in an exact supported focused terminal.
 > Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | TerminalPane ownership of clipboard-paste gesture recognition and exact fallback-byte emission.
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Renderer-scoped workspace lease removing already-inserted SSH staged images on renderer revocation, disconnect cleanup, or application shutdown only for surviving persistent SSH sessions; explicit gesture, RemoteImagePasteCoordinator ownership, private storage, 24-hour and per-host 16-image/64-MiB caps, eventual-cleanup limitation, and local fallback remain unchanged.
 
 An explicit paste gesture may privately stage a bounded local clipboard PNG on an SSH host and
 insert its path into an exact supported native harness composer, with no daemon, submission,
@@ -400,8 +409,9 @@ payload bytes and destinations, and revisioned provider composer contracts throu
 
 ### [ADR-033 — Successful discovery dismisses missing workspaces](adr/ADR-033-successful-discovery-dismisses-missing-workspaces.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-008](adr/ADR-008-project-worktree-workspaces.md) | partial | Missing worktrees remaining visible until explicit dismissal.
+> Superseded by: [ADR-097](adr/ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Missing-workspace dismissal immediately forgetting every terminal record only for live, unknown, or unresolved-termination persistent SSH sessions; Git discovery remains authoritative for catalog presence while unresolved SSH session identity stays reachable until settled.
 
 Current successful Git discovery automatically dismisses prunable and omitted workspaces through
 one host-qualified resource-cleanup lifecycle without mutating the repository.
@@ -419,6 +429,7 @@ changing navigation width, or overriding reduced-motion preferences.
 > Lifecycle: Partially superseded
 > Supersedes: [ADR-014](adr/ADR-014-modular-monolith-ownership.md) | partial | Expiry and removal metadata requirement for the named terminal-runtime.ts 600-line non-growth cap.
 > Superseded by: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Renderer-only OSC 52 parsing, decoding, and forwarding through TerminalRuntime.
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Liveness-only gating of OSC 52 clipboard writes during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes even while the attachment transport is live; bounded live OSC 52 text writes, strict refusal of OSC 52 reads, main clipboard authority, and local behavior remain unchanged.
 
 A live terminal may place bounded, decoded OSC 52 text on the application-host clipboard without
 receiving any read access; valid text remains exact and main independently validates IPC authority
@@ -600,9 +611,10 @@ does not grant project access. The initial directory-to-view slice needs no late
 
 ### [ADR-055 — Connection-scoped remote agent client](adr/ADR-055-connection-scoped-remote-agent-client.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-010](adr/ADR-010-project-host-remote-boundary.md) | partial | Prohibition on cached remote helper files, only for the bundled connection-scoped hvir-agent client; no remote service or daemon is authorized.
 > Supersedes: [ADR-053](adr/ADR-053-local-agent-workbench-access.md) | partial | Application-local transport and client-only reference response ownership, only for SSH-forwarded requests and live remote reference commands, plus protected client-path/unavailable metadata and transport-owned PATH setup.
+> Superseded by: [ADR-099](adr/ADR-099-surviving-ssh-agent-bridge-discovery-and-leases.md) | partial | Connection-scoped immutable launch endpoint metadata, launch-only bridge preparation trigger, and forward-only client file leases only for surviving persistent SSH terminals; connection-scoped socket admission and grants, remote-account trust, transport-only Rust client, cache bounds, no daemon, and no request replay remain unchanged.
 
 A transport-only bundled Rust client reaches one host-scoped, generation-pinned SSH forward,
 with bounded private cache retention and explicit additional capability grants.
@@ -874,6 +886,7 @@ with operation-scoped authority and no additional confirmation.
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-096](adr/ADR-096-native-terminal-cutover.md) | partial | Retention of the web engine as a compatibility route.
 > Superseded by: [ADR-087](adr/ADR-087-indeterminate-native-presentation-quarantine.md) | partial | Native presentation failure recovery and resource lifetime after indeterminate texture import or delivery.
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | One native terminal state per process lifetime only for persistent SSH sessions: each SSH attachment generation allocates a fresh native libghostty state with bounded pre-attach normal-screen scrollback hydration; native-host crash containment, sole engine ownership, and local state lifetimes remain unchanged.
 > Supersedes: [ADR-003](adr/ADR-003-swappable-terminal-pane.md) | partial | ghostty-web and xterm.js engine selection, stable Linux embedding prerequisite, and the single TerminalPane interface as the required native boundary.
 > Supersedes: [ADR-014](adr/ADR-014-modular-monolith-ownership.md) | partial | TerminalPane facade stability and process placement for native terminal state and presentation.
 > Supersedes: [ADR-024](adr/ADR-024-demand-driven-terminal-workspace-lifecycle.md) | partial | Renderer-side ownership of materialized terminal runtime and presentation behind TerminalPane.
@@ -903,7 +916,8 @@ only proven pre-import rejection may select same-state pixel compatibility.
 
 ### [ADR-088 — Native terminal input and reply completion](adr/ADR-088-native-terminal-input-and-reply-completion.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Unconditional dispatch of drained parser replies to the captured PTY writer only during main-owned persistent SSH hydration feeds, which drain and discard historical replies before switching to live reply dispatch.
 
 Encode against the same native Surface/parser while main retains provider and PTY authority.
 Distinguish parsed output, native feed IO, reply dispatch and input mutation/frame completion;
@@ -912,7 +926,8 @@ keep browser focus/composition, readonly navigation and physical result capacity
 
 ### [ADR-089 — Native terminal effect authority](adr/ADR-089-native-terminal-effect-authority.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Liveness-only gating of transient native effects only during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes and BEL/OSC 9 attention while permitting latest title metadata retention before live attachment output begins.
 
 Copied native effects retain producer provenance and acquire current product authority only
 through existing policy owners; parser replies keep their sole consumer and native queries.
@@ -974,11 +989,55 @@ and selects them without changing packaged cutover or runtime ownership.
 
 ### [ADR-096 — Native terminal as the sole engine](adr/ADR-096-native-terminal-cutover.md)
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | Retention of the web engine as a compatibility route.
 > Supersedes: [ADR-095](adr/ADR-095-native-terminal-development-setup.md) | partial | Legacy development command and packaged engine selection.
+> Superseded by: [ADR-098](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Prohibition on reconstructing terminal state from partial output only for bounded pre-attach normal-screen scrollback hydration into a fresh native libghostty state on persistent SSH reattachment to a surviving remote tmux process; sole libghostty engine ownership, verified packaging, and no crash reconstruction after native-host loss remain unchanged.
 
 Use one native terminal engine with verified package assets and package-level rollback.
+
+### [ADR-097 — SSH-only persistent terminals via isolated remote tmux](adr/ADR-097-ssh-persistent-terminals-via-tmux.md)
+
+> Lifecycle: Active
+> Supersedes: [ADR-006](adr/ADR-006-exact-harness-recovery.md) | partial | SSH terminal continuity, attachment-versus-termination cleanup, exact live attachment before provider recovery, and minimal in-memory remote tmux ownership/incarnation markers; local direct PTYs, no PTY daemon, no tmux control mode, no second remote registry, and exact harness recovery after confirmed loss remain unchanged.
+> Supersedes: [ADR-010](adr/ADR-010-project-host-remote-boundary.md) | partial | Approved installed remote tmux >= 3.4 prerequisite, optional SSH-only persistentTerminals port on ProjectHost, and SSH transport detachment semantics; host-qualified paths, LocalHost direct PTYs, role-aware transport pooling, and no remote hvir server or daemon remain unchanged.
+> Supersedes: [ADR-012](adr/ADR-012-harness-providers-launch-profiles.md) | partial | Matching-launch-revision requirement only for exact live attachment to a surviving persistent SSH process; fresh launches, confirmed-loss provider resume, host/trust checks, and provider-owned composition remain unchanged.
+> Supersedes: [ADR-020](adr/ADR-020-two-explicit-recovery-skips-forget-record.md) | partial | Recovery-skip forgetting only for persistent SSH records whose remote process is live, unknown, or pending termination; two-skip forgetting still applies after confirmed remote process loss and to all local records.
+> Supersedes: [ADR-023](adr/ADR-023-closed-workspace-lifecycle.md) | partial | Confirmed workspace close immediately forgetting every terminal record only for persistent SSH sessions with unresolved offline termination; renderer/view teardown still runs while main retains the unresolved record until confirmed terminated or absent.
+> Supersedes: [ADR-024](adr/ADR-024-demand-driven-terminal-workspace-lifecycle.md) | partial | Persistent SSH session-versus-attachment lifecycle vocabulary, demand-driven automatic exact reattachment on host return, and explicit single-target materialization from Sessions without launching a fresh process; local demand-driven lifecycle and passive observation rules remain unchanged.
+> Supersedes: [ADR-033](adr/ADR-033-successful-discovery-dismisses-missing-workspaces.md) | partial | Missing-workspace dismissal immediately forgetting every terminal record only for live, unknown, or unresolved-termination persistent SSH sessions; Git discovery remains authoritative for catalog presence while unresolved SSH session identity stays reachable until settled.
+
+SSH terminals run in an isolated remote `tmux >= 3.4` server behind an optional SSH-only
+`ProjectHost` capability with exact incarnation markers, durable intent before dispatch,
+separate detach-versus-termination lifetimes, and zero local tmux dependency. See
+[the SSH persistent terminal contract](ssh-persistent-terminals.md).
+
+### [ADR-098 — Persistent SSH attachment hydration, native terminal effects, attention, and image leases](adr/ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md)
+
+> Lifecycle: Active
+> Supersedes: [ADR-009](adr/ADR-009-hierarchical-attention.md) | partial | Idle-after-submission Ready timing during persistent SSH detachment: detached transport silence pauses the idle timer without raising Ready while offline, and application restart drops unavailable in-memory turn evidence; submission boundaries, focus clearing, signal priority, parent/OS rollups, and local attention remain unchanged.
+> Supersedes: [ADR-019](adr/ADR-019-working-output-is-not-actionable-attention.md) | partial | Unqualified silence-to-Ready timing during persistent SSH detachment: detached transport silence neither completes an armed turn nor asserts live Working progress, and restart drops unavailable turn evidence; local attention, submission boundaries, focus clearing, and rollups remain unchanged.
+> Supersedes: [ADR-026](adr/ADR-026-explicit-ssh-image-paste.md) | partial | Renderer-scoped workspace lease removing already-inserted SSH staged images on renderer revocation, disconnect cleanup, or application shutdown only for surviving persistent SSH sessions; explicit gesture, RemoteImagePasteCoordinator ownership, private storage, 24-hour and per-host 16-image/64-MiB caps, eventual-cleanup limitation, and local fallback remain unchanged.
+> Supersedes: [ADR-035](adr/ADR-035-bounded-osc52-clipboard-write.md) | partial | Liveness-only gating of OSC 52 clipboard writes during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes even while the attachment transport is live; bounded live OSC 52 text writes, strict refusal of OSC 52 reads, main clipboard authority, and local behavior remain unchanged.
+> Supersedes: [ADR-086](adr/ADR-086-native-terminal-state-and-presentation.md) | partial | One native terminal state per process lifetime only for persistent SSH sessions: each SSH attachment generation allocates a fresh native libghostty state with bounded pre-attach normal-screen scrollback hydration; native-host crash containment, sole engine ownership, and local state lifetimes remain unchanged.
+> Supersedes: [ADR-088](adr/ADR-088-native-terminal-input-and-reply-completion.md) | partial | Unconditional dispatch of drained parser replies to the captured PTY writer only during main-owned persistent SSH hydration feeds, which drain and discard historical replies before switching to live reply dispatch.
+> Supersedes: [ADR-089](adr/ADR-089-native-terminal-effect-authority.md) | partial | Liveness-only gating of transient native effects only during main-owned persistent SSH hydration feeds, which suppress historical OSC 52 writes and BEL/OSC 9 attention while permitting latest title metadata retention before live attachment output begins.
+> Supersedes: [ADR-096](adr/ADR-096-native-terminal-cutover.md) | partial | Prohibition on reconstructing terminal state from partial output only for bounded pre-attach normal-screen scrollback hydration into a fresh native libghostty state on persistent SSH reattachment to a surviving remote tmux process; sole libghostty engine ownership, verified packaging, and no crash reconstruction after native-host loss remain unchanged.
+
+Ordinary `tmux attach-session` plus bounded normal-screen scrollback hydration feeds a fresh
+native `libghostty` state per SSH attachment generation under main-owned hydration provenance,
+pausing detached idle attention and binding already-inserted SSH images to exact session
+lifetimes. See [the SSH persistent terminal contract](ssh-persistent-terminals.md).
+
+### [ADR-099 — Surviving SSH hvir-agent bridge discovery, preparation demand, and client leases](adr/ADR-099-surviving-ssh-agent-bridge-discovery-and-leases.md)
+
+> Lifecycle: Active
+> Supersedes: [ADR-055](adr/ADR-055-connection-scoped-remote-agent-client.md) | partial | Connection-scoped immutable launch endpoint metadata, launch-only bridge preparation trigger, and forward-only client file leases only for surviving persistent SSH terminals; connection-scoped socket admission and grants, remote-account trust, transport-only Rust client, cache bounds, no daemon, and no request replay remain unchanged.
+
+Surviving SSH terminals locate fresh connection-scoped `hvir-agent` bridges through a stable
+lineage-scoped `PATH` prefix and atomic session discovery pointer, with explicit demand
+triggers and per-session `RemoteClientCache` leases preserving ADR-055's bounds and
+connection-scoped grant authority. See [the SSH persistent terminal contract](ssh-persistent-terminals.md).
 
 ## 5. Architecture
 

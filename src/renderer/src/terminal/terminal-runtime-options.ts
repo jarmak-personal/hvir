@@ -5,7 +5,9 @@ import type {
   HarnessTelemetry,
   HostConnectionState,
   HostPath,
+  PersistentTerminalDetachedReason,
   TerminalIdentityStatus,
+  TerminalPersistenceSummary,
 } from '../../../shared'
 import type {
   TerminalColorTheme,
@@ -35,6 +37,8 @@ export interface TerminalRuntimeOptions {
   readonly harnessSessionId?: string
   readonly forkRequest?: TerminalForkRequest
   readonly resumeOnStart: boolean
+  readonly persistence?: TerminalPersistenceSummary
+  readonly persistentDemanded?: boolean
   readonly startMode: 'interactive' | 'bulk'
   readonly position: number
   readonly active: boolean
@@ -57,6 +61,9 @@ export interface TerminalRuntimeOptions {
   ) => void
   readonly onStartFailed?: (reason: string) => void
   readonly onExit?: (exitCode: number) => void
+  readonly onDetached?: (reason: PersistentTerminalDetachedReason) => void
+  readonly onPersistence?: (persistence: TerminalPersistenceSummary) => void
+  readonly onReattached?: () => void
   readonly onStarted: () => void
   readonly onFreshStarted: (started: FreshTerminalStart) => void
   readonly onCapabilities: (capabilities: HarnessProviderCapabilities) => void

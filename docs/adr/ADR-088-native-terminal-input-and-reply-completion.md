@@ -1,6 +1,7 @@
 # ADR-088: Native terminal input and reply completion
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-098](ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Unconditional dispatch of drained parser replies to the captured PTY writer only during main-owned persistent SSH hydration feeds, which drain and discard historical replies before switching to live reply dispatch.
 
 ## Context
 

@@ -3,6 +3,7 @@
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-096](ADR-096-native-terminal-cutover.md) | partial | Retention of the web engine as a compatibility route.
 > Superseded by: [ADR-087](ADR-087-indeterminate-native-presentation-quarantine.md) | partial | Native presentation failure recovery and resource lifetime after indeterminate texture import or delivery.
+> Superseded by: [ADR-098](ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | One native terminal state per process lifetime only for persistent SSH sessions: each SSH attachment generation allocates a fresh native libghostty state with bounded pre-attach normal-screen scrollback hydration; native-host crash containment, sole engine ownership, and local state lifetimes remain unchanged.
 > Supersedes: [ADR-003](ADR-003-swappable-terminal-pane.md) | partial | ghostty-web and xterm.js engine selection, stable Linux embedding prerequisite, and the single TerminalPane interface as the required native boundary.
 > Supersedes: [ADR-014](ADR-014-modular-monolith-ownership.md) | partial | TerminalPane facade stability and process placement for native terminal state and presentation.
 > Supersedes: [ADR-024](ADR-024-demand-driven-terminal-workspace-lifecycle.md) | partial | Renderer-side ownership of materialized terminal runtime and presentation behind TerminalPane.

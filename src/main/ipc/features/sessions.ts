@@ -4,7 +4,7 @@ import { asSessionsWorkspaceRuntimeId } from '../../../shared'
 
 type SessionsIpcDeps = Pick<
   IpcDeps,
-  'rendererResources' | 'sessionsObservation' | 'switchWorkspace'
+  'rendererResources' | 'sessionsObservation' | 'switchWorkspace' | 'persistentSsh'
 >
 
 export function registerSessionsIpc(ipc: IpcRegistrar, deps: SessionsIpcDeps): void {
@@ -67,6 +67,41 @@ export function registerSessionsIpc(ipc: IpcRegistrar, deps: SessionsIpcDeps): v
       workspaceQualifier: target.workspaceQualifier,
       workspaceRuntimeId: asSessionsWorkspaceRuntimeId(target.workspaceId),
       livePty: target.livePty,
+    }
+  })
+
+  ipc.handle('sessions:persistent-action', async (request, context) => {
+    const owner = context.owner()
+    deps.rendererResources.assertCurrent(owner)
+    const target = deps.sessionsObservation.resolvePersistentAction(owner, request)
+    if (target.outcome === 'unavailable') return target
+    if (request.action === 'terminate') {
+      if (!deps.persistentSsh) {
+        return { outcome: 'unavailable' as const, reason: 'action-unavailable' as const }
+      }
+      const result = await deps.persistentSsh.terminate(
+        target.handle,
+        target.workspaceRoot,
+      )
+      return result
+    }
+    if (request.action === 'abandon') {
+      if (!deps.persistentSsh) {
+        return { outcome: 'unavailable' as const, reason: 'action-unavailable' as const }
+      }
+      await deps.persistentSsh.abandon(target.handle)
+      return { outcome: 'abandoned' as const }
+    }
+    if (!target.workspaceId) {
+      return { outcome: 'unavailable' as const, reason: 'workspace-unavailable' as const }
+    }
+    return {
+      outcome: 'resolved' as const,
+      handle: target.handle,
+      workspaceQualifier: target.workspaceQualifier,
+      workspaceRuntimeId: asSessionsWorkspaceRuntimeId(target.workspaceId),
+      hostId: target.hostId,
+      persistence: target.persistence,
     }
   })
 }

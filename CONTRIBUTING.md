@@ -458,23 +458,80 @@ Real SSH server behavior is an opt-in acceptance boundary, not a pull-request de
 
 The command never reads ambient SSH config, agents, default hosts, passwords, or trust stores. It
 exits with status 2 and reports `unavailable` when all target settings are absent; a partial or
-invalid configuration fails. One logical `SshHost` then exercises exec, SFTP, real watch/poll,
-supervised PTY plus provider observation, direct loopback streaming, pooled transport capacity,
-and explicit disconnect/reconnect. Every remote file stays under a fresh host-qualified project
-root. The target must provide POSIX `sh`, SFTP, and `python3`; Python runs only one bounded
-in-memory loopback server and is not installed or retained by hvir. Cleanup requires the exact
-per-run ownership marker before removing that root, stops all streams/PTYs/watches, disconnects
-transports, and installs no remote service. `SIGHUP`, `SIGINT`, and `SIGTERM` enter that same
-bounded cleanup path instead of exiting around it. Failure output and
-the optional `HVIR_REAL_SSH_ARTIFACT_DIR` artifact contain only the closed phase and failure
-reason, connection/watch state, resource counts/flags, transport counts, and duration—never
-target configuration, credentials, fingerprints, paths, terminal output, or remote file contents.
+invalid configuration fails. Merely configuring the base `HVIR_REAL_SSH_*` variables exercises
+only the base `SshHost` contract (exec, SFTP, real watch/poll, supervised PTY plus provider
+observation, direct loopback streaming, pooled transport capacity, and explicit
+disconnect/reconnect) and does **not** opt into persistence, network disruption, logout-policy,
+or destructive scenarios. Every remote file stays under a fresh host-qualified project root. The
+target must provide POSIX `sh`, SFTP, and `python3`; Python runs only one bounded in-memory
+loopback server and is not installed or retained by hvir.
 
-The monthly/manual `Real-host SSH acceptance` workflow reads the same values from the protected
-`real-host-ssh` environment. With no configured target its acceptance job is visibly skipped; a
-partially configured target fails the availability job. This leaves deterministic `SshHost` and
-transport tests as the first pull-request evidence while keeping mutable infrastructure outside
-the universal gate.
+To exercise SSH persistent terminals ([ADR-097](docs/adr/ADR-097-ssh-persistent-terminals-via-tmux.md),
+[contract & closure matrix](docs/ssh-persistent-terminals.md#9-1087-required-real-host-closure-matrix)),
+supply Linux and macOS targets in separate explicitly configured invocations of the same
+`HVIR_REAL_SSH_*` variables with explicit capability opt-ins:
+
+- `HVIR_REAL_SSH_CAPABILITIES`: comma-separated list from `persistence`, `outage`,
+  `logout-policy`, `tmux-server-loss`, and `host-reboot`. Any capability beyond `persistence`
+  requires `persistence`.
+- `HVIR_REAL_SSH_DISPOSABLE_HOST=1`: required in addition to `HVIR_REAL_SSH_CAPABILITIES` for
+  `logout-policy`, `tmux-server-loss`, or `host-reboot`, confirming the target is an explicitly
+  disposable host/account or VM (disposable session ownership alone is insufficient).
+- `HVIR_REAL_SSH_OUTAGE_MS`: optional controlled blackhole outage duration in milliseconds when
+  `outage` is selected (default `36000`, minimum `32000` to strictly exceed `SshHost`'s 30-second
+  keepalive/teardown interval, maximum `180000` to fit within the 20-minute automated deadline).
+  Longer manual sleep or VM reboot exercises use a separately bounded explicit run rather than
+  extending the scheduled job.
+- `HVIR_REAL_SSH_REBOOT_COMMAND`: required when `host-reboot` is selected (in addition to
+  `HVIR_REAL_SSH_DISPOSABLE_HOST=1`). Supplies the explicit external controller command that
+  reboots the disposable VM (for example a hypervisor or cloud CLI reboot command); the runner
+  spawns an owned persistent session, detaches cleanly, runs the external reboot command, waits
+  within a bounded deadline for SSH connectivity to return, and verifies truthful
+  `confirmed-absent` loss without claiming continuity. Never logged or written to artifacts.
+- `HVIR_REAL_SSH_REBOOT_TIMEOUT_MS`: optional bounded wait for the disposable VM to return over
+  SSH when `host-reboot` is selected (default `240000`, range `30000`–`600000`).
+- `HVIR_REAL_SSH_EXPECT_PREREQUISITE_REFUSAL=1`: optional negative prerequisite check (requires
+  `HVIR_REAL_SSH_CAPABILITIES=persistence` only) that verifies a target missing `tmux >= 3.4`
+  fails closed with an actionable refusal rather than silently falling back to a raw SSH PTY.
+
+Every phase runs under an explicit finite timeout inside an 18-minute overall run envelope that
+reserves 2 minutes for bounded cleanup within the 20-minute workflow ceiling. Result
+classification keeps every outcome distinct: `passed`, `opted-out`, `prerequisite-refused`,
+`unavailable` (exit 2), `failed`, and `cleanup-blocked`. An opted-in target missing supported
+`tmux >= 3.4` produces `prerequisite-refused` before persistence scenarios run; that satisfies
+only the designated negative prerequisite test and never a supported persistence row.
+
+Cleanup targets only exact owned persistent SSH sessions and the marker-verified disposable
+project root after success, failure, or `SIGHUP`/`SIGINT`/`SIGTERM`, stops all streams, PTYs,
+and watches, disconnects transports, and installs no remote service. Owned sessions are
+untracked only after confirmed `terminated` or `already-absent`. If the host is unreachable or
+termination cannot be confirmed while owned remote sessions remain, local reconciliation state
+is preserved and `cleanup-blocked` takes precedence as the final failure classification (with
+any earlier failing phase/reason recorded alongside it) and non-secret manual `tmux` recovery
+commands instead of claiming cleanup succeeded. Failure output
+and the optional `HVIR_REAL_SSH_ARTIFACT_DIR` artifacts (`real-host-ssh-failure.json` and
+`real-host-ssh-result.json`) retain only closed phase/scenario classifications, identity-match
+and progress booleans, connection/watch state, resource counts/flags, transport counts, and
+duration—never target configuration, credentials, fingerprints, paths, terminal output, or
+remote file contents.
+
+For native `hvir-agent` surviving-process bridge coverage (ADR-099) on a configured real SSH
+host with a built candidate binary, run:
+
+```sh
+npm run probe:agent:ssh -- <target> /path/to/hvir-agent --persistent
+```
+
+Run the four platform rows (`L-L`, `L-M`, `M-L`, `M-M`) defined in
+[`docs/ssh-persistent-terminals.md`](docs/ssh-persistent-terminals.md#9-1087-required-real-host-closure-matrix)
+with exact candidate revision/build, OS/tmux versions, launch channel, and linked evidence; use
+the [signed macOS SSH acceptance channel](docs/macos-ssh-acceptance.md) for macOS LAN rows.
+
+The monthly/manual `Real-host SSH acceptance` workflow reads only the base target values from the
+protected `real-host-ssh` environment (20-minute job deadline, zero persistence/outage/destructive
+opt-ins). With no configured target its acceptance job is visibly skipped; a partially configured
+target fails the availability job. This leaves deterministic `SshHost` and transport tests as the
+first pull-request evidence while keeping mutable infrastructure outside the universal gate.
 
 Native package acceptance is the distribution boundary, not a second product workflow. On a
 disposable matching host, build the native package and run `npm run smoke:linux:installed` or

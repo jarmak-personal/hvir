@@ -10,6 +10,8 @@ export interface TerminalWorkspaceController {
   ) => string | undefined
   readonly hasSession: (id: string) => boolean
   readonly selectSession: (id: string) => boolean
+  readonly demandPersistentSession?: (id: string) => boolean
+  readonly releasePersistentDemand?: (id: string) => void
   readonly transferOut: (id: string) => TerminalSession | undefined
   readonly transferIn: (session: TerminalSession) => void
 }

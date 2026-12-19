@@ -3,6 +3,7 @@
 > Lifecycle: Partially superseded
 > Superseded by: [ADR-019](ADR-019-working-output-is-not-actionable-attention.md) | partial | Classifying ongoing post-submission output as actionable new-output attention.
 > Superseded by: [ADR-053](ADR-053-local-agent-workbench-access.md) | partial | Terminal-only attention vocabulary: add separate quiet report attention, cleared by viewing that report.
+> Superseded by: [ADR-098](ADR-098-persistent-ssh-native-terminal-hydration-and-effects.md) | partial | Idle-after-submission Ready timing during persistent SSH detachment: detached transport silence pauses the idle timer without raising Ready while offline, and application restart drops unavailable in-memory turn evidence; submission boundaries, focus clearing, signal priority, parent/OS rollups, and local attention remain unchanged.
 
 ## Context
 

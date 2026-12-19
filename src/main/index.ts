@@ -17,14 +17,13 @@ import { AttentionBadge } from './attention-badge'
 import { HarnessProfileStore } from './harness/harness-profile-store'
 import { HarnessProbeManager } from './harness/harness-probe'
 import { harnessProviders } from './harness/harness-provider'
-import { createElectronRemoteImagePasteCoordinator } from './harness/electron-clipboard-image'
+import { installRemoteImagePaste } from './harness/electron-clipboard-image'
 import { ProjectWatchController } from './project-watch'
 import { WorkspaceCoordinator } from './workspace-coordinator'
 import { createWorkspaceCleanup } from './workspace-cleanup'
 import { WorkspaceRemovalCoordinator } from './workspace-removal-coordinator'
 import { TerminalSessionRegistry } from './terminal/session-registry'
 import { TerminalWorkspaceMoveCoordinator } from './terminal/terminal-workspace-move-coordinator'
-import { installTerminalIdentityPublication } from './terminal/terminal-identity-publication'
 import { RendererResourceScopes, type RendererOwner } from './renderer-resource-scopes'
 import { createRendererPresentationInstaller } from './renderer-presentation-resources'
 import { createElectronWindowManager } from './window/electron-window-manager'
@@ -237,6 +236,8 @@ function createWorkbenchEntry(): void {
       diagnostics,
       terminalSessionRegistry,
       rendererScopes,
+      hostCatalog,
+      rendererEvents,
     )
     ptySupervisor = terminals.ptySupervisor
     const sessionsPorts = installApplicationSessionsObservation(
@@ -256,17 +257,14 @@ function createWorkbenchEntry(): void {
       harnessProviders,
       harnessProfileStore,
     )
-    const remoteImagePaste = runtime.own(
-      'remote image paste coordinator',
-      createElectronRemoteImagePasteCoordinator({
-        ptys: ptySupervisor,
-        resources: rendererScopes,
-        getHost: (hostId) => hostCatalog?.hostById(hostId),
-      }),
-      (coordinator) => coordinator.dispose(),
-    )
-    const workspaceCleanup = createWorkspaceCleanup({
+    const remoteImagePaste = installRemoteImagePaste(runtime, {
       ptys: ptySupervisor,
+      resources: rendererScopes,
+      getHost: (hostId) => hostCatalog?.hostById(hostId),
+      lifecycle: terminals.terminalLifecycle,
+    })
+    const workspaceCleanup = createWorkspaceCleanup({
+      ...terminals,
       resources: rendererScopes,
       sessions: terminalSessionRegistry,
       webPanes: webPaneRoutes,
@@ -339,7 +337,6 @@ function createWorkbenchEntry(): void {
       }),
       (badge) => badge.clear(),
     )
-    installTerminalIdentityPublication(runtime, ptySupervisor, rendererEvents)
     const withSshPresentation = <T>(owner: RendererOwner, operation: () => T): T => {
       if (!sshPrompter) throw new Error('SSH prompting is unavailable')
       return sshPrompter.runForOwner(owner, operation)
@@ -400,7 +397,7 @@ function createWorkbenchEntry(): void {
       }),
       (router) => router.dispose(),
     )
-    void surfaces.start(sessionsPorts.context, hostCatalog, ptySupervisor)
+    void surfaces.start(sessionsPorts.context, hostCatalog, terminals)
     createWindow() // Paint before background watch and Git discovery touches a slow directory.
     if (projectRegistry.active.host.connectionState === 'connected') {
       void workspaceCoordinator

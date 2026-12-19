@@ -3,6 +3,7 @@
 > Lifecycle: Partially superseded
 > Supersedes: [ADR-008](ADR-008-project-worktree-workspaces.md) | partial | Every present discovered worktree remaining open and visible.
 > Superseded by: [ADR-027](ADR-027-demand-driven-workspace-activity.md) | partial | Fixed per-worktree periodic status cadence.
+> Superseded by: [ADR-097](ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Confirmed workspace close immediately forgetting every terminal record only for persistent SSH sessions with unresolved offline termination; renderer/view teardown still runs while main retains the unresolved record until confirmed terminated or absent.
 
 ## Context
 

@@ -71,6 +71,7 @@ export function TerminalWorkspaceCollection({
                   onOpenTerminalSettings={onOpenTerminalSettings}
                   onOpenHarnessSettings={onOpenHarnessSettings}
                   onAddHarness={onAddHarness}
+                  onConnectHost={runtime.connectHost}
                 />,
               ]
             : [],

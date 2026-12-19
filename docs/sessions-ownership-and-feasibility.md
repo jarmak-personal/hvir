@@ -154,7 +154,11 @@ provider boundaries.
 The exact `TerminalRuntime` remains the session surface owner. Its
 `TerminalSurfaceAttachment` grants at most one attachment lease at a time; the
 `TerminalWorkspaceRuntimeOwner` may resolve a safe terminal handle to that existing
-runtime but may not create one to satisfy Sessions. The lease moves the actual retained
+runtime and never creates one during passive Sessions observation. Explicit Sessions
+Interact for one retained persistent SSH session may materialize only that selected
+target's existing runtime/attachment demand through `SessionsCommandPort` without
+launching a replacement remote process, then borrow the resulting `TerminalPane`
+surface through the same exclusive lease. The lease moves the actual retained
 `TerminalPane` surface between its workspace container and one Sessions detail container.
 It never creates a preview, second terminal pane, second PTY, copied transcript, provider
 UI, or per-card surface.
@@ -224,13 +228,37 @@ Renderer transfer owners retain model and surface ownership; Interact reacquires
 the resulting workspace and displays that current context.
 
 Command views depend on the Sessions command port; the terminal capability's named command
-coordinator implements it using existing workspace, profile, launch, and transfer ports. Shared
-contracts depend on no renderer or main implementation. Runtime and erased imports obey the
-same directions, enforced by the existing process rules and a focused command-contract rule.
+coordinator implements it using existing workspace, host-connection, profile, launch,
+persistent-SSH lifecycle, and transfer ports. Shared contracts depend on no renderer or
+main implementation. Runtime and erased imports obey the same directions, enforced by the
+existing process rules and a focused command-contract rule.
+
+For persistent SSH sessions (ADR-097), `SessionsCommandPort` additionally exposes explicit
+Reconnect, retained-session Interact, and unresolved-termination resolution commands:
+
+- Passive Sessions opening, hovering, selection, and detail observation remain strictly
+  read-only and never connect a host, request authentication, materialize a workspace, or
+  attach a remote session.
+- Explicit Reconnect and Interact validate the opaque target with main
+  (`sessions:persistent-action`), coalesce overlapping commands per exact host and terminal
+  handle so duplicate attachment work or authentication prompts do not occur, delegate host
+  connection to the existing host owner when disconnected, materialize only the selected
+  target's runtime/attachment demand without starting sibling dormant rows or a fresh remote
+  process, and borrow the resulting exclusive surface lease for Interact.
+- Explicit termination resolution (`Retry termination` / `Terminate remote` and explicit
+  confirmed `Forget from hvir`) delegates opaque targets to main's persistent SSH lifecycle
+  owner so offline closes, closed or dismissed workspaces, and removed projects retain a
+  visible resolution path without leaking raw host paths, tmux targets, socket paths, or
+  remote incarnation values into Sessions IPC or presentation.
+- Cancellation, hiding, departure, workspace switching, renderer rollover, and competing
+  leases revoke only the requesting view's pending demand and presentation authority; shared
+  host connections, other consumers, surviving remote processes, and already-admitted main
+  termination work remain intact.
+
 Each command checks exact workspace identity and current connection/selection before delegating.
-Cancellation, hiding, departure, and stale results revoke pending UI work. A move that already
-committed still reconciles its terminal owners after the requesting view departs; navigation
-never stops the live session.
+Cancellation, hiding, departure, and stale results revoke pending UI work. A move or
+termination that already committed still reconciles its owners after the requesting view
+departs; navigation never stops the live session.
 
 ## Provider topology feasibility
 

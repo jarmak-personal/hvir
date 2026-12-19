@@ -1,7 +1,8 @@
 # ADR-020: Two explicit recovery skips forget the hvir record
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-006](ADR-006-exact-harness-recovery.md) | partial | Indefinite recovery-record retention until explicit close.
+> Superseded by: [ADR-097](ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Recovery-skip forgetting only for persistent SSH records whose remote process is live, unknown, or pending termination; two-skip forgetting still applies after confirmed remote process loss and to all local records.
 
 ## Context
 

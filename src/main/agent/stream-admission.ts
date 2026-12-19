@@ -89,16 +89,34 @@ export class AgentStreamAdmission {
         socket.destroy()
         return
       }
+      let parsed: unknown
       let request: AgentRequest
       try {
-        request = validateAgentRequest(
-          JSON.parse(
-            new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)),
-          ),
+        parsed = JSON.parse(
+          new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)),
         )
+        request = validateAgentRequest(parsed)
       } catch {
+        const incompatible =
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          typeof (parsed as Record<string, unknown>)['contract'] === 'string' &&
+          (parsed as Record<string, unknown>)['contract'] !== '1.0'
         socket.end(
-          `${JSON.stringify(agentFailure('invalid-request', 'Invalid command frame; agent contract 1.0 is required', 64))}\n`,
+          `${JSON.stringify(
+            incompatible
+              ? agentFailure(
+                  'incompatible-client',
+                  'This hvir-agent client uses an incompatible contract version; agent contract 1.0 is required. Restart the terminal or update hvir',
+                  69,
+                )
+              : agentFailure(
+                  'invalid-request',
+                  'Invalid command frame; agent contract 1.0 is required',
+                  64,
+                ),
+          )}\n`,
         )
         return
       }

@@ -1,7 +1,8 @@
 # ADR-033: Successful discovery dismisses missing workspaces
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
 > Supersedes: [ADR-008](ADR-008-project-worktree-workspaces.md) | partial | Missing worktrees remaining visible until explicit dismissal.
+> Superseded by: [ADR-097](ADR-097-ssh-persistent-terminals-via-tmux.md) | partial | Missing-workspace dismissal immediately forgetting every terminal record only for live, unknown, or unresolved-termination persistent SSH sessions; Git discovery remains authoritative for catalog presence while unresolved SSH session identity stays reachable until settled.
 
 ## Context
 

@@ -80,3 +80,30 @@ main-executable UUID, and Local Network usage description for each copy. Record 
 coexistence outcome with the governing issue or pull request; do not add acceptance logs to an
 ADR. Diagnostic reports remain bounded and content-free and identify their compiled `release` or
 `ssh-acceptance` channel without revealing the selected user-data path.
+
+## Persistent SSH session coexistence on macOS LAN targets
+
+For macOS LAN rows in the [SSH persistent terminals closure matrix](ssh-persistent-terminals.md#9-1087-required-real-host-closure-matrix)
+(**M-L** LAN and **M-M** LAN), raw Electron (`npm run dev`, `npm run preview`) and unsigned or
+ad-hoc bundles never substitute for this Developer ID signed channel (`dev.hvir.ssh-acceptance`)
+and its clean-state coexistence checks.
+
+With both the installed release (`dev.hvir.app`) and the signed acceptance application
+(`dev.hvir.ssh-acceptance`) authorized for Local Network access and connected to the pinned
+LAN SSH target (`tmux >= 3.4`):
+
+1. Start a persistent SSH terminal in `hvir SSH Acceptance` running a continuous parent/child
+   workload (writing monotonic ticks to a disposable remote project file) and note its PIDs.
+2. Exercise disconnect/reconnect, laptop sleep/resume or Wi-Fi change, project close/reopen,
+   and clean quit/relaunch (`npm run acceptance:ssh:macos`) plus abrupt termination. Confirm
+   the remote parent and child advanced during the unavailable interval and reattached to the
+   same processes.
+3. Confirm `ownerLineage` isolation between the two channels: the installed release
+   (`dev.hvir.app`, separate user-data root) never claims, attaches to, or terminates remote
+   `tmux` sessions owned by `dev.hvir.ssh-acceptance`, and vice versa.
+4. Explicitly close the test session in `hvir SSH Acceptance` and verify only that owned
+   remote session is terminated while personal `tmux` sessions and the other channel's
+   sessions remain intact.
+
+Signed coexistence evidence covers macOS LAN rows only; it never substitutes for Linux
+application-host rows or non-LAN rows.

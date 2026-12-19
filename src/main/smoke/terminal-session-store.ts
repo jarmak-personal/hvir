@@ -73,18 +73,68 @@ export async function createSmokeTerminalSessionStore(
     authorizeReplacement: () => false,
     flush: () => Promise.resolve(),
   }
-  const selected =
+  const isSessionsProjection =
+    process.env['HVIR_SMOKE_SCENARIO'] === 'sessions-projection'
+  const useRegistry =
     process.env['HVIR_EXTENSION_TERMINAL_PROBE'] === '1' ||
     process.env['HVIR_SMOKE_SCENARIO'] === 'terminal-presentation' ||
     process.env['HVIR_SMOKE_SCENARIO'] === 'native-terminal-workbench'
-      ? await TerminalSessionRegistry.load(
-          resources.host,
-          joinHostPath(defaultRoot, '.terminal-command-recovery.json'),
-        )
+  const persistentRegistryPath = joinHostPath(
+    defaultRoot,
+    '.sessions-projection-persistent-ssh.json',
+  )
+  let persistentRegistry: TerminalSessionRegistry | undefined
+  if (isSessionsProjection) {
+    await resources.host.removeFile(persistentRegistryPath, { ignoreMissing: true })
+    resources.cleanup.defer('sessions-projection persistent SSH file', () =>
+      resources.host.removeFile(persistentRegistryPath, { ignoreMissing: true }),
+    )
+    persistentRegistry = await TerminalSessionRegistry.load(
+      resources.host,
+      persistentRegistryPath,
+    )
+    resources.cleanup.defer('sessions-projection persistent registry', () =>
+      persistentRegistry!.flush(),
+    )
+  }
+  const compositeSessionsStore: TerminalSessionStore & TerminalSessionObservationSource =
+    persistentRegistry
+      ? {
+          ...store,
+          list: (root) => [...store.list(root), ...persistentRegistry.list(root)],
+          get: (id) => persistentRegistry.get(id) ?? store.get(id),
+          observationSnapshot: () => [
+            ...store.observationSnapshot(),
+            ...persistentRegistry.observationSnapshot(),
+          ],
+          observe: (listener) => {
+            const stopBase = store.observe(listener)
+            const stopPersistent = persistentRegistry.observe(listener)
+            return () => {
+              void stopBase()
+              void stopPersistent()
+            }
+          },
+          forget: async (root, id) => {
+            await store.forget(root, id)
+            await persistentRegistry.forget(root, id)
+          },
+          flush: async () => {
+            await store.flush()
+            await persistentRegistry.flush()
+          },
+        }
       : store
+  const selected = useRegistry
+    ? await TerminalSessionRegistry.load(
+        resources.host,
+        joinHostPath(defaultRoot, '.terminal-command-recovery.json'),
+      )
+    : compositeSessionsStore
   resources.cleanup.defer('smoke terminal session store', () => selected.flush())
   return {
     store: selected,
+    registry: persistentRegistry,
     set: (next: readonly TerminalRecoverySession[]): void => {
       sessions = next
       roots.clear()
@@ -96,6 +146,6 @@ export async function createSmokeTerminalSessionStore(
       publish()
     },
     has: (root: HostPath, sessionId: string): boolean =>
-      store.list(root).some((session) => session.id === sessionId),
+      selected.list(root).some((session) => session.id === sessionId),
   }
 }

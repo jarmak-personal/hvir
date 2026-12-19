@@ -1,4 +1,9 @@
-import type { HvirApi, HarnessTelemetry, TerminalIdentityStatus } from '../../../shared'
+import type {
+  HvirApi,
+  HarnessTelemetry,
+  PersistentTerminalDetachedReason,
+  TerminalIdentityStatus,
+} from '../../../shared'
 import type { TerminalPresentation } from './terminal-pane'
 
 export const TERMINAL_HIDDEN_FLUSH_MS = 40
@@ -25,6 +30,7 @@ export interface TerminalEventRouterStats {
 export interface TerminalEventHandlers {
   readonly onData: (data: string) => void
   readonly onExit: (exitCode: number, signal?: number) => void
+  readonly onDetached?: (reason: PersistentTerminalDetachedReason) => void
   readonly onTelemetry: (telemetry: HarnessTelemetry | undefined) => void
   readonly onIdentity: (
     harnessSessionId: string | undefined,
@@ -92,6 +98,11 @@ export class TerminalEventRouter {
       api.on('pty:exit', ({ id, exitCode, signal }) => {
         const route = this.routes.get(id)
         if (route) route.exit(exitCode, signal)
+        else this.unroutedEvents += 1
+      }),
+      api.on('pty:detached', ({ id, reason }) => {
+        const route = this.routes.get(id)
+        if (route) route.detached(reason)
         else this.unroutedEvents += 1
       }),
       api.on('pty:telemetry', ({ id, telemetry }) => {
@@ -197,6 +208,16 @@ class TerminalEventRouteState implements TerminalEventRoute {
     this.flush()
     try {
       this.handlers.onExit(exitCode, signal)
+    } finally {
+      this.dispose()
+    }
+  }
+
+  detached(reason: PersistentTerminalDetachedReason): void {
+    if (this.disposed) return
+    this.flush()
+    try {
+      this.handlers.onDetached?.(reason)
     } finally {
       this.dispose()
     }

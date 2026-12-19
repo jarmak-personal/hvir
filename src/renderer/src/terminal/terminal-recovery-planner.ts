@@ -3,9 +3,15 @@ import type {
   HarnessProfileProbe,
   HarnessProviderCapabilities,
   HarnessProviderDescriptor,
+  HostConnectionState,
   TerminalRecoverySession,
 } from '../../../shared'
 import type { TerminalRecoveryMode } from '../settings/settings'
+import {
+  isAttachablePersistentSshState,
+  isProtectedPersistentSshState,
+  persistentSshStatusLabel,
+} from './persistent-ssh-policy'
 import { probeAllowsAutoRestore, recoverableProfile } from './terminal-profile-recovery'
 import {
   probeLaunchUnavailable,
@@ -46,6 +52,143 @@ export type TerminalManualRecoveryPlan =
 export interface TerminalManualRecoveryDecision {
   readonly restoredIds: readonly string[]
   readonly skippedIds: readonly string[]
+}
+
+export interface PersistentRecoveryPartition {
+  readonly protectedPersistent: readonly TerminalRecoverySession[]
+  readonly recoverable: readonly TerminalRecoverySession[]
+}
+
+/**
+ * Separates protected persistent SSH sessions (`launching`, `live`, `unknown`,
+ * `termination-pending`) from ordinary recovery candidates. Protected records
+ * reconstruct directly without a provider-recovery decision or profile-revision
+ * match; confirmed-loss and local records keep existing recovery rules.
+ */
+export function partitionPersistentRecoveryRecords(
+  records: readonly TerminalRecoverySession[],
+): PersistentRecoveryPartition {
+  const protectedPersistent: TerminalRecoverySession[] = []
+  const recoverable: TerminalRecoverySession[] = []
+  for (const record of records) {
+    if (isProtectedPersistentSshState(record.persistence?.state)) {
+      protectedPersistent.push(record)
+    } else {
+      recoverable.push(record)
+    }
+  }
+  return { protectedPersistent, recoverable }
+}
+
+export function reconstructPersistentSshSessions({
+  records,
+  providers,
+  profiles,
+  probes,
+  splitLayout,
+  connectionState,
+  visible,
+}: {
+  readonly records: readonly TerminalRecoverySession[]
+  readonly providers: readonly HarnessProviderDescriptor[]
+  readonly profiles: readonly HarnessProfile[]
+  readonly probes: readonly HarnessProfileProbe[]
+  readonly splitLayout: StoredTerminalSplitLayout
+  readonly connectionState: HostConnectionState
+  readonly visible: boolean
+}): TerminalRestorationResult {
+  const ordered = [...records].sort(
+    (left, right) => left.position - right.position || left.updatedAt - right.updatedAt,
+  )
+  const dormantSessions = ordered.flatMap<TerminalSession>((record) => {
+    const persistence = record.persistence
+    if (!persistence || !isProtectedPersistentSshState(persistence.state)) return []
+    const provider = providerDescriptor(providers, record.providerId)
+    const profile = profiles.find((candidate) => candidate.id === record.profileId)
+    const capabilities: HarnessProviderCapabilities = (profile
+      ? profileProbe(probes, profile)?.capabilities
+      : undefined) ??
+      provider?.capabilities ?? {
+        sessionIdentity: 'none',
+        exactResume: false,
+        contextPresentation: 'none',
+      }
+    const resumable = capabilities.exactResume && Boolean(record.harnessSessionId)
+    const hasHarnessIdentity = capabilities.sessionIdentity !== 'none'
+    return {
+      id: record.id,
+      providerId: record.providerId,
+      profileId: record.profileId,
+      launchRevision: record.launchRevision,
+      capabilities,
+      fallbackTitle: record.title,
+      title: record.title,
+      customName: record.customName,
+      nameRevision: record.nameRevision,
+      status: persistentSshStatusLabel(persistence, {
+        attached: false,
+        attaching: false,
+        connectionState,
+      }),
+      // ADR-098: after restart, unavailable in-memory turn evidence starts quiet.
+      attention: undefined,
+      harnessSessionId: record.harnessSessionId,
+      identityStatus: !hasHarnessIdentity
+        ? 'none'
+        : resumable
+          ? 'identified'
+          : 'unavailable',
+      resumeOnStart: false,
+      persistence,
+      dormant: true,
+      startMode: 'interactive',
+      pane: splitLayout.secondaryIds.includes(record.id) ? 'secondary' : 'primary',
+      cwd: record.cwd,
+    }
+  })
+  const persistedActiveId = ordered.find(
+    (record) =>
+      record.active && dormantSessions.some((session) => session.id === record.id),
+  )?.id
+  const activeByPane = {
+    primary: restoredPaneActiveId(
+      'primary',
+      dormantSessions,
+      splitLayout,
+      persistedActiveId,
+    ),
+    secondary: restoredPaneActiveId(
+      'secondary',
+      dormantSessions,
+      splitLayout,
+      persistedActiveId,
+    ),
+  }
+  const visibleIds = visible
+    ? new Set(
+        [activeByPane.primary, activeByPane.secondary].filter(
+          (id): id is string => id !== undefined,
+        ),
+      )
+    : new Set<string>()
+  const sessions = dormantSessions.map((session) => {
+    if (!visibleIds.has(session.id)) return session
+    if (session.persistence?.state === 'termination-pending') {
+      return { ...session, dormant: false }
+    }
+    if (
+      connectionState === 'connected' &&
+      isAttachablePersistentSshState(session.persistence?.state)
+    ) {
+      return { ...session, dormant: false, status: 'Reattaching…' }
+    }
+    return { ...session, dormant: false }
+  })
+  return {
+    sessions,
+    activeId: persistedActiveId ?? activeByPane.primary ?? activeByPane.secondary,
+    activeByPane,
+  }
 }
 
 export function planManualTerminalRecovery({

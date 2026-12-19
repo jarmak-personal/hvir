@@ -22,6 +22,7 @@ export function CloseWorkspaceDialog({
   readonly onConfirm: () => void
 }): ReactElement {
   const count = plan.terminalCount
+  const remote = workspace.root.hostId !== 'local'
   return (
     <ConfirmationDialog
       labelledBy="close-workspace-title"
@@ -34,8 +35,9 @@ export function CloseWorkspaceDialog({
     >
       <h2 id="close-workspace-title">Close {workspace.name}?</h2>
       <p>
-        {count} hvir terminal{count === 1 ? '' : 's'} will be terminated. hvir will forget{' '}
-        {count === 1 ? 'its' : 'their'} recovery records.
+        {remote
+          ? `${count} remote SSH terminal${count === 1 ? '' : 's'} will be terminated on the remote host. If the host is offline or termination cannot be confirmed, unresolved sessions remain visible in Sessions until confirmed or abandoned.`
+          : `${count} hvir terminal${count === 1 ? '' : 's'} will be terminated. hvir will forget ${count === 1 ? 'its' : 'their'} recovery records.`}
       </p>
       <code>{displayHostPath(workspace.root)}</code>
       <p className="dialog-note">

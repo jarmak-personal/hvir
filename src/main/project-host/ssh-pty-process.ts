@@ -98,67 +98,13 @@ export function createSshPtyProcess(channel: ClientChannel, pid: number): SshPty
       channel.write(typeof value === 'string' ? value : Buffer.from(value))
     },
     writeConfirmed(value) {
-      if (inputClosed)
-        return Promise.reject(
-          new PtyWriteResourceSettlementError(
-            'SSH PTY already exited',
-            Promise.resolve(),
-          ),
-        )
-      return new Promise<void>((resolve, reject) => {
-        let settled = false
-        let stopInput: Disposer = () => undefined
-        let releaseResource!: () => void
-        const resourceSettlement = new Promise<void>((release) => {
-          let released = false
-          releaseResource = () => {
-            if (released) return
-            released = true
-            channel.removeListener('close', releaseResource)
-            release()
-          }
-        })
-        channel.once('close', releaseResource)
-        const finish = (error?: Error): void => {
-          if (settled) return
-          settled = true
-          void stopInput()
-          if (error) reject(error)
-          else resolve()
-        }
-        stopInput = subscribe(inputClosures, () =>
-          finish(
-            new PtyWriteResourceSettlementError(
-              'SSH PTY exited before write completion',
-              resourceSettlement,
-            ),
-          ),
-        )
-        // SSH window pressure can hold this callback while the transport stays
-        // healthy. Its callback confirms the immediate channel write, not remote
-        // application consumption. Transport failure/exit/kill still settle an
-        // unknown write through closeInput; SshHost owns heartbeat detection.
-        try {
-          channel.write(
-            typeof value === 'string' ? value : Buffer.from(value),
-            (error?: Error | null) => {
-              releaseResource()
-              finish(
-                error
-                  ? new PtyWriteResourceSettlementError(error.message, resourceSettlement)
-                  : undefined,
-              )
-            },
-          )
-        } catch (error) {
-          finish(
-            new PtyWriteResourceSettlementError(
-              error instanceof Error ? error.message : String(error),
-              resourceSettlement,
-            ),
-          )
-        }
-      })
+      return writeConfirmedToSshChannel(
+        channel,
+        value,
+        () => inputClosed,
+        (callback) => subscribe(inputClosures, callback),
+        'SSH PTY',
+      )
     },
     pause: () => {
       channel.pause()
@@ -174,6 +120,74 @@ export function createSshPtyProcess(channel: ClientChannel, pid: number): SshPty
   }
   if (channel.closed || channel.destroyed) onClose()
   return process
+}
+
+export function writeConfirmedToSshChannel(
+  channel: ClientChannel,
+  value: string | Uint8Array,
+  isInputClosed: () => boolean,
+  onInputClosed: (callback: () => void) => Disposer,
+  label: string,
+): Promise<void> {
+  if (isInputClosed()) {
+    return Promise.reject(
+      new PtyWriteResourceSettlementError(`${label} already exited`, Promise.resolve()),
+    )
+  }
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    let stopInput: Disposer = () => undefined
+    let releaseResource!: () => void
+    const resourceSettlement = new Promise<void>((release) => {
+      let released = false
+      releaseResource = () => {
+        if (released) return
+        released = true
+        channel.removeListener('close', releaseResource)
+        release()
+      }
+    })
+    channel.once('close', releaseResource)
+    const finish = (error?: Error): void => {
+      if (settled) return
+      settled = true
+      void stopInput()
+      if (error) reject(error)
+      else resolve()
+    }
+    stopInput = onInputClosed(() =>
+      finish(
+        new PtyWriteResourceSettlementError(
+          `${label} exited before write completion`,
+          resourceSettlement,
+        ),
+      ),
+    )
+    // SSH window pressure can hold this callback while the transport stays
+    // healthy. Its callback confirms the immediate channel write, not remote
+    // application consumption. Transport failure/exit/detach still settle an
+    // unknown write through onInputClosed; SshHost owns heartbeat detection.
+    try {
+      channel.write(
+        typeof value === 'string' ? value : Buffer.from(value),
+        (error?: Error | null) => {
+          releaseResource()
+          finish(
+            error
+              ? new PtyWriteResourceSettlementError(error.message, resourceSettlement)
+              : undefined,
+          )
+        },
+      )
+    } catch (error) {
+      finish(
+        new PtyWriteResourceSettlementError(
+          error instanceof Error ? error.message : String(error),
+          resourceSettlement,
+        ),
+      )
+    }
+  })
 }
 
 function subscribe<T>(

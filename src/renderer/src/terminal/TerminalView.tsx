@@ -7,10 +7,13 @@ import type {
   HarnessProviderCapabilities,
   HostConnectionState,
   HostPath,
+  PersistentTerminalDetachedReason,
   TerminalIdentityStatus,
+  TerminalPersistenceSummary,
 } from '../../../shared'
 import type { TerminalThemeOverride } from '../settings/settings'
 import { useAppTheme, type AppTheme } from '../theme'
+import { PersistentSshStatusBar } from './PersistentSshStatusBar'
 import { TerminalContextMenu } from './TerminalContextMenu'
 import { terminalForkAvailability } from './terminal-fork-policy'
 import { terminalThemePalette } from './terminal-theme-catalog'
@@ -43,6 +46,8 @@ interface TerminalViewProps {
   readonly forkRequest?: TerminalForkRequest
   readonly forkPending?: true
   readonly resumeOnStart: boolean
+  readonly persistence?: TerminalPersistenceSummary
+  readonly persistentDemanded?: boolean
   readonly startMode: 'interactive' | 'bulk'
   readonly position: number
   readonly slot: 'primary' | 'secondary'
@@ -70,6 +75,12 @@ interface TerminalViewProps {
   ) => void
   readonly onStartFailed?: (reason: string) => void
   readonly onExit?: (exitCode: number) => void
+  readonly onDetached?: (reason: PersistentTerminalDetachedReason) => void
+  readonly onPersistence?: (persistence: TerminalPersistenceSummary) => void
+  readonly onReattached?: () => void
+  readonly onReconnect?: () => void
+  readonly onRetryTermination?: () => void
+  readonly onAbandon?: () => void
   readonly onStarted: () => void
   readonly onFreshStarted: (started: FreshTerminalStart) => void
   readonly onCapabilities: (capabilities: HarnessProviderCapabilities) => void
@@ -114,8 +125,10 @@ export function TerminalView(props: TerminalViewProps): ReactElement | null {
     title: automaticTitle,
     status,
     exited,
+    attaching,
     semanticRegionsAvailable,
     semanticRegion,
+    reattach,
     restart,
     startFresh,
     previousSemanticRegion,
@@ -150,7 +163,21 @@ export function TerminalView(props: TerminalViewProps): ReactElement | null {
       aria-hidden={!visible}
       data-terminal-session={sessionId}
       data-terminal-status={status}
+      data-persistent-state={props.persistence?.state}
     >
+      {visible && props.persistence && !live ? (
+        <PersistentSshStatusBar
+          title={title}
+          status={status}
+          persistence={props.persistence}
+          connectionState={connectionState}
+          live={live}
+          attaching={attaching === true}
+          onReconnect={props.onReconnect ?? (() => void reattach())}
+          onRetryTermination={props.onRetryTermination}
+          onAbandon={props.onAbandon}
+        />
+      ) : null}
       {visible && connectionState === 'connected' && exited ? (
         <div
           className="terminal-recovery-actions"

@@ -84,7 +84,9 @@ export class NativeTerminalPane implements TerminalPane {
   private disposed = false
   private binding = false
   private viewId?: string
+  private surfaceReady = false
   private inputReady = false
+  private inputAllowed = true
   private inputRevision = 0
   private appearance?: NativeTerminalAppearance
   private appearanceApplied?: NativeTerminalAppearance
@@ -224,12 +226,31 @@ export class NativeTerminalPane implements TerminalPane {
       this.retained?.revoke()
       this.selectionOwner.revoke()
       this.links.revoke()
+      this.surfaceReady = false
       this.inputReady = false
       this.input.setReady(false)
       this.inputRevision++
     }
-    this.input.setEnabled(presentation === 'visible')
+    this.input.setEnabled(presentation === 'visible' && this.inputAllowed)
     this.surface?.setPresentation(presentation)
+  }
+  setInputAllowed(allowed: boolean): void {
+    if (this.disposed || this.inputAllowed === allowed) return
+    this.inputAllowed = allowed
+    if (!allowed) {
+      this.inputReady = false
+      this.input.setReady(false)
+    }
+    this.input.setEnabled(this.presentation === 'visible' && this.inputAllowed)
+    if (
+      allowed &&
+      this.presentation === 'visible' &&
+      this.surfaceReady &&
+      !this.appearanceBlocksInput
+    ) {
+      this.inputReady = true
+      this.input.setReady(true)
+    }
   }
   viewport(): {
     width: number
@@ -308,6 +329,7 @@ export class NativeTerminalPane implements TerminalPane {
         detach: (id) => this.port.detach(id),
         update: async (id, geometry) => {
           const revision = ++this.inputRevision
+          this.surfaceReady = false
           this.inputReady = false
           this.input.setReady(false)
           await this.applyAppearance()
@@ -316,7 +338,8 @@ export class NativeTerminalPane implements TerminalPane {
           await this.port.update(id, geometry)
           if (!this.disposed && revision === this.inputRevision) {
             this.appearanceBlocksInput = false
-            this.inputReady = geometry.visible && this.presentation === 'visible'
+            this.surfaceReady = geometry.visible && this.presentation === 'visible'
+            this.inputReady = this.surfaceReady && this.inputAllowed
             this.input.setReady(this.inputReady)
           }
         },
@@ -388,7 +411,8 @@ export class NativeTerminalPane implements TerminalPane {
           revision === this.inputRevision
         ) {
           this.appearanceBlocksInput = false
-          this.inputReady = this.presentation === 'visible'
+          this.inputReady =
+            this.surfaceReady && this.presentation === 'visible' && this.inputAllowed
           this.input.setReady(this.inputReady)
         }
       }
@@ -409,6 +433,7 @@ export class NativeTerminalPane implements TerminalPane {
     return work
   }
   paste(data: string): void {
+    if (!this.inputAllowed) return
     this.input.pasteText(data)
   }
   setReadonly(): void {

@@ -20,6 +20,8 @@ export function SessionsTerminalDetail({
   origin,
   onBack,
   onOpenWorkspace,
+  onReconnect,
+  reconnecting,
 }: {
   readonly commands?: SessionsCommandPort
   readonly row?: SessionsProjectionRow
@@ -35,6 +37,8 @@ export function SessionsTerminalDetail({
   }
   readonly onBack: () => void
   readonly onOpenWorkspace: () => void
+  readonly onReconnect?: (row: SessionsProjectionRow) => void
+  readonly reconnecting?: boolean
 }): ReactElement {
   const dialog = useRef<HTMLElement>(null)
   const moving = useSessionsMove(commands, row, snapshot, foreground)
@@ -108,6 +112,27 @@ export function SessionsTerminalDetail({
                   </div>
                 ) : null}
               </div>
+            ) : null}
+            {!ready &&
+            onReconnect &&
+            row?.persistence &&
+            (row.persistence.state === 'launching' ||
+              row.persistence.state === 'live' ||
+              row.persistence.state === 'unknown') ? (
+              <button
+                type="button"
+                disabled={!foreground || reconnecting}
+                onClick={() => onReconnect(row)}
+                className="hvir-button"
+              >
+                {reconnecting
+                  ? row.connectionState === 'connected'
+                    ? 'Reattaching…'
+                    : 'Reconnecting…'
+                  : row.connectionState === 'connected'
+                    ? 'Reattach'
+                    : 'Reconnect'}
+              </button>
             ) : null}
             <button type="button" autoFocus onClick={onBack} className="hvir-button">
               Close

@@ -37,6 +37,38 @@ mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 owner() { stat -c '%u' "$1" 2>/dev/null || stat -f '%u' "$1"; }
 private() { [ -d "$1" ] && [ ! -L "$1" ] && [ "$(owner "$1")" = "$(id -u)" ] && [ "$(mode "$1")" = 700 ]; }
 `
+export async function listPrivateEntries(
+  host: ProjectHost,
+  path: HostPath,
+  signal?: AbortSignal,
+): Promise<
+  { readonly name: string; readonly type: 'file' | 'dir' | 'symlink' | 'other' }[]
+> {
+  const output = await control(host, LIST_PRIVATE_ENTRIES, [path.path], signal)
+  if (!output) return []
+  return output.split('\n').map((line) => {
+    const tab = line.indexOf('\t')
+    const kind = tab >= 0 ? line.slice(0, tab) : 'o'
+    const name = tab >= 0 ? line.slice(tab + 1) : line
+    const type =
+      kind === 'f' ? 'file' : kind === 'd' ? 'dir' : kind === 'l' ? 'symlink' : 'other'
+    return { name, type }
+  })
+}
+export const LIST_PRIVATE_ENTRIES = `${STAT}
+private "$1"
+count=0
+for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  count=$((count + 1))
+  if [ "$count" -gt 65 ]; then printf 'o\\t__overflow__\\n'; break; fi
+  if [ -L "$entry" ]; then t=l
+  elif [ -d "$entry" ]; then t=d
+  elif [ -f "$entry" ]; then t=f
+  else t=o
+  fi
+  printf '%s\\t%s\\n' "$t" "\${entry##*/}"
+done`
 export const VERIFY_PRIVATE_DIRECTORY = `${STAT}\nprivate "$1"`
 export const PRIVATE_DIRECTORY = `${STAT}\n[ -e "$1" ] || mkdir "$1"\nprivate "$1"`
 export const DETECT = `${STAT}
@@ -46,6 +78,14 @@ if safe "\${XDG_RUNTIME_DIR-}"; then parent=$XDG_RUNTIME_DIR; base=$parent/hvir
 else parent=\${TMPDIR:-/tmp}; safe "$parent" || parent=/tmp; base=$parent/hvir-$uid; fi
 [ -d "$parent" ] || exit 70
 [ -e "$base" ] || mkdir "$base"
+private "$base" || exit 71
+uname -s; uname -m; printf '%s\n' "$base"
+`
+export const DETECT_PERSISTENT = `${STAT}
+uid=$(id -u)
+base=/tmp/hvir-$uid
+[ -d /tmp ] || exit 70
+[ -e "$base" ] || [ -L "$base" ] || mkdir "$base"
 private "$base" || exit 71
 uname -s; uname -m; printf '%s\n' "$base"
 `

@@ -62,6 +62,14 @@ export function useTerminalWorkspaceMove({
         send({ type: 'session-selected', id })
         return true
       },
+      demandPersistentSession: (id) => {
+        if (!modelRef.current.sessions.some((session) => session.id === id)) return false
+        send({ type: 'session-demanded', id })
+        return true
+      },
+      releasePersistentDemand: (id) => {
+        send({ type: 'session-demand-released', id })
+      },
       transferOut: (id) => {
         const session = modelRef.current.sessions.find((candidate) => candidate.id === id)
         if (!session) return undefined
