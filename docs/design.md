@@ -1039,6 +1039,16 @@ lineage-scoped `PATH` prefix and atomic session discovery pointer, with explicit
 triggers and per-session `RemoteClientCache` leases preserving ADR-055's bounds and
 connection-scoped grant authority. See [the SSH persistent terminal contract](ssh-persistent-terminals.md).
 
+### [ADR-100 — Terminal bare filename resolution](adr/ADR-100-terminal-bare-filename-resolution.md)
+
+> Lifecycle: Active
+
+Clicking a bare filename (no `/`) in terminal output that does not exist at the workspace root
+queries the existing filename search owner case-insensitively under its ignore filter, opens a
+single complete match directly with full path and line/column navigation, and shows a
+bounded-`stat` mtime-sorted picker for multiple matches or incomplete searches while preserving
+[ADR-045](adr/ADR-045-explicit-outside-project-viewing.md)'s no-read-on-print and full-path rules.
+
 ## 5. Architecture
 
 ### Process model

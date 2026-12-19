@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { rankFilenameMatches } from '../src/main/filename-search/filename-search-policy'
+import {
+  matchExactFilename,
+  rankFilenameMatches,
+  sortFilenameMatchesByMtime,
+} from '../src/main/filename-search/filename-search-policy'
 import { localPath } from '../src/shared'
 
 describe('filename search policy', () => {
@@ -69,6 +73,41 @@ describe('filename search policy', () => {
     )
 
     expect(ranked.results.map((result) => result.name)).toEqual(['file?.md'])
+  })
+
+  it('matches exact bare filenames without case and without fuzzy or wildcard expansion', () => {
+    const files = [
+      file('docs/design.md'),
+      file('notes/Design.MD'),
+      file('docs/design.md.bak'),
+      file('docs/my-design.md'),
+      file('docs/other.md'),
+    ]
+
+    expect(
+      matchExactFilename(files, 'design.md').results.map((result) => result.path.path),
+    ).toEqual(['/workspace/docs/design.md', '/workspace/notes/Design.MD'])
+    expect(matchExactFilename(files, '*.md').results).toEqual([])
+    expect(matchExactFilename(files, 'docs/design.md').results).toEqual([])
+    expect(matchExactFilename(files, '.').results).toEqual([])
+    expect(matchExactFilename(files, '..').results).toEqual([])
+    const bounded = matchExactFilename(files, 'design.md', 1)
+    expect(bounded.results).toHaveLength(1)
+    expect(bounded.truncated).toBe(true)
+  })
+
+  it('sorts multi-match entries by modification time descending with deterministic tie-breaks', () => {
+    const sorted = sortFilenameMatchesByMtime([
+      { file: file('z/design.md'), mtimeMs: 1_000 },
+      { file: file('a/design.md'), mtimeMs: 3_000 },
+      { file: file('m/design.md') },
+      { file: file('b/design.md'), mtimeMs: 3_000 },
+      { file: file('c/design.md') },
+    ])
+
+    expect(
+      sorted.map((result) => `${result.parentPath}:${result.mtimeMs ?? 'none'}`),
+    ).toEqual(['a:3000', 'b:3000', 'z:1000', 'c:none', 'm:none'])
   })
 })
 

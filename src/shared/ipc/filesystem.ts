@@ -1,6 +1,7 @@
 import { invoke, preloadInvoke, payload, type IpcFeatureContract } from '../ipc-contract'
 import { type DirEntry, type FileType } from '../fs-types'
 import {
+  type FilenameSearchConsumer,
   type FilenameSearchRequest,
   type FilenameSearchResponse,
 } from '../filename-search'
@@ -139,7 +140,10 @@ export const filesystemIpc = {
     >(),
   },
   send: {
-    'fs:filename-search-cancel': payload<{ readonly requestId: number }>(),
+    'fs:filename-search-cancel': payload<{
+      readonly requestId: number
+      readonly consumer?: FilenameSearchConsumer
+    }>(),
   },
   event: {
     'fs:project-file-operation': payload<ProjectFileOperationProgress>(),

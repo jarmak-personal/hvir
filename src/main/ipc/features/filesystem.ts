@@ -68,12 +68,15 @@ export function registerFilesystemIpc(ipc: IpcRegistrar, deps: FilesystemIpcDeps
         gitIgnoreAvailable: activeWorkspace?.repository === true,
         refreshVersion: req.refreshVersion,
         requestId: req.requestId,
+        consumer: req.consumer,
+        exactName: req.exactName,
+        sortByMtime: req.sortByMtime,
       })
     }),
   )
 
-  ipc.handleSend('fs:filename-search-cancel', ({ requestId }, context) => {
-    deps.filenameSearch.cancel(context.owner(), requestId)
+  ipc.handleSend('fs:filename-search-cancel', ({ requestId, consumer }, context) => {
+    deps.filenameSearch.cancel(context.owner(), requestId, consumer)
   })
 
   ipc.handle('fs:resolve-entry', (req) =>

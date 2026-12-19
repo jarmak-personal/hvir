@@ -20,6 +20,7 @@ import {
 } from './external-documents'
 import type { PtySupervisor } from '../pty/pty-supervisor'
 import { verifyFilenameSearch } from './filename-search'
+import { verifyTerminalBareNamePicker } from './terminal-bare-name-picker'
 import { verifyJsonLines } from './viewer-jsonl'
 
 /** Exercise real renderer, worker, CodeMirror, and Chromium viewer contracts in isolation. */
@@ -648,6 +649,12 @@ export async function verifyViewerContent(options: {
       }
     })()
     console.log('[smoke] source edit + Ctrl+S save OK')
+    const bareNameStatus = await verifyTerminalBareNamePicker(
+      win,
+      host,
+      options.supervisor,
+      dirnameHostPath(liveReloadPath),
+    )
     await verifyExternalDocuments(win, host, options.supervisor, options.projectState)
 
     const diffReadability = await verifyDiffReadability(
@@ -667,6 +674,7 @@ export async function verifyViewerContent(options: {
       wideDirectoryStatus,
       viewerStatus,
       filenameSearchStatus,
+      bareNameStatus,
       renderedFixture,
       richerViewerStatus,
       'stable PNG watch scope',

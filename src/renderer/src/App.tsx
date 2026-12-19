@@ -10,8 +10,6 @@ import { useTerminalAttention } from './terminal/use-terminal-attention'
 import { ProjectsBar } from './workspaces/ProjectsBar'
 import { useProjectSession } from './workspaces/project-session'
 import { useProjectWatchInterests } from './workspaces/project-watch-interests'
-import { SessionDialog } from './workspaces/SessionDialog'
-import { SshPromptDialog } from './workspaces/SshPromptDialog'
 import { WorkbenchProjectRail } from './workbench/WorkbenchProjectRail'
 import {
   ExtensionContributionsProvider,
@@ -24,7 +22,7 @@ import { WorkbenchViewer } from './viewer/WorkbenchViewer'
 import { useExtensionViews } from './extensions/use-extension-views'
 import { useViewerWorkspace } from './viewer/use-viewer-workspace'
 import { setAppTheme, useAppTheme } from './theme'
-import { WorkbenchAccessDialogs } from './workbench/WorkbenchAccessDialogs'
+import { WorkbenchDialogs } from './workbench/WorkbenchDialogs'
 import { setAppSettings, terminalPreferences, useAppSettings } from './settings/settings'
 import { useWorkbenchCommands } from './workbench/use-workbench-commands'
 import { focusVisibleActiveTerminalAfterLayout } from './workbench/active-terminal-focus'
@@ -187,6 +185,7 @@ export function App(): ReactElement {
     root,
     workspaceId: activeWorkspace?.id,
     selectedFile: activeTab?.path,
+    searchRefreshVersion: contentVersion,
     openFile: (path, position) =>
       openFile(path, true, 'file-tree', 'head', undefined, position),
     revealDirectory: layout.focusTree,
@@ -480,40 +479,20 @@ export function App(): ReactElement {
           )}
           onError={session.reportError}
         />
-        {overlays.projectPickerOpen ? (
-          <SessionDialog
-            currentRoot={root}
-            suspended={session.prompts.length > 0}
-            onCancel={overlays.closeProjectPicker}
-            onConnect={session.connectHost}
-            onBrowse={session.browseHost}
-            folderPicker={session.folderPicker}
-            onDisconnect={session.disconnectHost}
-            onOpen={session.openHost}
-            onOpened={() => (setDestination('workspace'), overlays.closeProjectPicker())}
-          />
-        ) : null}
-        <WorkbenchAccessDialogs
-          open={overlays.settingsOpen}
+        <WorkbenchDialogs
+          root={root}
+          overlays={overlays}
+          session={session}
           theme={theme}
           settings={settings}
-          workspaceRoot={root}
-          projectRoot={session.activeProject?.registeredRoot}
-          initialDestination={overlays.settingsDestination}
-          onClose={overlays.closeSettings}
-          onSave={(nextTheme, nextSettings) => {
+          terminalPathActivation={terminalPathActivation}
+          onSelectWorkspace={() => setDestination('workspace')}
+          onSaveSettings={(nextTheme, nextSettings) => {
             setAppTheme(nextTheme)
             setAppSettings(nextSettings)
             overlays.closeSettings()
           }}
         />
-        {session.prompts[0] ? (
-          <SshPromptDialog
-            key={session.prompts[0].id}
-            prompt={session.prompts[0]}
-            onAnswer={session.answerPrompt}
-          />
-        ) : null}
       </div>
     </ExtensionContributionsProvider>
   )
