@@ -129,15 +129,30 @@ describe('release workflow', () => {
     expect(macosRun).toContain('scripts/native-terminal/inspect-package.mts')
   })
 
-  it('assembles release metadata and publishes via GITHUB_TOKEN without a second signing gate', () => {
+  it('assembles release metadata, tags exact release source via release PAT, and publishes via GITHUB_TOKEN', () => {
     const publish = release.jobs.publish!
     expect(publish.needs).toEqual(['prepare', 'build-linux', 'build-macos'])
-    expect(publish.environment).toBeUndefined()
+    expect(publish.environment).toBe('native-release-signing')
     expect(publish.permissions).toEqual({ contents: 'write' })
-    const publishRun = (publish.steps ?? []).map((step) => step.run ?? '').join('\n')
+    const publishSteps = publish.steps ?? []
+    const createStep = publishSteps.find(
+      (step) => step.name === 'Create or update GitHub Release',
+    )
+    expect(createStep?.env).toMatchObject({
+      GH_TOKEN: '${{ github.token }}',
+      RELEASE_REF_WRITE_TOKEN:
+        '${{ secrets.RELEASE_PUSH_TOKEN || secrets.IMMUTABLE_RELEASES_READ_TOKEN || github.token }}',
+      RELEASE_SHA: '${{ needs.prepare.outputs.sha }}',
+      TAG: '${{ needs.prepare.outputs.tag }}',
+    })
+    const publishRun = publishSteps.map((step) => step.run ?? '').join('\n')
     expect(publishRun).toContain('npm run assemble:native-release')
     expect(publishRun).toContain('sha256sum --check SHA256SUMS')
+    expect(publishRun).toContain('GH_TOKEN="$RELEASE_REF_WRITE_TOKEN" gh api')
+    expect(publishRun).toContain('"repos/$GITHUB_REPOSITORY/git/refs"')
     expect(publishRun).toContain('gh release create "$TAG"')
+    expect(publishRun).toContain('--verify-tag')
+    expect(publishRun).not.toContain('--target "$RELEASE_SHA"')
     expect(publishRun).toContain('--draft')
     expect(publishRun).toContain('gh release edit "$TAG"')
     expect(publishRun).toContain('--draft=false')
