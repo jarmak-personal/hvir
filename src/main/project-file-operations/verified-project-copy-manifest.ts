@@ -11,6 +11,8 @@ import type { ProjectFileMode } from '../project-host'
 import type { ProjectFileCopyLimits } from './project-file-copy-limits'
 import { normalizeVerifiedProjectEntryMetadata } from './verified-project-entry-metadata'
 
+export const VERIFIED_COPY_YIELD_INTERVAL = 64
+
 export interface PlannedEntry {
   readonly relativePath: string
   readonly type: 'file' | 'directory'
@@ -40,60 +42,123 @@ export class UnsupportedSourceError extends Error {
   }
 }
 
+/** Streaming SHA-256 accumulator over canonical sorted manifest records (O(1) memory). */
+export class ManifestDigestBuilder {
+  private readonly hash = createHash('sha256')
+  private count = 0
+
+  append(row: ManifestRow): void {
+    this.count += 1
+    const relativeBytes = Buffer.byteLength(row.relativePath, 'utf8')
+    this.hash.update(
+      `${relativeBytes}:${row.relativePath}\0${row.type}\0${row.size}\0${row.mode}\0${row.mtimeSeconds}\0${row.sha256 ?? ''}\n`,
+    )
+  }
+
+  finish(): string {
+    this.hash.update(`count:${this.count}\n`)
+    return this.hash.digest('hex')
+  }
+}
+
+export function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
 export async function preflight(
   source: TreeReadPort,
   root: HostPath,
   signal: AbortSignal,
   limits: ProjectFileCopyLimits,
+  options: { readonly onProgress?: (scannedEntries: number) => void } = {},
 ): Promise<PlannedTree> {
   const entries: PlannedEntry[] = []
-  const visit = async (path: HostPath, relativePath: string, depth: number) => {
+  const stack: {
+    readonly path: HostPath
+    readonly relativePath: string
+    readonly depth: number
+  }[] = [{ path: root, relativePath: '', depth: 0 }]
+  while (stack.length > 0) {
+    const current = stack.pop()!
     signal.throwIfAborted()
-    if (depth > limits.maxDepth) {
+    if (entries.length > 0 && entries.length % VERIFIED_COPY_YIELD_INTERVAL === 0) {
+      await yieldToEventLoop()
+      signal.throwIfAborted()
+    }
+    if (limits.maxDepth !== undefined && current.depth > limits.maxDepth) {
       throw new UnsupportedSourceError('The source exceeds the depth limit')
     }
-    if (entries.length >= limits.maxEntries) {
+    if (limits.maxEntries !== undefined && entries.length >= limits.maxEntries) {
       throw new UnsupportedSourceError('The source exceeds the entry limit')
     }
-    const stat = await source.stat(path)
+    const stat = await source.stat(current.path)
     if (stat.type === 'symlink') {
       throw new UnsupportedSourceError(
-        `Symbolic links are unsupported${relativePath ? ` at ${relativePath}` : ''}`,
+        `Symbolic links are unsupported${current.relativePath ? ` at ${current.relativePath}` : ''}`,
       )
     }
     if (stat.type !== 'file' && stat.type !== 'dir') {
       throw new UnsupportedSourceError(
-        `Unsupported filesystem entry${relativePath ? ` at ${relativePath}` : ''}`,
+        `Unsupported filesystem entry${current.relativePath ? ` at ${current.relativePath}` : ''}`,
       )
     }
-    const entry = plannedEntry(relativePath, stat)
+    const entry = plannedEntry(current.relativePath, stat)
     entries.push(entry)
+    options.onProgress?.(entries.length)
     if (entry.type === 'directory') {
-      const children = [...(await source.readdir(path))].sort((a, b) =>
+      const children = [...(await source.readdir(current.path))].sort((a, b) =>
         a.name.localeCompare(b.name, 'en'),
       )
       for (const child of children) {
         if (!isProjectFileEntryName(child.name)) {
           throw new UnsupportedSourceError('A source contains an invalid entry name')
         }
-        const relative = relativePath ? `${relativePath}/${child.name}` : child.name
-        await visit(joinHostPath(path, child.name), relative, depth + 1)
+      }
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        const child = children[index]!
+        const relative = current.relativePath
+          ? `${current.relativePath}/${child.name}`
+          : child.name
+        stack.push({
+          path: joinHostPath(current.path, child.name),
+          relativePath: relative,
+          depth: current.depth + 1,
+        })
       }
     }
   }
-  await visit(root, '', 0)
   return { entries }
 }
 
-export async function manifestTree(
+/** Verify every planned entry incrementally into a canonical digest without copying the manifest. */
+export async function digestManifestTree(
   source: TreeReadPort,
   root: HostPath,
   signal: AbortSignal,
   plan: PlannedTree,
-): Promise<readonly ManifestRow[]> {
-  const rows: ManifestRow[] = []
+  options: {
+    readonly onEntry?: (verifiedEntries: number, totalEntries: number) => void
+  } = {},
+): Promise<string> {
+  const childrenByParent = new Map<string, string[]>()
+  for (const entry of plan.entries) {
+    if (!entry.relativePath) continue
+    const parent = parentRelative(entry.relativePath)
+    const base = basenameRelative(entry.relativePath)
+    const siblings = childrenByParent.get(parent)
+    if (siblings) siblings.push(base)
+    else childrenByParent.set(parent, [base])
+  }
+  for (const siblings of childrenByParent.values()) siblings.sort()
+
+  const digest = new ManifestDigestBuilder()
+  let verified = 0
   for (const expected of plan.entries) {
     signal.throwIfAborted()
+    if (verified > 0 && verified % VERIFIED_COPY_YIELD_INTERVAL === 0) {
+      await yieldToEventLoop()
+      signal.throwIfAborted()
+    }
     const path = relativeHostPath(root, expected.relativePath)
     const stat = await source.stat(path)
     const actual = plannedEntry(expected.relativePath, stat)
@@ -101,21 +166,16 @@ export async function manifestTree(
       throw new Error('A manifest entry changed type, size, mode, or modification time')
     }
     if (actual.type === 'directory') {
-      const expectedChildren = plan.entries
-        .filter(
-          (entry) =>
-            entry.relativePath &&
-            parentRelative(entry.relativePath) === expected.relativePath,
-        )
-        .map((entry) => basenameRelative(entry.relativePath))
-        .sort()
+      const expectedChildren = childrenByParent.get(expected.relativePath) ?? []
       const actualChildren = (await source.readdir(path))
         .map((entry) => entry.name)
         .sort()
-      if (JSON.stringify(expectedChildren) !== JSON.stringify(actualChildren)) {
+      if (!stringArraysEqual(expectedChildren, actualChildren)) {
         throw new Error('A directory manifest contains a missing or extra entry')
       }
-      rows.push(actual)
+      digest.append(actual)
+      verified += 1
+      options.onEntry?.(verified, plan.entries.length)
       continue
     }
     const hash = createHash('sha256')
@@ -126,20 +186,23 @@ export async function manifestTree(
       hash.update(chunk)
     }
     if (bytes !== actual.size) throw new Error('A manifest file changed while hashing')
-    rows.push({ ...actual, sha256: hash.digest('hex') })
+    digest.append({ ...actual, sha256: hash.digest('hex') })
+    verified += 1
+    options.onEntry?.(verified, plan.entries.length)
   }
-  return rows
+  return digest.finish()
 }
 
 export function relativeHostPath(root: HostPath, relativePath: string): HostPath {
   return relativePath ? joinHostPath(root, ...relativePath.split('/')) : root
 }
 
-export function manifestsEqual(
-  left: readonly ManifestRow[],
-  right: readonly ManifestRow[],
-): boolean {
-  return JSON.stringify(left) === JSON.stringify(right)
+function stringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
 }
 
 function plannedEntry(relativePath: string, stat: Stat): PlannedEntry {

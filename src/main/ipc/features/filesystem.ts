@@ -389,6 +389,20 @@ export function registerFilesystemIpc(ipc: IpcRegistrar, deps: FilesystemIpcDeps
       ),
     ),
   )
+
+  ipc.handle('fs:resolve-file-conflict', (req, context) =>
+    operationResult(() =>
+      Promise.resolve(
+        deps.projectFiles.resolveConflict(
+          context.owner(),
+          req.operationId,
+          req.generation,
+          req.conflictId,
+          req.decision,
+        ),
+      ),
+    ),
+  )
 }
 
 function droppedPaths(value: unknown): readonly string[] {

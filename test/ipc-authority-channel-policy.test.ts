@@ -103,6 +103,7 @@ it('keeps the reviewed owner and authority channel policies explicit', () => {
       'fs:deletion-disclosure',
       'fs:delete-entry',
       'fs:cancel-file-operation',
+      'fs:resolve-file-conflict',
       'mermaid:render',
       'html-preview:create',
       'web-pane:open',

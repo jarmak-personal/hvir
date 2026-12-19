@@ -2,6 +2,7 @@ import {
   joinHostPath,
   type ExternalFileGrantPurpose,
   type HostPath,
+  type ProjectFileConflictDecision,
   type ProjectFileItemResult,
   type ProjectFileOperationProgress,
   type ProjectFileOperationResult,
@@ -24,6 +25,11 @@ import type {
   ProjectFileOperationIdentity,
 } from './project-file-operation-runtime'
 import type { ProjectFileStagingCleanup } from './staging-cleanup'
+import {
+  createThrottledTransferProgress,
+  type VerifiedProjectCopyConflict,
+  type VerifiedProjectCopyProgress,
+} from './verified-project-copy'
 
 export interface ExternalFileOperationExecution {
   readonly operationId: string
@@ -38,10 +44,15 @@ export interface ExternalFileOperationExecution {
   readonly limits: ProjectFileCopyLimits
   readonly createStagingId?: () => string
   readonly cleanupStaging: (host: ProjectHost, path: HostPath) => Promise<void>
+  readonly scheduleBackupCleanup: (host: ProjectHost, path: HostPath) => void
+  readonly resolveConflict: (
+    conflict: VerifiedProjectCopyConflict,
+  ) => Promise<ProjectFileConflictDecision>
   readonly onProgress: (
     completedItems: number,
     totalItems: number,
     currentName?: string,
+    transferProgress?: VerifiedProjectCopyProgress,
   ) => void
 }
 
@@ -123,7 +134,9 @@ export async function startExternalFileOperation(options: {
   }
   let admission
   try {
-    admission = runtime.activate(identity, input.publish, grant.items.length)
+    admission = runtime.activate(identity, input.publish, grant.items.length, {
+      noDeadline: true,
+    })
   } catch (reason) {
     grant.revoke()
     stagingReservation.release()
@@ -135,6 +148,8 @@ export async function startExternalFileOperation(options: {
     return admission
   }
   const { operation } = admission
+  let progressItemName: string | undefined
+  let reportTransferProgress = createThrottledTransferProgress(() => undefined)
   runtime.launch(
     operation,
     () =>
@@ -165,17 +180,50 @@ export async function startExternalFileOperation(options: {
           }
           return stagingReservation.cleanup(path)
         },
-        onProgress: (completedItems, totalItems, currentName) => {
+        scheduleBackupCleanup: (host, path) => {
+          if (host !== identity.host) {
+            throw new Error('Staging cleanup host changed')
+          }
+          stagingReservation.scheduleCleanup(path)
+        },
+        resolveConflict: (conflict) =>
+          runtime.awaitConflict(operation, conflict, {
+            resumePhase: options.phase,
+            completedItems: operation.latestCompletedItems,
+            totalItems: grant.items.length,
+          }),
+        onProgress: (completedItems, totalItems, currentName, transferProgress) => {
           operation.latestCompletedItems = completedItems
-          runtime.publish(operation, {
-            workspaceRoot: identity.workspaceRoot,
-            operationId: identity.operationId,
-            generation: identity.generation,
-            phase: operation.abort.signal.aborted ? 'cancelling' : options.phase,
-            completedItems,
-            totalItems,
-            ...(currentName ? { currentName } : {}),
-          })
+          if (!transferProgress) {
+            progressItemName = currentName
+            reportTransferProgress = createThrottledTransferProgress((progress) =>
+              runtime.publish(operation, {
+                workspaceRoot: identity.workspaceRoot,
+                operationId: identity.operationId,
+                generation: identity.generation,
+                phase: operation.abort.signal.aborted ? 'cancelling' : options.phase,
+                completedItems,
+                totalItems,
+                transferStage: progress.stage,
+                completedEntries: progress.completedEntries,
+                ...(progress.totalEntries !== undefined
+                  ? { totalEntries: progress.totalEntries }
+                  : {}),
+                ...(progressItemName ? { currentName: progressItemName } : {}),
+              }),
+            )
+            runtime.publish(operation, {
+              workspaceRoot: identity.workspaceRoot,
+              operationId: identity.operationId,
+              generation: identity.generation,
+              phase: operation.abort.signal.aborted ? 'cancelling' : options.phase,
+              completedItems,
+              totalItems,
+              ...(currentName ? { currentName } : {}),
+            })
+            return
+          }
+          reportTransferProgress(transferProgress)
         },
       }),
     (failure) => terminalFailure(options, identity, grant, operation.abort, failure),

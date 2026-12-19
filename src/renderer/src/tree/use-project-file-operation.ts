@@ -4,6 +4,7 @@ import {
   unwrapOperation,
   type HostPath,
   type OperationResult,
+  type ProjectFileConflictDecision,
   type ProjectFileOperationProgress,
   type ProjectFileOperationResult,
   type ProjectFileDownloadStartResult,
@@ -13,11 +14,13 @@ import { projectFileOwnerKey } from './project-file-owner-key'
 export interface StartedProjectFileOperationController {
   readonly pending: boolean
   readonly progress?: ProjectFileOperationProgress
+  readonly resolvingConflict: boolean
   start(
     launch: () => Promise<OperationResult<ProjectFileDownloadStartResult>>,
     phase: ProjectFileOperationProgress['phase'],
     errorFallback: string,
   ): boolean
+  resolveConflict(decision: ProjectFileConflictDecision): void
   cancel(): void
 }
 
@@ -30,11 +33,13 @@ export function useProjectFileOperation(options: {
   const { root, onStart, onComplete, onError } = options
   const [pending, setPending] = useState(false)
   const [progress, setProgress] = useState<ProjectFileOperationProgress>()
+  const [resolvingConflict, setResolvingConflict] = useState(false)
   const active = useRef<
     { readonly operationId: string; readonly generation: number } | undefined
   >(undefined)
   const launching = useRef(false)
   const earlyEvent = useRef<ProjectFileOperationProgress | undefined>(undefined)
+  const pendingConflictId = useRef<string | undefined>(undefined)
   const alive = useRef(true)
   const ownerKey = projectFileOwnerKey(root)
   const latestOwnerKey = useRef(ownerKey)
@@ -50,8 +55,10 @@ export function useProjectFileOperation(options: {
     active.current = undefined
     launching.current = false
     earlyEvent.current = undefined
+    pendingConflictId.current = undefined
     setPending(false)
     setProgress(undefined)
+    setResolvingConflict(false)
   }, [ownerKey])
   const acceptEvent = useCallback(
     (event: ProjectFileOperationProgress) => {
@@ -70,10 +77,19 @@ export function useProjectFileOperation(options: {
       if (event.phase === 'completed') {
         active.current = undefined
         launching.current = false
+        pendingConflictId.current = undefined
         setProgress(undefined)
         setPending(false)
+        setResolvingConflict(false)
         onComplete(event.result)
       } else {
+        if (
+          event.phase !== 'awaiting-conflict' ||
+          event.conflict?.conflictId !== pendingConflictId.current
+        ) {
+          pendingConflictId.current = undefined
+          setResolvingConflict(false)
+        }
         setProgress(event)
       }
     },
@@ -145,10 +161,44 @@ export function useProjectFileOperation(options: {
     [acceptEvent, onError, onStart, ownerKey, root],
   )
 
+  const resolveConflict = useCallback(
+    (decision: ProjectFileConflictDecision) => {
+      if (progress?.phase !== 'awaiting-conflict' || !progress.conflict) return
+      const { operationId, generation, conflict } = progress
+      if (pendingConflictId.current === conflict.conflictId) return
+      pendingConflictId.current = conflict.conflictId
+      const requestOwnerKey = ownerKey
+      setResolvingConflict(true)
+      void window.hvir
+        .invoke('fs:resolve-file-conflict', {
+          operationId,
+          generation,
+          conflictId: conflict.conflictId,
+          decision,
+        })
+        .then(unwrapOperation)
+        .catch((reason: unknown) => {
+          if (!alive.current || latestOwnerKey.current !== requestOwnerKey) return
+          if (pendingConflictId.current === conflict.conflictId) {
+            pendingConflictId.current = undefined
+            setResolvingConflict(false)
+          }
+          onError(
+            reason instanceof Error
+              ? reason.message
+              : 'The conflict decision could not be applied',
+          )
+        })
+    },
+    [onError, ownerKey, progress],
+  )
+
   return {
     pending,
     progress,
+    resolvingConflict,
     start,
+    resolveConflict,
     cancel() {
       if (!active.current) return
       void window.hvir

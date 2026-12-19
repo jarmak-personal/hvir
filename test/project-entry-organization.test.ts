@@ -467,7 +467,7 @@ describe('project entry organization policy', () => {
             },
           ],
         },
-        manifest: [],
+        manifestDigest: '',
       },
       assertCommitAllowed,
     })

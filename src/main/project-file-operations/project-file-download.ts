@@ -25,6 +25,7 @@ import type { ProjectFileOperationRuntime } from './project-file-operation-runti
 import type { ProjectFileStagingCleanup } from './staging-cleanup'
 import {
   copyVerifiedProjectEntry,
+  createThrottledTransferProgress,
   type ProjectFileCopyLimits,
 } from './verified-project-copy'
 
@@ -53,7 +54,7 @@ export async function startProjectFileDownload(options: {
     throw new Error('The source name is unsupported for file transfers')
   }
   const identity = await runtime.prepare(input.owner, input.workspaceRoot)
-  const admission = runtime.activate(identity, input.publish, 1)
+  const admission = runtime.activate(identity, input.publish, 1, { noDeadline: true })
   if (admission.outcome === 'busy') return admission
   const { operation } = admission
   const assertCurrent = () => runtime.assertCurrent(identity, operation.abort.signal)
@@ -106,6 +107,23 @@ export async function startProjectFileDownload(options: {
     runtime.launch(
       operation,
       async () => {
+        const entryName = basenameHostPath(input.source)
+        const reportTransferProgress = createThrottledTransferProgress((progress) =>
+          runtime.publish(operation, {
+            workspaceRoot: identity.workspaceRoot,
+            operationId: identity.operationId,
+            generation: identity.generation,
+            phase: operation.abort.signal.aborted ? 'cancelling' : 'downloading',
+            completedItems: 0,
+            totalItems: 1,
+            transferStage: progress.stage,
+            completedEntries: progress.completedEntries,
+            ...(progress.totalEntries !== undefined
+              ? { totalEntries: progress.totalEntries }
+              : {}),
+            currentName: entryName,
+          }),
+        )
         runtime.publish(operation, {
           workspaceRoot: identity.workspaceRoot,
           operationId: identity.operationId,
@@ -113,12 +131,12 @@ export async function startProjectFileDownload(options: {
           phase: 'downloading',
           completedItems: 0,
           totalItems: 1,
-          currentName: basenameHostPath(input.source),
+          currentName: entryName,
         })
         await destination.revalidate()
         const copied = await copyVerifiedProjectEntry({
           itemId: 'download:0',
-          name: basenameHostPath(input.source),
+          name: entryName,
           source: confinedProjectCopySource({
             host: identity.host,
             workspaceRoot: identity.canonicalRoot,
@@ -135,6 +153,15 @@ export async function startProjectFileDownload(options: {
           limits: options.limits,
           createStagingId: () => stagingId,
           cleanupStaging: (path) => reservation.cleanup(path),
+          scheduleBackupCleanup: (path) => reservation.scheduleCleanup(path),
+          onReplaceApproved: () => destination.approveReplace(),
+          resolveConflict: (conflict) =>
+            runtime.awaitConflict(operation, conflict, {
+              resumePhase: 'downloading',
+              completedItems: 0,
+              totalItems: 1,
+            }),
+          onProgress: reportTransferProgress,
         })
         return {
           outcome: 'completed',

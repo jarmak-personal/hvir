@@ -30,7 +30,8 @@ export async function acquireDownloadDestination(options: {
   }
   if (
     !isProjectFileEntryName(options.name) ||
-    !isProjectFileEntryName(`.hvir-import-${options.stagingId}`)
+    !isProjectFileEntryName(`.hvir-import-${options.stagingId}`) ||
+    !isProjectFileEntryName(`.hvir-import-replace-${options.stagingId}`)
   ) {
     throw new Error('The download destination name is invalid')
   }
@@ -40,7 +41,12 @@ export async function acquireDownloadDestination(options: {
   const directory = await host.realpath(selected)
   const publishedPath = joinHostPath(directory, options.name)
   const stagingPath = joinHostPath(directory, `.hvir-import-${options.stagingId}`)
+  const replaceBackupPath = joinHostPath(
+    directory,
+    `.hvir-import-replace-${options.stagingId}`,
+  )
   let revoked = false
+  let replaceApproved = false
   const assertCurrent = (): void => {
     if (revoked) throw new Error('The download destination grant was revoked')
     assertOperationCurrent()
@@ -57,7 +63,10 @@ export async function acquireDownloadDestination(options: {
   }
   const proveCleanupPath = async (path: HostPath): Promise<void> => {
     assertNormalizedAbsoluteProjectPath(path)
-    if (!containsHostPath(stagingPath, path))
+    if (
+      !containsHostPath(stagingPath, path) &&
+      (!replaceApproved || !containsHostPath(replaceBackupPath, path))
+    )
       throw new Error('Download cleanup escaped its staging tree')
     await proveCleanupParent()
     await proveRealProjectDirectory(host, directory, directory, dirnameHostPath(path))
@@ -68,10 +77,25 @@ export async function acquireDownloadDestination(options: {
     assertCurrent()
     return result
   }
+  const proveRestore = async (path: HostPath): Promise<void> => {
+    assertNormalizedAbsoluteProjectPath(path)
+    if (
+      !hostPathEquals(path, publishedPath) &&
+      !hostPathEquals(path, replaceBackupPath)
+    ) {
+      throw new Error('Download restore escaped its grant')
+    }
+    await proveCleanupParent()
+    await proveRealProjectDirectory(host, directory, directory, dirnameHostPath(path))
+  }
   const prove = async (path: HostPath): Promise<void> => {
     assertCurrent()
     assertNormalizedAbsoluteProjectPath(path)
-    if (!hostPathEquals(path, publishedPath) && !containsHostPath(stagingPath, path)) {
+    if (
+      !hostPathEquals(path, publishedPath) &&
+      !containsHostPath(stagingPath, path) &&
+      (!replaceApproved || !hostPathEquals(path, replaceBackupPath))
+    ) {
       throw new Error('The download destination escaped its grant')
     }
     await revalidate()
@@ -120,14 +144,26 @@ export async function acquireDownloadDestination(options: {
         return transfer.setMetadata(path, opts)
       },
       async renameNoReplace(source, target, opts) {
-        if (
-          !hostPathEquals(source, stagingPath) ||
-          !hostPathEquals(target, publishedPath)
-        ) {
+        const directPublish =
+          hostPathEquals(source, stagingPath) && hostPathEquals(target, publishedPath)
+        const moveToBackup =
+          replaceApproved &&
+          hostPathEquals(source, publishedPath) &&
+          hostPathEquals(target, replaceBackupPath)
+        const restoreFromBackup =
+          replaceApproved &&
+          hostPathEquals(source, replaceBackupPath) &&
+          hostPathEquals(target, publishedPath)
+        if (!directPublish && !moveToBackup && !restoreFromBackup) {
           throw new Error('Download publication escaped its grant')
         }
-        await prove(source)
-        await prove(target)
+        if (restoreFromBackup) {
+          await proveRestore(source)
+          await proveRestore(target)
+        } else {
+          await prove(source)
+          await prove(target)
+        }
         return transfer.renameNoReplace(source, target, opts)
       },
       removeDirectory() {
@@ -142,6 +178,11 @@ export async function acquireDownloadDestination(options: {
     destination,
     directory,
     stagingPath,
+    replaceBackupPath,
+    approveReplace() {
+      assertCurrent()
+      replaceApproved = true
+    },
     assertCurrent,
     revalidate,
     proveCleanupParent,

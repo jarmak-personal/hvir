@@ -78,6 +78,7 @@ export interface IpcDeps extends IpcRouterAuthorityPort {
     | 'discloseDeletion'
     | 'delete'
     | 'cancel'
+    | 'resolveConflict'
   >
   readonly projectFolderPicker: Pick<
     ProjectFolderPickerCoordinator,

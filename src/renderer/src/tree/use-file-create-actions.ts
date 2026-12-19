@@ -9,6 +9,7 @@ import {
   type FileOpenContext,
   type FileType,
   type HostPath,
+  type ProjectFileConflictDecision,
   type ProjectFileCreateKind,
   type ProjectFileOperationProgress,
   type ProjectFileOperationResult,
@@ -67,6 +68,7 @@ export interface FileCreateActionsController {
   readonly revealRequest?: DirectoryTreeRevealRequest
   readonly refreshVersion: number
   readonly copyProgress?: ProjectFileOperationProgress
+  readonly resolvingConflict: boolean
   readonly organization: FileOrganizationActionsController
   readonly deletion: FileDeletionActionsController
   readonly externalMove: ExternalFileMoveController
@@ -85,6 +87,7 @@ export interface FileCreateActionsController {
   pasteFiles(target: HostPath, targetType: FileType): void
   pasteFilesFromMenu(): void
   dropFiles(files: readonly File[], target: HostPath, targetType: FileType): void
+  resolveConflict(decision: ProjectFileConflictDecision): void
   cancelCopy(): void
   dismissFeedback(): void
   dismissMenu(restoreFocus?: boolean): void
@@ -440,6 +443,7 @@ export function useFileCreateActions(
       organization.progress ??
       deletion.progress ??
       download.progress,
+    resolvingConflict: externalFiles.resolvingConflict || download.resolvingConflict,
     canOrganizeMenu(action) {
       return canOrganizeAction(root, menu?.target, menu?.targetType, action)
     },
@@ -496,6 +500,13 @@ export function useFileCreateActions(
     },
     dropFiles(files, target, targetType) {
       externalFiles.copyDropped(files, target, targetType)
+    },
+    resolveConflict(decision) {
+      if (externalFiles.progress?.phase === 'awaiting-conflict') {
+        externalFiles.resolveConflict(decision)
+      } else if (download.progress?.phase === 'awaiting-conflict') {
+        download.resolveConflict(decision)
+      }
     },
     cancelCopy() {
       if (externalFiles.pending) externalFiles.cancel()

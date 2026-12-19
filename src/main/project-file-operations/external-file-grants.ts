@@ -130,10 +130,11 @@ export class ExternalFileGrantRegistry {
         `The external file list exceeds the ${MAX_EXTERNAL_FILE_SOURCES}-entry limit`,
       )
     }
-    const canonicalProjectRoots = await this.canonicalProjectRoots()
+    const canonicalProjectRoots =
+      purpose === 'move' ? await this.canonicalProjectRoots() : []
     const items = await Promise.all(
       rawPaths.map((path, index) =>
-        this.inspectSource(path, index, canonicalProjectRoots),
+        this.inspectSource(path, index, canonicalProjectRoots, purpose),
       ),
     )
     if (!this.options.resources.isRendererCurrent(owner)) {
@@ -403,6 +404,7 @@ export class ExternalFileGrantRegistry {
     rawPath: string,
     index: number,
     projectRoots: readonly HostPath[],
+    purpose: ExternalFileGrantPurpose,
   ): Promise<GrantedExternalFileItem> {
     const itemId = `external:${index}`
     const fallbackName = `Unsupported entry ${index + 1}`
@@ -440,15 +442,13 @@ export class ExternalFileGrantRegistry {
       }
       const canonical = await this.options.sourceHost.realpath(requested)
       if (
-        projectRoots.some(
-          (root) =>
-            containsHostPath(root, canonical) || containsHostPath(canonical, root),
-        )
+        purpose === 'move' &&
+        projectRoots.some((root) => containsHostPath(canonical, root))
       ) {
         return unsupported(
           itemId,
           displayName,
-          'Sources inside or containing a registered project are not supported',
+          'Registered project roots and their containing folders cannot be moved',
         )
       }
       const canonicalStat = await this.options.sourceHost.stat(canonical)

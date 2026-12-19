@@ -20,6 +20,7 @@ import {
   type ProjectFileDeletionDisclosure,
   type ProjectFileDeletionDisclosureRequest,
   type ProjectFileCancelRequest,
+  type ProjectFileConflictResolutionRequest,
   type ProjectFileExternalCopyRequest,
   type ProjectFileOrganizationRequest,
   type ProjectFileOperationProgress,
@@ -136,6 +137,10 @@ export const filesystemIpc = {
     >(),
     'fs:cancel-file-operation': invoke<
       ProjectFileCancelRequest,
+      OperationResult<boolean>
+    >(),
+    'fs:resolve-file-conflict': invoke<
+      ProjectFileConflictResolutionRequest,
       OperationResult<boolean>
     >(),
   },
