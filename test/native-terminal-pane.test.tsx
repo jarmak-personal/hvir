@@ -56,6 +56,12 @@ function fixture(
         ConstructorParameters<typeof NativeTerminalPane>[1]['pasteClipboardImage']
       >
     >(() => Promise.resolve('no-image')),
+    cancelPasteClipboardImage:
+      vi.fn<
+        NonNullable<
+          ConstructorParameters<typeof NativeTerminalPane>[1]['cancelPasteClipboardImage']
+        >
+      >(),
     selection: vi.fn<ConstructorParameters<typeof NativeTerminalPane>[1]['selection']>(
       () => Promise.resolve({ hasSelection: false, selectionSerial: 0 }),
     ),
@@ -704,22 +710,42 @@ describe('native retained pane adapter', () => {
     expect(f.port.clipboardPaste).not.toHaveBeenCalled()
   })
 
-  it('routes explicit context-menu image paste to the bound session and rejects disallowed or disposed panes', async () => {
+  it('routes explicit context-menu image paste to the bound session and cancels on abort, hide, disallow, or disposal', async () => {
     const f = fixture()
     await expect(f.pane.pasteClipboardImage()).resolves.toBe('target-changed')
 
     await f.ready()
     f.port.pasteClipboardImage.mockResolvedValueOnce('inserted')
     await expect(f.pane.pasteClipboardImage()).resolves.toBe('inserted')
-    expect(f.port.pasteClipboardImage).toHaveBeenCalledExactlyOnceWith('session')
+    expect(f.port.pasteClipboardImage).toHaveBeenCalledWith('session', expect.any(String))
 
+    const inflight = deferred<'inserted'>()
+    f.port.pasteClipboardImage.mockReturnValueOnce(inflight.promise)
+    const controller = new AbortController()
+    const aborted = f.pane.pasteClipboardImage(controller.signal)
+    const requestId = f.port.pasteClipboardImage.mock.calls[1]![1]
+    controller.abort()
+    expect(f.port.cancelPasteClipboardImage).toHaveBeenCalledExactlyOnceWith(requestId)
+    inflight.resolve('inserted')
+    await expect(aborted).resolves.toBe('target-changed')
+
+    const hiddenInflight = deferred<'inserted'>()
+    f.port.pasteClipboardImage.mockReturnValueOnce(hiddenInflight.promise)
+    const hiddenPaste = f.pane.pasteClipboardImage()
+    const hiddenRequestId = f.port.pasteClipboardImage.mock.calls[2]![1]
+    f.pane.setPresentation('hidden')
+    expect(f.port.cancelPasteClipboardImage).toHaveBeenLastCalledWith(hiddenRequestId)
+    hiddenInflight.resolve('inserted')
+    await expect(hiddenPaste).resolves.toBe('target-changed')
+
+    f.pane.setPresentation('visible')
     f.pane.setInputAllowed(false)
     await expect(f.pane.pasteClipboardImage()).resolves.toBe('target-changed')
 
     f.pane.setInputAllowed(true)
     f.pane.dispose()
     await expect(f.pane.pasteClipboardImage()).resolves.toBe('target-changed')
-    expect(f.port.pasteClipboardImage).toHaveBeenCalledOnce()
+    expect(f.port.pasteClipboardImage).toHaveBeenCalledTimes(3)
   })
 
   it('withdraws eligibility without sending queued geometry after disposal', async () => {

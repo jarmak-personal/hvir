@@ -154,41 +154,55 @@ export function TerminalContextMenu({
   const paste = (): void => {
     if (!request || pending) return
     const actionRequest = request
+    const cancellation = new AbortController()
+    operation.current = cancellation
     setPending('paste')
-    const pasteImageFallback = (fallbackMessage: string): void => {
-      if (!actionRequest.target.pasteImage) {
-        setFeedback(fallbackMessage)
+    const stopRevoked = actionRequest.target.onRevoked(() => cancellation.abort())
+    const active = (): boolean =>
+      !cancellation.signal.aborted && acceptAsyncResult(actionRequest)
+    void (async () => {
+      if (actionRequest.target.pasteImage) {
+        let outcome: TerminalClipboardImagePasteResult
+        try {
+          outcome = await actionRequest.target.pasteImage(cancellation.signal)
+        } catch {
+          if (!active()) return
+          setFeedback('Could not paste the clipboard image into the remote terminal.')
+          controller.dismiss(true)
+          return
+        }
+        if (!active()) return
+        if (outcome === 'inserted') {
+          controller.dismiss(true)
+          return
+        }
+        if (outcome === 'target-changed') return
+        if (outcome !== 'no-image') {
+          setFeedback(imagePasteFeedback(outcome))
+          controller.dismiss(true)
+          return
+        }
+      }
+      let value: string
+      try {
+        value = await readText()
+      } catch {
+        if (!active()) return
+        setFeedback('Could not read plain text from the clipboard.')
+        controller.dismiss(true)
         return
       }
-      void actionRequest.target.pasteImage().then(
-        (outcome) => {
-          if (!alive.current || !actionRequest.target.isCurrent()) return
-          if (outcome === 'inserted' || outcome === 'target-changed') return
-          setFeedback(imagePasteFeedback(outcome, fallbackMessage))
-        },
-        () => {
-          if (!alive.current || !actionRequest.target.isCurrent()) return
-          setFeedback('Could not paste the clipboard image into the remote terminal.')
-        },
-      )
-    }
-    void readText().then(
-      (value) => {
-        if (!acceptAsyncResult(actionRequest)) return
-        // Native input requires the terminal focus event to precede paste.
-        controller.dismiss(true)
-        if (value.length === 0) {
-          pasteImageFallback('Clipboard does not contain plain text.')
-        } else {
-          actionRequest.target.paste(value)
-        }
-      },
-      () => {
-        if (!acceptAsyncResult(actionRequest)) return
-        controller.dismiss(true)
-        pasteImageFallback('Could not read plain text from the clipboard.')
-      },
-    )
+      if (!active()) return
+      // Native input requires the terminal focus event to precede paste.
+      controller.dismiss(true)
+      if (value.length === 0) {
+        setFeedback('Clipboard does not contain plain text.')
+      } else {
+        actionRequest.target.paste(value)
+      }
+    })().finally(() => {
+      void stopRevoked()
+    })
   }
 
   const act = (
@@ -351,12 +365,12 @@ export function TerminalContextMenu({
 }
 
 function imagePasteFeedback(
-  outcome: Exclude<TerminalClipboardImagePasteResult, 'inserted' | 'target-changed'>,
-  fallbackMessage: string,
+  outcome: Exclude<
+    TerminalClipboardImagePasteResult,
+    'inserted' | 'no-image' | 'target-changed'
+  >,
 ): string {
   switch (outcome) {
-    case 'no-image':
-      return fallbackMessage
     case 'image-too-large':
       return 'Clipboard image exceeds the remote image-paste limit.'
     case 'busy':

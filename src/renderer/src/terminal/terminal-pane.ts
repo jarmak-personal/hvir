@@ -181,7 +181,7 @@ export interface TerminalPane {
   readonly retained?: TerminalRetainedQueryCapability
   readonly selection: TerminalSelectionCapability
   paste(data: string): void
-  pasteClipboardImage?(): Promise<TerminalClipboardImagePasteResult>
+  pasteClipboardImage?(signal?: AbortSignal): Promise<TerminalClipboardImagePasteResult>
   mount(container: HTMLElement): void
   reparent(container: HTMLElement): void
   setPresentation(presentation: TerminalPresentation): void

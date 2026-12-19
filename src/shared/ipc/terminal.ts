@@ -326,7 +326,7 @@ export const terminalIpc = {
       string | undefined
     >(),
     'terminal:paste-clipboard-image': invoke<
-      { readonly id: string },
+      { readonly id: string; readonly requestId: string },
       TerminalClipboardImagePasteResult
     >(),
     'native-terminal:attach': invoke<
@@ -407,6 +407,9 @@ export const terminalIpc = {
     'terminal:paste-image': payload<{
       readonly id: string
       readonly fallbackData: string
+    }>(),
+    'terminal:paste-clipboard-image-cancel': payload<{
+      readonly requestId: string
     }>(),
     'terminal:clipboard-write': payload<{ readonly text: string }>(),
   },

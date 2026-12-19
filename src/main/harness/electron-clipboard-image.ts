@@ -1,5 +1,9 @@
 import { clipboard, nativeImage } from 'electron'
 
+import {
+  extractOsClipboardFormat,
+  normalizeClipboardMime,
+} from '../electron-clipboard-format'
 import type { WorkbenchRuntime } from '../workbench-runtime'
 import {
   REMOTE_IMAGE_PASTE_MAX_BYTES,
@@ -68,25 +72,17 @@ function candidateImageEntries(
   for (const mime of SUPPORTED_IMAGE_MIME_TYPES) {
     for (const item of items) {
       for (const type of item.types) {
-        if (directMime(type) === mime) entries.push({ item, type })
+        if (normalizeClipboardMime(type) === mime) entries.push({ item, type })
       }
     }
     for (const item of items) {
       for (const type of item.types) {
-        if (osClipboardMime(type) === mime) entries.push({ item, type })
+        const raw = extractOsClipboardFormat(type)
+        if (raw && normalizeClipboardMime(raw) === mime) entries.push({ item, type })
       }
     }
   }
   return entries
-}
-
-function directMime(type: string): string {
-  return type.split(';', 1)[0]!.trim().toLowerCase()
-}
-
-function osClipboardMime(type: string): string | undefined {
-  const match = /^electron application\/osclipboard;format="(.+)"$/iu.exec(type)
-  return match?.[1] ? directMime(match[1]) : undefined
 }
 
 export function createElectronRemoteImagePasteCoordinator(

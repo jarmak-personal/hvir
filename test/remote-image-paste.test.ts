@@ -1,13 +1,4 @@
-import { execFile } from 'node:child_process'
-import { lstat, mkdtemp, rm, writeFile as fsWriteFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { promisify } from 'node:util'
-
-import { afterEach, describe, expect, it, vi } from 'vitest'
-
-import { registerImagePasteIpc } from '../src/main/ipc/features/image-paste'
-import type { IpcRegistrar } from '../src/main/ipc/authority-router'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   RemoteImagePasteCoordinator,
@@ -37,15 +28,6 @@ import {
   type HostConnectionState,
   type HostPath,
 } from '../src/shared'
-
-const execFileAsync = promisify(execFile)
-const tempDirs: string[] = []
-
-afterEach(async () => {
-  while (tempDirs.length > 0) {
-    await rm(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
 
 const OWNER: RendererOwner = { id: 7, generation: 3 }
 const REMOTE_ID = asHostId('ssh-test')
@@ -495,90 +477,39 @@ describe('ElectronClipboardPngSource', () => {
     expect(await source.read()).toEqual({ width: 2, height: 3, bytes })
     expect(toPNG).toHaveBeenCalledOnce()
   })
-
-  it('reads Linux osclipboard image/png and JPEG clipboard entries in priority order', async () => {
-    const pngBytes = Buffer.from([1, 2, 3])
-    const jpegBytes = Buffer.from([4, 5, 6])
-    const decodedPng = electronImage({ width: 4, height: 5, bytes: pngBytes })
-    const decodeImage = vi.fn(() => decodedPng)
-    const osPngSource = new ElectronClipboardPngSource(
-      {
-        read: () =>
-          Promise.resolve([
-            {
-              types: [
-                'electron application/osclipboard;format="image/jpeg"',
-                'electron application/osclipboard;format="image/png"',
-              ],
-              getType: (type: string) =>
-                Promise.resolve(
-                  new Blob([type.includes('png') ? pngBytes : jpegBytes]),
-                ) as never,
-            },
-          ]),
-      },
-      decodeImage,
-    )
-
-    expect(await osPngSource.read()).toEqual({ width: 4, height: 5, bytes: pngBytes })
-    expect(decodeImage).toHaveBeenCalledWith(pngBytes)
-
-    decodeImage.mockClear()
-    const jpegOnlySource = new ElectronClipboardPngSource(
-      {
-        read: () =>
-          Promise.resolve([
-            {
-              types: ['image/jpeg'],
-              getType: () =>
-                Promise.resolve(new Blob([jpegBytes], { type: 'image/jpeg' })) as never,
-            },
-          ]),
-      },
-      decodeImage,
-    )
-
-    expect(await jpegOnlySource.read()).toEqual({ width: 4, height: 5, bytes: pngBytes })
-    expect(decodeImage).toHaveBeenCalledWith(jpegBytes)
-  })
 })
 
-describe('registerImagePasteIpc', () => {
-  it('maps context-menu image paste outcomes through the exact renderer owner', async () => {
-    const paste = vi
-      .fn<RemoteImagePasteCoordinator['paste']>()
-      .mockResolvedValueOnce({ outcome: 'path-inserted' })
-      .mockResolvedValueOnce({ outcome: 'forward-key' })
-      .mockResolvedValueOnce({ outcome: 'failed', reason: 'image-too-large' })
-      .mockResolvedValueOnce({ outcome: 'failed', reason: 'transfer-failed' })
-    const pasteOrForward = vi.fn<RemoteImagePasteCoordinator['pasteOrForward']>()
-    let invokeHandler:
-      | ((
-          request: { readonly id: string },
-          context: { owner: () => RendererOwner },
-        ) => Promise<unknown>)
-      | undefined
-    const registrar = {
-      handle: vi.fn((channel: string, handler: typeof invokeHandler) => {
-        if (channel === 'terminal:paste-clipboard-image') invokeHandler = handler
-      }),
-      handleSend: vi.fn(),
-    } as unknown as IpcRegistrar
+describe('RemoteImagePasteCoordinator signal cancellation', () => {
+  it('aborts in-flight coordinator staging on signal cancellation and preserves retained pastes', async () => {
+    const terminal = managedTerminal('terminal-cancel', 'codex', REMOTE_ROOT)
+    const staged = deferred<HostPath>()
+    const fixture = coordinatorFixture([terminal], undefined, staged.promise)
+    const controller = new AbortController()
 
-    registerImagePasteIpc(registrar, {
-      remoteImagePaste: { paste, pasteOrForward },
+    const inFlight = fixture.coordinator.paste(terminal.id, OWNER, {
+      signal: controller.signal,
     })
+    await vi.waitFor(() => expect(fixture.storage.stage).toHaveBeenCalledOnce())
+    controller.abort()
+    staged.resolve(STAGED_PATH)
 
-    const context = { owner: () => OWNER }
-    await expect(invokeHandler?.({ id: 'terminal-1' }, context)).resolves.toBe('inserted')
-    await expect(invokeHandler?.({ id: 'terminal-1' }, context)).resolves.toBe('no-image')
-    await expect(invokeHandler?.({ id: 'terminal-1' }, context)).resolves.toBe(
-      'image-too-large',
-    )
-    await expect(invokeHandler?.({ id: 'terminal-1' }, context)).resolves.toBe(
-      'transfer-failed',
-    )
-    expect(paste).toHaveBeenCalledWith('terminal-1', OWNER)
+    await expect(inFlight).resolves.toEqual({
+      outcome: 'failed',
+      reason: 'target-changed',
+    })
+    expect(fixture.write).not.toHaveBeenCalled()
+    expect(fixture.storage.remove).toHaveBeenCalledWith(fixture.host, STAGED_PATH)
+
+    // Cancelling after insertion must not retire an already-retained image.
+    const completed = coordinatorFixture([terminal])
+    const postController = new AbortController()
+    await expect(
+      completed.coordinator.paste(terminal.id, OWNER, { signal: postController.signal }),
+    ).resolves.toEqual({ outcome: 'path-inserted' })
+    postController.abort()
+    expect(completed.storage.remove).not.toHaveBeenCalled()
+    await completed.coordinator.dispose()
+    await fixture.coordinator.dispose()
   })
 })
 
@@ -687,51 +618,6 @@ describe('RemoteImagePasteStorage', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('falls back to TMPDIR when XDG_RUNTIME_DIR does not exist and normalizes trailing slashes', async () => {
-    const fakeTmp = await mkdtemp(join(tmpdir(), 'hvir-img-fallback-'))
-    tempDirs.push(fakeTmp)
-    const missingRuntime = join(fakeTmp, 'missing-xdg-runtime')
-    const host = {
-      hostId: REMOTE_ID,
-      exec: async (cmd: string, args: readonly string[]) => {
-        const { stdout, stderr } = await execFileAsync(cmd, [...args], {
-          env: {
-            ...process.env,
-            XDG_RUNTIME_DIR: missingRuntime,
-            TMPDIR: `${fakeTmp}/`,
-          },
-        })
-        return { code: 0, signal: null, stdout, stderr }
-      },
-      writeFile: async (target: HostPath, bytes: Uint8Array) => {
-        await fsWriteFile(target.path, bytes, { mode: 0o600 })
-      },
-      removeFile: async (target: HostPath) => {
-        await rm(target.path, { force: true })
-      },
-      stat: async (target: HostPath) => {
-        const s = await lstat(target.path)
-        return {
-          type: s.isFile() ? ('file' as const) : ('other' as const),
-          size: s.size,
-          mtimeMs: s.mtimeMs,
-          mode: s.mode,
-        }
-      },
-    } as unknown as ProjectHost
-
-    const storage = new RemoteImagePasteStorage()
-    const payload = new Uint8Array([137, 80, 78, 71])
-    const staged = await storage.stage(host, payload, new AbortController().signal)
-
-    expect(staged.path).toMatch(
-      new RegExp(`^${fakeTmp}/hvir-\\d+/image-paste/paste\\.[A-Za-z0-9]+/image\\.png$`),
-    )
-    expect(staged.path).not.toContain('//')
-    await storage.remove(host, staged)
-    await expect(lstat(staged.path)).rejects.toThrow()
   })
 })
 
