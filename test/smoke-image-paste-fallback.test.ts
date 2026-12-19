@@ -22,6 +22,19 @@ describe('smoke image-paste fallback', () => {
     )
   })
 
+  it('keeps explicit image paste inert without acquiring clipboard authority', async () => {
+    const write = vi.fn()
+    const fallback = createSmokeImagePasteFallback({
+      isOwnedBy: () => true,
+      write,
+    })
+
+    await expect(fallback.paste('terminal-1', OWNER)).resolves.toEqual({
+      outcome: 'forward-key',
+    })
+    expect(write).not.toHaveBeenCalled()
+  })
+
   it('drops malformed or stale-owner requests', async () => {
     const write = vi.fn()
     const isOwnedBy = vi.fn(() => false)

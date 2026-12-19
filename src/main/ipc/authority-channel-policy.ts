@@ -120,6 +120,7 @@ export const OWNER_SCOPED_INVOKE_CHANNELS = [
   'terminal:record-recovery-decision',
   'terminal:reattach-persistent',
   'terminal:resolve-file-clipboard',
+  'terminal:paste-clipboard-image',
   'native-terminal:attach',
   'native-terminal:metadata',
   'native-terminal:update',
