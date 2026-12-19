@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { compareDirectoryEntries } from '../src/renderer/src/tree/directory-entry-sort'
+import {
+  compareDirectoryEntries,
+  sortDirectoryEntriesChunked,
+  sortDirectoryEntriesSync,
+} from '../src/renderer/src/tree/directory-entry-sort'
 import type { DirEntry } from '../src/shared'
 
 describe('directory entry sorting', () => {
@@ -36,5 +40,49 @@ describe('directory entry sorting', () => {
       { name: '1.txt', type: 'file' },
       { name: '2.txt', type: 'file' },
     ])
+  })
+
+  it('bounds synchronous work via chunked sorting while preserving exact order', async () => {
+    const entries: DirEntry[] = Array.from({ length: 1_500 }, (_, index) => {
+      const id = (index * 7919) % 1_500
+      return {
+        name: id % 9 === 0 ? `dir-${id}` : `file-${id}.ts`,
+        type: id % 9 === 0 ? 'dir' : id % 23 === 0 ? 'symlink' : 'file',
+      }
+    })
+    let slices = 0
+    const sorted = await sortDirectoryEntriesChunked(entries, {
+      maxComparisonsPerSlice: 512,
+      maxSliceMs: Number.POSITIVE_INFINITY,
+      yieldSlice: async () => {
+        slices += 1
+        await Promise.resolve()
+      },
+    })
+
+    expect(slices).toBeGreaterThan(5)
+    expect(sorted).toEqual(sortDirectoryEntriesSync(entries))
+  })
+
+  it('aborts chunked sorting promptly when cancelled mid-flight', async () => {
+    const entries: DirEntry[] = Array.from({ length: 1_200 }, (_, index) => ({
+      name: `file-${1_200 - index}.ts`,
+      type: 'file',
+    }))
+    let slices = 0
+    let cancelled = false
+    const sorted = await sortDirectoryEntriesChunked(entries, {
+      maxComparisonsPerSlice: 256,
+      maxSliceMs: Number.POSITIVE_INFINITY,
+      isCancelled: () => cancelled,
+      yieldSlice: async () => {
+        slices += 1
+        if (slices === 2) cancelled = true
+        await Promise.resolve()
+      },
+    })
+
+    expect(sorted).toBeUndefined()
+    expect(slices).toBe(2)
   })
 })

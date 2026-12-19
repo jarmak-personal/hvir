@@ -46,8 +46,13 @@
   stroke-width: 1.4;
 }
 
-.files-panel .directory-tree > .tree-directory > .directory-row {
+.files-panel .directory-tree > .tree-directory.tree-root-directory > .directory-row {
   padding-right: 34px;
+}
+
+.tree-virtual-spacer {
+  flex: none;
+  pointer-events: none;
 }
 
 .filename-search {
