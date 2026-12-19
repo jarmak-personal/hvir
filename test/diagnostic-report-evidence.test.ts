@@ -94,7 +94,7 @@ describe('diagnostic report lifetime evidence', () => {
     const precedingStart = event({ kind: 'application-starting' }, 0, 10)
     const currentStart = event({ kind: 'application-starting' }, 10, 11)
     const tailEvents = tail.map((item, index) =>
-      event(item as RuntimeDiagnosticEvent, index + 1, 20 + index),
+      event(item, index + 1, 20 + index),
     )
 
     const snapshot = prepareDiagnosticReportEvidence(
