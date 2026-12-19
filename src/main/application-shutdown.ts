@@ -180,8 +180,17 @@ export class ApplicationShutdownController {
         }
       })
       .finally(async () => {
-        await this.ports.disposeDiagnostics()
-        this.ports.quit()
+        try {
+          await this.ports.disposeDiagnostics()
+        } catch (error) {
+          if (this.ports.reportError) {
+            this.ports.reportError('[shutdown] diagnostics cleanup failed', error)
+          } else {
+            console.error('[shutdown] diagnostics cleanup failed', error)
+          }
+        } finally {
+          this.ports.quit()
+        }
       })
   }
 }

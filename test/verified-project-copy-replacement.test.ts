@@ -368,6 +368,92 @@ describe('verified project copy replacement, rollback, and unbounded entry count
       await readFile(join(rollbackDir, '.hvir-import-replace-retained-stage'), 'utf8'),
     ).toBe('original-existing')
   })
+
+  it('yields during wide single-directory preflight and verifies children via fixed-size digest', async () => {
+    const { preflight, digestManifestTree } =
+      await import('../src/main/project-file-operations/verified-project-copy-manifest')
+    const wideCount = 260
+    const childNames = Array.from(
+      { length: wideCount },
+      (_, index) => `entry-${String(wideCount - index).padStart(4, '0')}.txt`,
+    )
+    const dirStat = {
+      type: 'dir' as const,
+      size: 0,
+      mtimeMs: 1_700_000_000_000,
+      mode: 0o755,
+    }
+    const fileStat = {
+      type: 'file' as const,
+      size: 1,
+      mtimeMs: 1_700_000_000_000,
+      mode: 0o644,
+    }
+    const rootPath = localPath('/virtual/wide')
+    const makePort = (names: readonly string[]) => ({
+      stat: (path: { readonly path: string }) =>
+        Promise.resolve(path.path === rootPath.path ? dirStat : fileStat),
+      readdir: () =>
+        Promise.resolve(names.map((name) => ({ name, type: 'file' as const }))),
+      readFileChunks: async function* () {
+        await Promise.resolve()
+        yield new Uint8Array([97])
+      },
+    })
+
+    let preflightTimerTurns = 0
+    const preflightProbe = setInterval(() => {
+      preflightTimerTurns += 1
+    }, 0)
+    const plan = await preflight(
+      makePort(childNames),
+      rootPath,
+      new AbortController().signal,
+      UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
+    )
+    clearInterval(preflightProbe)
+
+    expect(plan.entries).toHaveLength(wideCount + 1)
+    expect(plan.entries[0]?.childrenDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(preflightTimerTurns).toBeGreaterThan(0)
+
+    const validDigest = await digestManifestTree(
+      makePort(childNames),
+      rootPath,
+      new AbortController().signal,
+      plan,
+    )
+    expect(validDigest).toMatch(/^[0-9a-f]{64}$/)
+
+    await expect(
+      digestManifestTree(
+        makePort([...childNames, 'unexpected-extra.txt']),
+        rootPath,
+        new AbortController().signal,
+        plan,
+      ),
+    ).rejects.toThrow('A directory manifest contains a missing or extra entry')
+
+    // Cancellation during chunked wide-directory sorting stops promptly
+    const abortController = new AbortController()
+    const abortingPort = {
+      ...makePort(childNames),
+      readdir: () => {
+        setImmediate(() => abortController.abort(new Error('cancelled-wide-sort')))
+        return Promise.resolve(
+          childNames.map((name) => ({ name, type: 'file' as const })),
+        )
+      },
+    }
+    await expect(
+      preflight(
+        abortingPort,
+        rootPath,
+        abortController.signal,
+        UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
+      ),
+    ).rejects.toThrow('cancelled-wide-sort')
+  })
 })
 
 function createFailingPublishHost(

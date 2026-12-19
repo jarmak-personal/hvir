@@ -325,7 +325,7 @@ safe_parent() {
   case "$candidate" in /*) ;; *) return 1 ;; esac
   case "$candidate" in *[!/]*) ;; *) return 1 ;; esac
   case "$candidate" in *[!A-Za-z0-9_./-]*) return 1 ;; esac
-  [ -d "$candidate" ] && [ -w "$candidate" ] || return 1
+  [ -d "$candidate" ] && [ -w "$candidate" ] && [ -x "$candidate" ] || return 1
   return 0
 }
 normalize_parent() {

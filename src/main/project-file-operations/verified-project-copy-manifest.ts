@@ -19,6 +19,7 @@ export interface PlannedEntry {
   readonly size: number
   readonly mode: ProjectFileMode
   readonly mtimeSeconds: number
+  readonly childrenDigest?: string
 }
 
 export interface PlannedTree {
@@ -103,28 +104,33 @@ export async function preflight(
       )
     }
     const entry = plannedEntry(current.relativePath, stat)
-    entries.push(entry)
-    options.onProgress?.(entries.length)
     if (entry.type === 'directory') {
-      const children = [...(await source.readdir(current.path))].sort((a, b) =>
-        a.name.localeCompare(b.name, 'en'),
-      )
-      for (const child of children) {
-        if (!isProjectFileEntryName(child.name)) {
-          throw new UnsupportedSourceError('A source contains an invalid entry name')
+      const rawChildren = await source.readdir(current.path)
+      const childNames = await extractChildNamesChunked(rawChildren, signal, true)
+      const sortedNames = await sortNamesChunked(childNames, signal)
+      const childrenDigest = await digestChildNamesChunked(sortedNames, signal)
+      entries.push({ ...entry, childrenDigest })
+      options.onProgress?.(entries.length)
+      let pushed = 0
+      for (let index = sortedNames.length - 1; index >= 0; index -= 1) {
+        if (pushed > 0 && pushed % VERIFIED_COPY_YIELD_INTERVAL === 0) {
+          await yieldToEventLoop()
+          signal.throwIfAborted()
         }
-      }
-      for (let index = children.length - 1; index >= 0; index -= 1) {
-        const child = children[index]!
+        const childName = sortedNames[index]!
         const relative = current.relativePath
-          ? `${current.relativePath}/${child.name}`
-          : child.name
+          ? `${current.relativePath}/${childName}`
+          : childName
         stack.push({
-          path: joinHostPath(current.path, child.name),
+          path: joinHostPath(current.path, childName),
           relativePath: relative,
           depth: current.depth + 1,
         })
+        pushed += 1
       }
+    } else {
+      entries.push(entry)
+      options.onProgress?.(entries.length)
     }
   }
   return { entries }
@@ -140,17 +146,6 @@ export async function digestManifestTree(
     readonly onEntry?: (verifiedEntries: number, totalEntries: number) => void
   } = {},
 ): Promise<string> {
-  const childrenByParent = new Map<string, string[]>()
-  for (const entry of plan.entries) {
-    if (!entry.relativePath) continue
-    const parent = parentRelative(entry.relativePath)
-    const base = basenameRelative(entry.relativePath)
-    const siblings = childrenByParent.get(parent)
-    if (siblings) siblings.push(base)
-    else childrenByParent.set(parent, [base])
-  }
-  for (const siblings of childrenByParent.values()) siblings.sort()
-
   const digest = new ManifestDigestBuilder()
   let verified = 0
   for (const expected of plan.entries) {
@@ -166,11 +161,11 @@ export async function digestManifestTree(
       throw new Error('A manifest entry changed type, size, mode, or modification time')
     }
     if (actual.type === 'directory') {
-      const expectedChildren = childrenByParent.get(expected.relativePath) ?? []
-      const actualChildren = (await source.readdir(path))
-        .map((entry) => entry.name)
-        .sort()
-      if (!stringArraysEqual(expectedChildren, actualChildren)) {
+      const rawChildren = await source.readdir(path)
+      const childNames = await extractChildNamesChunked(rawChildren, signal, false)
+      const sortedNames = await sortNamesChunked(childNames, signal)
+      const actualDigest = await digestChildNamesChunked(sortedNames, signal)
+      if (actualDigest !== expected.childrenDigest) {
         throw new Error('A directory manifest contains a missing or extra entry')
       }
       digest.append(actual)
@@ -197,12 +192,93 @@ export function relativeHostPath(root: HostPath, relativePath: string): HostPath
   return relativePath ? joinHostPath(root, ...relativePath.split('/')) : root
 }
 
-function stringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
-  if (left.length !== right.length) return false
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false
+async function extractChildNamesChunked(
+  entries: readonly DirEntry[],
+  signal: AbortSignal,
+  validate: boolean,
+): Promise<string[]> {
+  const names: string[] = []
+  for (let index = 0; index < entries.length; index += 1) {
+    if (index > 0 && index % VERIFIED_COPY_YIELD_INTERVAL === 0) {
+      await yieldToEventLoop()
+      signal.throwIfAborted()
+    }
+    const name = entries[index]!.name
+    if (validate && !isProjectFileEntryName(name)) {
+      throw new UnsupportedSourceError('A source contains an invalid entry name')
+    }
+    names.push(name)
   }
-  return true
+  return names
+}
+
+async function sortNamesChunked(names: string[], signal: AbortSignal): Promise<string[]> {
+  const count = names.length
+  if (count <= VERIFIED_COPY_YIELD_INTERVAL) {
+    return names.sort((left, right) => left.localeCompare(right, 'en'))
+  }
+  let source = names
+  let scratch = new Array<string>(count)
+  let work = 0
+  const tick = async (): Promise<void> => {
+    work += 1
+    if (work >= VERIFIED_COPY_YIELD_INTERVAL) {
+      work = 0
+      await yieldToEventLoop()
+      signal.throwIfAborted()
+    }
+  }
+  for (let width = 1; width < count; width *= 2) {
+    for (let left = 0; left < count; left += width * 2) {
+      const mid = Math.min(left + width, count)
+      const right = Math.min(left + width * 2, count)
+      let leftIndex = left
+      let rightIndex = mid
+      let outIndex = left
+      while (leftIndex < mid && rightIndex < right) {
+        const leftValue = source[leftIndex]!
+        const rightValue = source[rightIndex]!
+        if (leftValue.localeCompare(rightValue, 'en') <= 0) {
+          scratch[outIndex++] = leftValue
+          leftIndex += 1
+        } else {
+          scratch[outIndex++] = rightValue
+          rightIndex += 1
+        }
+        await tick()
+      }
+      while (leftIndex < mid) {
+        scratch[outIndex++] = source[leftIndex++]!
+        await tick()
+      }
+      while (rightIndex < right) {
+        scratch[outIndex++] = source[rightIndex++]!
+        await tick()
+      }
+    }
+    const previous = source
+    source = scratch
+    scratch = previous
+  }
+  signal.throwIfAborted()
+  return source
+}
+
+async function digestChildNamesChunked(
+  sortedNames: readonly string[],
+  signal: AbortSignal,
+): Promise<string> {
+  const hash = createHash('sha256')
+  for (let index = 0; index < sortedNames.length; index += 1) {
+    if (index > 0 && index % VERIFIED_COPY_YIELD_INTERVAL === 0) {
+      await yieldToEventLoop()
+      signal.throwIfAborted()
+    }
+    const name = sortedNames[index]!
+    hash.update(`${Buffer.byteLength(name, 'utf8')}:${name}\0`)
+  }
+  hash.update(`count:${sortedNames.length}\n`)
+  return hash.digest('hex')
 }
 
 function plannedEntry(relativePath: string, stat: Stat): PlannedEntry {
@@ -225,14 +301,4 @@ function sameMetadata(left: PlannedEntry, right: PlannedEntry): boolean {
     left.mode === right.mode &&
     left.mtimeSeconds === right.mtimeSeconds
   )
-}
-
-function parentRelative(path: string): string {
-  const at = path.lastIndexOf('/')
-  return at < 0 ? '' : path.slice(0, at)
-}
-
-function basenameRelative(path: string): string {
-  const at = path.lastIndexOf('/')
-  return at < 0 ? path : path.slice(at + 1)
 }

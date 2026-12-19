@@ -123,6 +123,30 @@ describe('ApplicationShutdownController', () => {
     expect(disposeDiagnostics).toHaveBeenCalledOnce()
   })
 
+  it('reports diagnostic-disposal rejection and still finishes quitting', async () => {
+    const { controller, events, errors, disposeDiagnostics, quit, finishShutdown } =
+      fixture()
+    disposeDiagnostics.mockRejectedValueOnce(new Error('diagnostics flush failed'))
+    const event = { preventDefault: vi.fn() }
+
+    controller.handleWillQuit(event)
+    finishShutdown()
+    await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce())
+
+    expect(controller.outcome).toBe('completed')
+    expect(events).toEqual([
+      'application-shutdown-starting',
+      'application-shutdown-completed',
+    ])
+    expect(errors).toEqual([
+      [
+        '[shutdown] diagnostics cleanup failed',
+        expect.objectContaining({ message: 'diagnostics flush failed' }),
+      ],
+    ])
+    expect(disposeDiagnostics).toHaveBeenCalledOnce()
+  })
+
   it('marks workspace coordination disposed before disposing the Git worker during shutdown', async () => {
     const order: string[] = []
     let finishWorkspaceDispose: (() => void) | undefined

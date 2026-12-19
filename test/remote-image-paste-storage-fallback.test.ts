@@ -273,6 +273,46 @@ describe('RemoteImagePasteStorage parent fallbacks on POSIX shell', () => {
       expect((await lstat(staged3.path)).mode & 0o777).toBe(0o600)
       await storage3.remove(host2, staged3)
       await expect(lstat(staged3.path)).rejects.toThrow()
+
+      // 4. Write-only, non-searchable (0200) directories fail -x and fall back safely
+      const writeOnlyRuntime = join(fakeBase, 'wo-xdg')
+      const writeOnlyTmp = join(fakeBase, 'wo-tmp')
+      await mkdir(writeOnlyRuntime, { mode: 0o700 })
+      await mkdir(writeOnlyTmp, { mode: 0o700 })
+      await chmod(writeOnlyRuntime, 0o200)
+      await chmod(writeOnlyTmp, 0o200)
+      try {
+        const storage4 = new RemoteImagePasteStorage()
+        const host4 = posixStorageHost({
+          XDG_RUNTIME_DIR: writeOnlyRuntime,
+          TMPDIR: writableTmp,
+        })
+        const staged4 = await storage4.stage(host4, payload, new AbortController().signal)
+        expect(staged4.path).toMatch(
+          new RegExp(
+            `^${writableTmp}/hvir-\\d+/image-paste/paste\\.[A-Za-z0-9]+/image\\.png$`,
+          ),
+        )
+        expect((await lstat(staged4.path)).mode & 0o777).toBe(0o600)
+        await storage4.remove(host4, staged4)
+        await expect(lstat(staged4.path)).rejects.toThrow()
+
+        const storage5 = new RemoteImagePasteStorage()
+        const host5 = posixStorageHost({
+          XDG_RUNTIME_DIR: writeOnlyRuntime,
+          TMPDIR: writeOnlyTmp,
+        })
+        const staged5 = await storage5.stage(host5, payload, new AbortController().signal)
+        expect(staged5.path).toMatch(
+          /^\/tmp\/hvir-\d+\/image-paste\/paste\.[A-Za-z0-9]+\/image\.png$/,
+        )
+        expect((await lstat(staged5.path)).mode & 0o777).toBe(0o600)
+        await storage5.remove(host5, staged5)
+        await expect(lstat(staged5.path)).rejects.toThrow()
+      } finally {
+        await chmod(writeOnlyRuntime, 0o700).catch(() => undefined)
+        await chmod(writeOnlyTmp, 0o700).catch(() => undefined)
+      }
     } finally {
       await chmod(unwritableRuntime, 0o700).catch(() => undefined)
       await chmod(unwritableTmp, 0o700).catch(() => undefined)
