@@ -1,4 +1,4 @@
-import type { Disposer } from '../../../shared'
+import type { Disposer, TerminalClipboardImagePasteResult } from '../../../shared'
 import {
   nativeTerminalTypographyChanged,
   nativeTerminalAppearanceEquals,
@@ -50,6 +50,7 @@ interface NativePanePort extends NativeTerminalSurfacePort {
     input: NativeTerminalInputOperation
   }): Promise<NativeTerminalInputCompletion>
   clipboardPaste(sessionId: string, fallback: string): void
+  pasteClipboardImage?(sessionId: string): Promise<TerminalClipboardImagePasteResult>
   selection(
     request: NativeTerminalSelectionRequest,
   ): Promise<NativeTerminalSelectionResponse>
@@ -436,6 +437,13 @@ export class NativeTerminalPane implements TerminalPane {
     if (!this.inputAllowed) return
     this.input.pasteText(data)
   }
+  pasteClipboardImage(): Promise<TerminalClipboardImagePasteResult> {
+    if (this.disposed || !this.inputAllowed || !this.sessionId) {
+      return Promise.resolve('target-changed')
+    }
+    if (!this.port.pasteClipboardImage) return Promise.resolve('no-image')
+    return this.port.pasteClipboardImage(this.sessionId)
+  }
   setReadonly(): void {
     this.selectionOwner.revoke()
     this.links.revoke()
@@ -531,5 +539,7 @@ export function createNativeTerminalPane(): NativeTerminalPane {
     resolveFilePaste: (file) => resolveTerminalFilePaste(window.hvir, file),
     clipboardPaste: (id, fallbackData) =>
       window.hvir.send('terminal:paste-image', { id, fallbackData }),
+    pasteClipboardImage: (id) =>
+      window.hvir.invoke('terminal:paste-clipboard-image', { id }),
   })
 }

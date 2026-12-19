@@ -51,6 +51,11 @@ function fixture(
       Promise.resolve({ requestedMutation: 1 }),
     ),
     clipboardPaste: vi.fn(),
+    pasteClipboardImage: vi.fn<
+      NonNullable<
+        ConstructorParameters<typeof NativeTerminalPane>[1]['pasteClipboardImage']
+      >
+    >(() => Promise.resolve('no-image')),
     selection: vi.fn<ConstructorParameters<typeof NativeTerminalPane>[1]['selection']>(
       () => Promise.resolve({ hasSelection: false, selectionSerial: 0 }),
     ),
@@ -697,6 +702,24 @@ describe('native retained pane adapter', () => {
     const paste = new Event('paste', { cancelable: true })
     f.element.dispatchEvent(paste)
     expect(f.port.clipboardPaste).not.toHaveBeenCalled()
+  })
+
+  it('routes explicit context-menu image paste to the bound session and rejects disallowed or disposed panes', async () => {
+    const f = fixture()
+    await expect(f.pane.pasteClipboardImage()).resolves.toBe('target-changed')
+
+    await f.ready()
+    f.port.pasteClipboardImage.mockResolvedValueOnce('inserted')
+    await expect(f.pane.pasteClipboardImage()).resolves.toBe('inserted')
+    expect(f.port.pasteClipboardImage).toHaveBeenCalledExactlyOnceWith('session')
+
+    f.pane.setInputAllowed(false)
+    await expect(f.pane.pasteClipboardImage()).resolves.toBe('target-changed')
+
+    f.pane.setInputAllowed(true)
+    f.pane.dispose()
+    await expect(f.pane.pasteClipboardImage()).resolves.toBe('target-changed')
+    expect(f.port.pasteClipboardImage).toHaveBeenCalledOnce()
   })
 
   it('withdraws eligibility without sending queued geometry after disposal', async () => {

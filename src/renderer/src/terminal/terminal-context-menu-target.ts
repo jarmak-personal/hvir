@@ -1,4 +1,4 @@
-import type { Disposer } from '../../../shared'
+import type { Disposer, TerminalClipboardImagePasteResult } from '../../../shared'
 import type { TerminalPane } from './terminal-pane'
 
 /** Revocable access to one exact live terminal pane for its host-owned menu. */
@@ -7,6 +7,7 @@ export interface TerminalContextMenuTarget {
   hasSelection(signal?: AbortSignal): Promise<boolean>
   getSelection(signal?: AbortSignal): Promise<string | undefined>
   paste(data: string): boolean
+  pasteImage?(): Promise<TerminalClipboardImagePasteResult>
   selectAll(signal?: AbortSignal): Promise<boolean>
   clear(signal?: AbortSignal): Promise<boolean>
   reset(signal?: AbortSignal): Promise<boolean>
@@ -50,6 +51,11 @@ function createTerminalContextMenuTarget(options: {
       return current() ? text : undefined
     },
     paste: (data) => act((pane) => pane.paste(data)),
+    pasteImage: async () => {
+      if (!current()) return 'target-changed'
+      if (!options.pane.pasteClipboardImage) return 'no-image'
+      return options.pane.pasteClipboardImage()
+    },
     selectAll: (signal) => selectionAction('selectAll', signal),
     clear: (signal) => selectionAction('clear', signal),
     reset: (signal) => selectionAction('reset', signal),

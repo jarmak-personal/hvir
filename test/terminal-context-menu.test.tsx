@@ -4,6 +4,7 @@ import { act, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { TerminalClipboardImagePasteResult } from '../src/shared'
 import { TerminalContextMenu } from '../src/renderer/src/terminal/TerminalContextMenu'
 import { boundTerminalContextMenuPosition } from '../src/renderer/src/terminal/terminal-context-menu-position'
 import {
@@ -367,6 +368,116 @@ describe('terminal context menu ownership', () => {
     )
   })
 
+  it('delegates empty or non-text Paste to exact-target image paste without showing a success toast', async () => {
+    const pasteImage = vi
+      .fn<() => Promise<TerminalClipboardImagePasteResult>>()
+      .mockResolvedValueOnce('inserted')
+      .mockResolvedValueOnce('inserted')
+    const fixture = targetFixture('', pasteImage)
+    const readText = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce('')
+      .mockRejectedValueOnce(new Error('non-text'))
+    renderMenu(fixture.target, { readText })
+
+    await openFromPointer(terminalTarget())
+    await clickMenuButton('Paste')
+
+    expect(fixture.focus).toHaveBeenCalledOnce()
+    expect(fixture.paste).not.toHaveBeenCalled()
+    expect(pasteImage).toHaveBeenCalledOnce()
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+
+    await openFromPointer(terminalTarget())
+    await clickMenuButton('Paste')
+
+    expect(pasteImage).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('does not invoke image paste when plain text is present', async () => {
+    const pasteImage = vi
+      .fn<() => Promise<TerminalClipboardImagePasteResult>>()
+      .mockResolvedValue('inserted')
+    const fixture = targetFixture('', pasteImage)
+    const readText = vi.fn<() => Promise<string>>().mockResolvedValue('plain text')
+    renderMenu(fixture.target, { readText })
+
+    await openFromPointer(terminalTarget())
+    await clickMenuButton('Paste')
+
+    expect(fixture.paste).toHaveBeenCalledExactlyOnceWith('plain text')
+    expect(pasteImage).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no-image', 'Clipboard does not contain plain text.'],
+    ['image-too-large', 'Clipboard image exceeds the remote image-paste limit.'],
+    [
+      'busy',
+      'Another remote image paste is already in progress or host capacity is full.',
+    ],
+    ['transfer-failed', 'Could not paste the clipboard image into the remote terminal.'],
+  ] as const)(
+    'reports truthful context-menu feedback for image paste outcome %s',
+    async (outcome, message) => {
+      const pasteImage = vi
+        .fn<() => Promise<TerminalClipboardImagePasteResult>>()
+        .mockResolvedValue(outcome)
+      const fixture = targetFixture('', pasteImage)
+      const readText = vi.fn<() => Promise<string>>().mockResolvedValue('')
+      renderMenu(fixture.target, { readText })
+
+      await openFromPointer(terminalTarget())
+      await clickMenuButton('Paste')
+
+      expect(pasteImage).toHaveBeenCalledOnce()
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(message)
+    },
+  )
+
+  it('revokes image paste when the exact target changes before or during transfer', async () => {
+    let finishImage!: (result: TerminalClipboardImagePasteResult) => void
+    const pasteImage = vi.fn<() => Promise<TerminalClipboardImagePasteResult>>(
+      () =>
+        new Promise((resolve) => {
+          finishImage = resolve
+        }),
+    )
+    const fixture = targetFixture('', pasteImage)
+    const readText = vi.fn<() => Promise<string>>().mockResolvedValue('')
+    renderMenu(fixture.target, { readText })
+
+    await openFromPointer(terminalTarget())
+    await clickMenuButton('Paste')
+    expect(pasteImage).toHaveBeenCalledOnce()
+
+    act(() => fixture.revoke())
+    await act(async () => {
+      finishImage('transfer-failed')
+      await Promise.resolve()
+    })
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('binds context-menu pasteImage to the exact current pane and rejects revoked targets', async () => {
+    let available = true
+    const owner = new TerminalContextMenuOwner(() => available)
+    const pasteClipboardImage = vi
+      .fn<() => Promise<TerminalClipboardImagePasteResult>>()
+      .mockResolvedValue('inserted')
+    const pane = terminalPane({ pasteClipboardImage })
+    owner.bind(pane, 'pty-instance-1', vi.fn())
+    const target = owner.target()
+
+    await expect(target?.pasteImage?.()).resolves.toBe('inserted')
+    expect(pasteClipboardImage).toHaveBeenCalledOnce()
+
+    available = false
+    await expect(target?.pasteImage?.()).resolves.toBe('target-changed')
+    expect(pasteClipboardImage).toHaveBeenCalledOnce()
+  })
+
   it('routes terminal, split, and Settings actions to their existing narrow owners', async () => {
     const fixture = targetFixture('selected')
     const onSplit = vi.fn()
@@ -582,7 +693,10 @@ function selectionStatus() {
   return { promise, resolve, reject }
 }
 
-function targetFixture(selection: string) {
+function targetFixture(
+  selection: string,
+  pasteImage?: () => Promise<TerminalClipboardImagePasteResult>,
+) {
   let current = true
   const revoked = new Set<() => void>()
   const focus = vi.fn(() => {
@@ -599,6 +713,7 @@ function targetFixture(selection: string) {
     hasSelection: () => Promise.resolve(current && selection.length > 0),
     getSelection,
     paste,
+    ...(pasteImage ? { pasteImage } : {}),
     selectAll,
     clear,
     reset,

@@ -15,6 +15,14 @@ import type {
   NativeTerminalPresentationStatus,
 } from '../native-terminal-presentation'
 
+export type TerminalClipboardImagePasteResult =
+  | 'inserted'
+  | 'no-image'
+  | 'busy'
+  | 'image-too-large'
+  | 'target-changed'
+  | 'transfer-failed'
+
 export interface TerminalCommandRequest {
   readonly ticket: string
   readonly terminalId: string
@@ -316,6 +324,10 @@ export const terminalIpc = {
     'terminal:resolve-file-clipboard': invoke<
       Record<string, never>,
       string | undefined
+    >(),
+    'terminal:paste-clipboard-image': invoke<
+      { readonly id: string },
+      TerminalClipboardImagePasteResult
     >(),
     'native-terminal:attach': invoke<
       { id: string },
