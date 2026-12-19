@@ -98,6 +98,31 @@ describe('terminal file links', () => {
     expect(resolveTerminalFileTarget('https://example.com/a.ts', root)).toBeUndefined()
     expect(resolveTerminalFileTarget('~/a.ts', root)).toBeUndefined()
   })
+
+  it('marks only bare filenames without slashes as bareName while preserving line and column', () => {
+    expect(resolveTerminalFileTarget('design.md', root)).toEqual({
+      path: hostPath(asHostId('remote'), '/srv/project/design.md'),
+      bareName: 'design.md',
+    })
+    expect(resolveTerminalFileTarget('design.md:42:7', root)).toEqual({
+      path: hostPath(asHostId('remote'), '/srv/project/design.md'),
+      line: 42,
+      column: 7,
+      bareName: 'design.md',
+    })
+    expect(resolveTerminalFileTarget('./design.md', root)).toEqual({
+      path: hostPath(asHostId('remote'), '/srv/project/design.md'),
+    })
+    expect(resolveTerminalFileTarget('docs/design.md', root)).toEqual({
+      path: hostPath(asHostId('remote'), '/srv/project/docs/design.md'),
+    })
+    expect(resolveTerminalFileTarget('/srv/project/design.md', root)).toEqual({
+      path: hostPath(asHostId('remote'), '/srv/project/design.md'),
+    })
+    expect(resolveTerminalFileTarget('file:///srv/project/design.md', root)).toEqual({
+      path: hostPath(asHostId('remote'), '/srv/project/design.md'),
+    })
+  })
 })
 
 describe('terminal web links', () => {
