@@ -18,7 +18,7 @@ export function usePathCopyAction(
   pending: boolean,
   setPending: Dispatch<SetStateAction<boolean>>,
   setMenu: Dispatch<SetStateAction<FileActionMenuRequest | undefined>>,
-  setFeedback: Dispatch<SetStateAction<FileActionFeedback | undefined>>,
+  setFeedback: (feedback: FileActionFeedback | undefined) => void,
 ): (kind: PathCopyKind) => void {
   const alive = useRef(true)
   const ownerKey = projectFileOwnerKey(root)
@@ -44,6 +44,7 @@ export function usePathCopyAction(
           setFeedback({
             kind: 'success',
             message: `${PATH_COPY_LABELS[kind].replace('Copy ', '')} copied.`,
+            autoDismiss: true,
           })
           setMenu(undefined)
           setPending(false)
