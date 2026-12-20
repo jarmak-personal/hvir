@@ -445,7 +445,7 @@ describe('Files rail create actions', () => {
       'destination already exists',
     )
     act(() => {
-      vi.advanceTimersByTime(4_100)
+      vi.advanceTimersByTime(8_100)
     })
     expect(document.querySelector('.file-operation-feedback')).not.toBeNull()
     act(() => {

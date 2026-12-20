@@ -1,4 +1,4 @@
-import type { Disposer } from '../../../shared'
+import type { Disposer, TerminalClipboardImagePasteResult } from '../../../shared'
 import {
   nativeTerminalTypographyChanged,
   nativeTerminalAppearanceEquals,
@@ -50,6 +50,11 @@ interface NativePanePort extends NativeTerminalSurfacePort {
     input: NativeTerminalInputOperation
   }): Promise<NativeTerminalInputCompletion>
   clipboardPaste(sessionId: string, fallback: string): void
+  pasteClipboardImage?(
+    sessionId: string,
+    requestId: string,
+  ): Promise<TerminalClipboardImagePasteResult>
+  cancelPasteClipboardImage?(requestId: string): void
   selection(
     request: NativeTerminalSelectionRequest,
   ): Promise<NativeTerminalSelectionResponse>
@@ -105,6 +110,8 @@ export class NativeTerminalPane implements TerminalPane {
   private readonly links: NativeTerminalLinks
   private readonly linkListeners = new Set<(link: TerminalLinkActivation) => void>()
   private readonly selectionOwner: NativeTerminalSelection
+  private readonly activeImagePastes = new Set<() => void>()
+  private nextImagePasteRequest = 0
   get selection() {
     return this.selectionOwner.capability
   }
@@ -223,6 +230,7 @@ export class NativeTerminalPane implements TerminalPane {
   setPresentation(presentation: TerminalPresentation): void {
     this.presentation = presentation
     if (presentation === 'hidden') {
+      this.cancelActiveImagePastes()
       this.retained?.revoke()
       this.selectionOwner.revoke()
       this.links.revoke()
@@ -238,6 +246,7 @@ export class NativeTerminalPane implements TerminalPane {
     if (this.disposed || this.inputAllowed === allowed) return
     this.inputAllowed = allowed
     if (!allowed) {
+      this.cancelActiveImagePastes()
       this.inputReady = false
       this.input.setReady(false)
     }
@@ -436,7 +445,31 @@ export class NativeTerminalPane implements TerminalPane {
     if (!this.inputAllowed) return
     this.input.pasteText(data)
   }
+  pasteClipboardImage(signal?: AbortSignal): Promise<TerminalClipboardImagePasteResult> {
+    if (this.disposed || !this.inputAllowed || !this.sessionId || signal?.aborted) {
+      return Promise.resolve('target-changed')
+    }
+    if (!this.port.pasteClipboardImage) return Promise.resolve('no-image')
+    const sessionId = this.sessionId
+    const requestId = `img-${++this.nextImagePasteRequest}-${Math.random().toString(36).slice(2, 10)}`
+    let cancelled = false
+    const cancel = (): void => {
+      if (cancelled) return
+      cancelled = true
+      this.port.cancelPasteClipboardImage?.(requestId)
+    }
+    this.activeImagePastes.add(cancel)
+    signal?.addEventListener('abort', cancel, { once: true })
+    return this.port
+      .pasteClipboardImage(sessionId, requestId)
+      .then((result) => (cancelled ? 'target-changed' : result))
+      .finally(() => {
+        signal?.removeEventListener('abort', cancel)
+        this.activeImagePastes.delete(cancel)
+      })
+  }
   setReadonly(): void {
+    this.cancelActiveImagePastes()
     this.selectionOwner.revoke()
     this.links.revoke()
     this.input.setReadonly()
@@ -459,6 +492,7 @@ export class NativeTerminalPane implements TerminalPane {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.cancelActiveImagePastes()
     this.retained?.dispose()
     this.selectionOwner.revoke()
     this.links.revoke()
@@ -470,6 +504,10 @@ export class NativeTerminalPane implements TerminalPane {
     this.effectEvents.clear()
     void this.input.dispose().finally(() => this.surface?.dispose())
     this.element.remove()
+  }
+  private cancelActiveImagePastes(): void {
+    for (const cancel of [...this.activeImagePastes]) cancel()
+    this.activeImagePastes.clear()
   }
   private fail(message: string): void {
     this.setReadonly()
@@ -531,5 +569,9 @@ export function createNativeTerminalPane(): NativeTerminalPane {
     resolveFilePaste: (file) => resolveTerminalFilePaste(window.hvir, file),
     clipboardPaste: (id, fallbackData) =>
       window.hvir.send('terminal:paste-image', { id, fallbackData }),
+    pasteClipboardImage: (id, requestId) =>
+      window.hvir.invoke('terminal:paste-clipboard-image', { id, requestId }),
+    cancelPasteClipboardImage: (requestId) =>
+      window.hvir.send('terminal:paste-clipboard-image-cancel', { requestId }),
   })
 }

@@ -323,19 +323,29 @@ uid=$(id -u)
 safe_parent() {
   candidate=$1
   case "$candidate" in /*) ;; *) return 1 ;; esac
+  case "$candidate" in *[!/]*) ;; *) return 1 ;; esac
   case "$candidate" in *[!A-Za-z0-9_./-]*) return 1 ;; esac
+  [ -d "$candidate" ] && [ -w "$candidate" ] && [ -x "$candidate" ] || return 1
   return 0
+}
+normalize_parent() {
+  value=$1
+  while [ "$value" != "/" ] && [ "\${value%/}" != "$value" ]; do
+    value=\${value%/}
+  done
+  printf '%s' "$value"
 }
 `
 
 const ROOT_SCRIPT = `${SAFE_PARENT_SNIPPET}
 runtime=\${XDG_RUNTIME_DIR-}
 if safe_parent "$runtime"; then
-  parent=$runtime
+  parent=$(normalize_parent "$runtime")
   base=$parent/hvir
 else
   parent=\${TMPDIR:-/tmp}
   safe_parent "$parent" || parent=/tmp
+  parent=$(normalize_parent "$parent")
   base=$parent/hvir-$uid
 fi
 root=$base/image-paste
@@ -348,6 +358,7 @@ root=$base/image-paste
 const PERSISTENT_ROOT_SCRIPT = `${SAFE_PARENT_SNIPPET}
 parent=\${TMPDIR:-/tmp}
 safe_parent "$parent" || parent=/tmp
+parent=$(normalize_parent "$parent")
 base=$parent/hvir-$uid
 root=$base/image-paste
 `

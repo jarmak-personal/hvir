@@ -37,6 +37,7 @@ export {
 export interface IpcInvokeContext {
   readonly sender: Electron.WebContents
   readonly authority: IpcAuthority
+  readonly isShuttingDown: () => boolean
   owner(): RendererOwner
 }
 export interface IpcSendContext {
@@ -83,11 +84,17 @@ export interface EffectiveIpcManifest {
 export class IpcAuthorityRouter {
   readonly authority: IpcAuthority
   private readonly invokeChannels = new Set<IpcInvokeChannel>()
+  private readonly invokeHandlers = new Map<
+    IpcInvokeChannel,
+    (request: unknown, context: IpcInvokeContext) => unknown
+  >()
   private readonly sendChannels = new Set<IpcSendChannel>()
   private readonly sendListeners = new Map<
     IpcSendChannel,
     (event: Electron.IpcMainEvent, payload: unknown) => void
   >()
+  private readonly retainedShutdownChannels = new Set<IpcInvokeChannel>()
+  private shuttingDown = false
   private disposed = false
 
   constructor(
@@ -97,11 +104,32 @@ export class IpcAuthorityRouter {
     this.authority = new IpcAuthority(deps)
   }
 
+  /** Stop admitting new renderer requests while shutdown proceeds. */
+  beginShutdown(): void {
+    this.shuttingDown = true
+  }
+
+  /** Remove retained quiesced invoke stubs once all teardown work has finished. */
+  releaseShutdownHandlers(): void {
+    for (const channel of this.retainedShutdownChannels) {
+      this.transport.removeHandler(channel)
+    }
+    this.retainedShutdownChannels.clear()
+  }
+
   handle<C extends IpcInvokeChannel>(channel: C, handler: IpcInvokeHandler<C>): void {
     this.assertCanRegister(channel, this.invokeChannels, 'invoke')
     this.invokeChannels.add(channel)
+    this.invokeHandlers.set(channel, (request, context) =>
+      handler(request as IpcRequest<C>, context),
+    )
     const ownerScoped = includes(OWNER_SCOPED_INVOKE_CHANNELS, channel)
     this.transport.handle(channel, (event, request) => {
+      if (this.shuttingDown || this.disposed || isDestroyedSender(event.sender)) {
+        return undefined
+      }
+      const activeHandler = this.invokeHandlers.get(channel)
+      if (!activeHandler) return undefined
       const startedAt = performance.now()
       try {
         assertMainFrame(event)
@@ -109,8 +137,8 @@ export class IpcAuthorityRouter {
         this.reportDiagnostic(channel, 'non-main-frame', startedAt)
         throw error
       }
-      return handler(
-        request as IpcRequest<C>,
+      return activeHandler(
+        request,
         this.context(event.sender, ownerScoped, channel, startedAt),
       )
     })
@@ -121,6 +149,7 @@ export class IpcAuthorityRouter {
     this.sendChannels.add(channel)
     const ownerScoped = includes(OWNER_SCOPED_SEND_CHANNELS, channel)
     const listener = (event: Electron.IpcMainEvent, payload: unknown): void => {
+      if (this.shuttingDown || this.disposed || isDestroyedSender(event.sender)) return
       const startedAt = performance.now()
       try {
         assertMainFrame(event)
@@ -162,7 +191,17 @@ export class IpcAuthorityRouter {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    for (const channel of this.invokeChannels) this.transport.removeHandler(channel)
+    this.invokeHandlers.clear()
+    // When shutdown was entered explicitly, retain the quiesced invoke stubs
+    // until process exit so already-queued Mojo invokes do not log missing
+    // handler errors while remaining services finish disposing.
+    if (this.shuttingDown) {
+      for (const channel of this.invokeChannels) {
+        this.retainedShutdownChannels.add(channel)
+      }
+    } else {
+      for (const channel of this.invokeChannels) this.transport.removeHandler(channel)
+    }
     for (const [channel, listener] of this.sendListeners) {
       this.transport.removeListener(channel, listener)
     }
@@ -181,6 +220,7 @@ export class IpcAuthorityRouter {
     return {
       sender,
       authority: this.authority,
+      isShuttingDown: () => this.shuttingDown || this.disposed,
       owner: () => {
         if (!ownerScoped) throw new Error('IPC channel is not owner-scoped')
         try {
@@ -431,4 +471,10 @@ function isMissingPathError(reason: unknown): boolean {
   const code = (reason as { code?: unknown }).code
   const message = reason instanceof Error ? reason.message : ''
   return code === 'ENOENT' || code === 2 || /no such file|not found/i.test(message)
+}
+
+function isDestroyedSender(sender: Electron.WebContents | undefined): boolean {
+  return Boolean(
+    sender && typeof sender.isDestroyed === 'function' && sender.isDestroyed(),
+  )
 }

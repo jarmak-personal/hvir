@@ -1,3 +1,4 @@
+import type { FileType } from './fs-types'
 import type { HostPath } from './host-path'
 
 export const PROJECT_FILE_OPERATION_DEADLINE_MS = 10 * 60 * 1_000
@@ -143,6 +144,24 @@ export interface ProjectFileCancelRequest {
   readonly generation: number
 }
 
+export type ProjectFileConflictDecision = 'replace' | 'skip' | 'cancel'
+
+export interface ProjectFileConflictPrompt {
+  readonly conflictId: string
+  readonly itemId: string
+  readonly name: string
+  readonly destination: HostPath
+  readonly sourceType: 'file' | 'directory'
+  readonly existingType: FileType
+}
+
+export interface ProjectFileConflictResolutionRequest {
+  readonly operationId: string
+  readonly generation: number
+  readonly conflictId: string
+  readonly decision: ProjectFileConflictDecision
+}
+
 export type ProjectFileOperationStartResult =
   | {
       readonly outcome: 'started'
@@ -154,6 +173,9 @@ export type ProjectFileOperationStartResult =
       readonly outcome: 'busy'
       readonly reason: string
     }
+
+export type ProjectFileTransferStage =
+  'scanning' | 'transferring' | 'finalizing' | 'verifying'
 
 export interface ProjectFileOperationProgress {
   readonly workspaceRoot: HostPath
@@ -167,11 +189,16 @@ export interface ProjectFileOperationProgress {
     | 'moving-external'
     | 'duplicating'
     | 'deleting'
+    | 'awaiting-conflict'
     | 'cancelling'
     | 'completed'
   readonly completedItems: number
   readonly totalItems: number
+  readonly transferStage?: ProjectFileTransferStage
+  readonly completedEntries?: number
+  readonly totalEntries?: number
   readonly currentName?: string
+  readonly conflict?: ProjectFileConflictPrompt
   readonly result?: ProjectFileOperationResult
 }
 

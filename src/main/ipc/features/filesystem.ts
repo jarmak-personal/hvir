@@ -68,12 +68,15 @@ export function registerFilesystemIpc(ipc: IpcRegistrar, deps: FilesystemIpcDeps
         gitIgnoreAvailable: activeWorkspace?.repository === true,
         refreshVersion: req.refreshVersion,
         requestId: req.requestId,
+        consumer: req.consumer,
+        exactName: req.exactName,
+        sortByMtime: req.sortByMtime,
       })
     }),
   )
 
-  ipc.handleSend('fs:filename-search-cancel', ({ requestId }, context) => {
-    deps.filenameSearch.cancel(context.owner(), requestId)
+  ipc.handleSend('fs:filename-search-cancel', ({ requestId, consumer }, context) => {
+    deps.filenameSearch.cancel(context.owner(), requestId, consumer)
   })
 
   ipc.handle('fs:resolve-entry', (req) =>
@@ -383,6 +386,20 @@ export function registerFilesystemIpc(ipc: IpcRegistrar, deps: FilesystemIpcDeps
     operationResult(() =>
       Promise.resolve(
         deps.projectFiles.cancel(context.owner(), req.operationId, req.generation),
+      ),
+    ),
+  )
+
+  ipc.handle('fs:resolve-file-conflict', (req, context) =>
+    operationResult(() =>
+      Promise.resolve(
+        deps.projectFiles.resolveConflict(
+          context.owner(),
+          req.operationId,
+          req.generation,
+          req.conflictId,
+          req.decision,
+        ),
       ),
     ),
   )

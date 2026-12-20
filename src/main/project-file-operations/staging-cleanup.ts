@@ -3,6 +3,7 @@ import type { Disposer, ProjectHost } from '../project-host'
 import { isMissingProjectPathError } from './project-file-path-errors'
 
 const MAX_RETAINED_STAGING_PATHS_PER_HOST = 256
+const CLEANUP_YIELD_INTERVAL = 64
 
 interface PendingCleanup {
   readonly host: ProjectHost
@@ -12,6 +13,8 @@ interface PendingCleanup {
 
 export interface ProjectFileStagingReservation {
   cleanup(path: HostPath): Promise<void>
+  /** Hand off an exact backup/staging path to bounded async cleanup without blocking settlement. */
+  scheduleCleanup(path: HostPath): void
   release(): void
 }
 
@@ -52,7 +55,30 @@ export class ProjectFileStagingCleanup {
     }
     return {
       cleanup: (path) => this.cleanupReserved(reservation, path),
+      scheduleCleanup: (path) => this.scheduleReservedCleanup(reservation, path),
       release: () => this.releaseReservation(reservation),
+    }
+  }
+
+  private scheduleReservedCleanup(
+    reservation: StagingReservationState,
+    path: HostPath,
+  ): void {
+    assertStagingPath(reservation.host, path)
+    if (!reservation.active || reservation.remaining < 1) {
+      throw new Error('Staging cleanup reservation is unavailable')
+    }
+    reservation.remaining -= 1
+    this.releaseCapacity(reservation.host.hostId, 1)
+    if (this.disposed) return
+    this.pending.set(pathKey(path), {
+      host: reservation.host,
+      path,
+      provePath: reservation.provePath,
+    })
+    this.observe(reservation.host)
+    if (reservation.host.connectionState === 'connected') {
+      queueMicrotask(() => this.scheduleDrain(reservation.host))
     }
   }
 
@@ -98,6 +124,7 @@ export class ProjectFileStagingCleanup {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    await Promise.allSettled([...this.drains.values()])
     await Promise.allSettled(
       [...this.pending.values()]
         .filter(({ host }) => host.connectionState === 'connected')
@@ -126,14 +153,21 @@ export class ProjectFileStagingCleanup {
   }
 
   private async drain(host: ProjectHost): Promise<void> {
-    for (const cleanup of [...this.pending.values()]) {
-      if (cleanup.host !== host || host.connectionState !== 'connected') continue
-      try {
-        await removeExactStagingTree(host, cleanup.path, cleanup.provePath)
-        this.pending.delete(pathKey(cleanup.path))
-      } catch {
-        return
+    while (!this.disposed && host.connectionState === 'connected') {
+      const batch = [...this.pending.values()].filter((cleanup) => cleanup.host === host)
+      if (batch.length === 0) break
+      let progressed = false
+      for (const cleanup of batch) {
+        if (this.disposed || host.connectionState !== 'connected') return
+        try {
+          await removeExactStagingTree(host, cleanup.path, cleanup.provePath)
+          this.pending.delete(pathKey(cleanup.path))
+          progressed = true
+        } catch {
+          return
+        }
       }
+      if (!progressed) break
     }
     if (this.retainedForHost(host.hostId) === 0) {
       const stop = this.stopConnection.get(host.hostId)
@@ -153,14 +187,22 @@ export async function removeExactStagingTree(
   provePath?: (path: HostPath) => Promise<void>,
 ): Promise<void> {
   assertStagingPath(host, root)
-  await removeTree(host, root, provePath)
+  await removeTree(host, root, provePath, { visited: 0 })
 }
 
 async function removeTree(
   host: ProjectHost,
   root: HostPath,
-  provePath?: (path: HostPath) => Promise<void>,
+  provePath: ((path: HostPath) => Promise<void>) | undefined,
+  counter: { visited: number },
 ): Promise<void> {
+  if (host.connectionState !== 'connected') {
+    throw new Error('The project host disconnected during staging cleanup')
+  }
+  counter.visited += 1
+  if (counter.visited % CLEANUP_YIELD_INTERVAL === 0) {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
   await provePath?.(root)
   let stat: Stat
   try {
@@ -171,7 +213,7 @@ async function removeTree(
   }
   if (stat.type === 'dir') {
     for (const entry of await host.readdir(root)) {
-      await removeTree(host, joinHostPath(root, entry.name), provePath)
+      await removeTree(host, joinHostPath(root, entry.name), provePath, counter)
     }
     await provePath?.(root)
     await requireTransfer(host).removeDirectory(root, { ignoreMissing: true })

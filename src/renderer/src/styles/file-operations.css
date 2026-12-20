@@ -79,12 +79,14 @@
   max-height: min(760px, calc(100vh - 32px));
 }
 
-.project-dialog.confirmation-dialog.file-external-move-dialog {
+.project-dialog.confirmation-dialog.file-external-move-dialog,
+.project-dialog.confirmation-dialog.file-conflict-dialog {
   width: min(560px, calc(100vw - 32px));
   max-height: min(720px, calc(100vh - 32px));
 }
 
-.file-external-move-dialog p {
+.file-external-move-dialog p,
+.file-conflict-dialog p {
   margin: 0;
   color: var(--text-muted);
 }

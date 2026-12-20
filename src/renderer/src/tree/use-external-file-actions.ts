@@ -3,6 +3,7 @@ import { useCallback, useRef } from 'react'
 import type {
   FileType,
   HostPath,
+  ProjectFileConflictDecision,
   ProjectFileOperationProgress,
   ProjectFileOperationResult,
 } from '../../../shared'
@@ -22,10 +23,12 @@ import {
 export interface ExternalFileActionsController {
   readonly pending: boolean
   readonly progress?: ProjectFileOperationProgress
+  readonly resolvingConflict: boolean
   readonly move: ExternalFileMoveController
   copyClipboard(target: HostPath, targetType: FileType): void
   copyDropped(files: readonly File[], target: HostPath, targetType: FileType): void
   beginMove(target: HostPath, targetType: FileType): void
+  resolveConflict(decision: ProjectFileConflictDecision): void
   cancel(): void
 }
 
@@ -82,6 +85,7 @@ export function useExternalFileActions(options: {
   return {
     pending: copy.pending || move.pending,
     progress: copy.progress ?? move.progress,
+    resolvingConflict: copy.resolvingConflict || move.resolvingConflict,
     move,
     copyClipboard: (target, targetType) =>
       copy.copyClipboard(fileActionDestination(options.root, target, targetType)),
@@ -89,6 +93,10 @@ export function useExternalFileActions(options: {
       copy.copyDropped(files, fileActionDestination(options.root, target, targetType)),
     beginMove: (target, targetType) =>
       move.begin(fileActionDestination(options.root, target, targetType)),
+    resolveConflict(decision) {
+      if (copy.progress?.phase === 'awaiting-conflict') copy.resolveConflict(decision)
+      else move.resolveConflict(decision)
+    },
     cancel() {
       if (copy.pending) copy.cancel()
       else move.cancel()

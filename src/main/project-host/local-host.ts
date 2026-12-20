@@ -25,6 +25,7 @@ import chokidar from 'chokidar'
 import { loadAtomicRenameBinding } from './local-atomic-rename-binding'
 import { LocalExtensionStorage } from './local-extension-storage'
 import { FiniteExecAdmission } from './finite-exec-admission'
+import { createExecStreamStdin } from './exec-stream-stdin'
 
 import {
   assertProjectHostTextPrefixByteLimit,
@@ -69,7 +70,6 @@ import type {
 } from './project-host'
 import {
   assertLoopbackEndpoint,
-  MAX_EXEC_STREAM_WRITE_BYTES,
   ProjectPathExistsError,
   PROJECT_FILE_STREAM_CHUNK_BYTES,
 } from './project-host'
@@ -160,7 +160,9 @@ export class LocalHost implements ProjectHost {
         return
       }
       const environment =
-        opts.env || opts.unsetEnv?.length ? childEnvironment(opts.env, opts.unsetEnv) : undefined
+        opts.env || opts.unsetEnv?.length
+          ? childEnvironment(opts.env, opts.unsetEnv)
+          : undefined
       const child = spawn(command, [...args], {
         cwd: opts.cwd ? this.resolve(opts.cwd) : undefined,
         env: environment,
@@ -270,6 +272,20 @@ export class LocalHost implements ProjectHost {
         })
       })
 
+      child.stdin.on('error', (err: NodeJS.ErrnoException) => {
+        if (
+          err.code === 'EPIPE' ||
+          err.code === 'ECONNRESET' ||
+          err.code === 'ERR_STREAM_DESTROYED'
+        ) {
+          return
+        }
+        if (!terminalError && !truncated && !settled) {
+          terminalError = err
+          terminate()
+        }
+      })
+
       // Buffered exec has no writable stdin handle, so always close it. Leaving
       // it open makes commands that read until EOF (for example `cat`) hang.
       child.stdin.end(opts.input)
@@ -292,14 +308,19 @@ export class LocalHost implements ProjectHost {
     const stderrListeners = new Set<(value: string) => void>()
     const stdoutDecoder = new StringDecoder('utf8')
     const stderrDecoder = new StringDecoder('utf8')
-    let stdinOpen = opts.keepStdinOpen === true
+    const stdin = createExecStreamStdin(opts.keepStdinOpen === true)
     let disposed = false
     const onError = (error: Error): void => {
-      for (const cb of errorListeners) cb(error)
+      stdin.close(error)
+      if (!disposed) for (const cb of errorListeners) cb(error)
     }
     // Install immediately: a failed spawn emits `error` before a caller has a
     // chance to subscribe, and an unhandled child-process error crashes Node.
     child.on('error', onError)
+    // Keep a permanent stdin error handler so EPIPE from an early-closing child
+    // settles through the write/end promise instead of crashing Node.
+    child.stdin.on('error', (error: Error) => stdin.close(error))
+    child.stdin.on('close', () => stdin.close(new Error('Exec stream stdin closed')))
     child.stdout.on('data', (chunk: Buffer) => {
       const value = stdoutDecoder.write(chunk)
       if (value) for (const cb of stdoutListeners) cb(value)
@@ -309,43 +330,18 @@ export class LocalHost implements ProjectHost {
       if (value) for (const cb of stderrListeners) cb(value)
     })
     child.on('close', () => {
-      stdinOpen = false
+      stdin.close(new Error('Exec stream closed'))
       const stdout = stdoutDecoder.end()
       const stderr = stderrDecoder.end()
       if (stdout) for (const cb of stdoutListeners) cb(stdout)
       if (stderr) for (const cb of stderrListeners) cb(stderr)
     })
 
-    if (stdinOpen) {
+    if (opts.keepStdinOpen === true) {
       if (opts.input !== undefined) child.stdin.write(opts.input)
     } else {
       child.stdin.end(opts.input)
     }
-
-    const writableStdin = (data?: string): void => {
-      if (disposed) throw new Error('Exec stream is disposed')
-      if (!stdinOpen) throw new Error('Exec stream stdin is not open')
-      if (
-        data !== undefined &&
-        Buffer.byteLength(data, 'utf8') > MAX_EXEC_STREAM_WRITE_BYTES
-      ) {
-        throw new Error(
-          `Exec stream write exceeds ${MAX_EXEC_STREAM_WRITE_BYTES} byte limit`,
-        )
-      }
-    }
-    const performStdinWrite = (operation: (done: () => void) => void): Promise<void> =>
-      new Promise<void>((resolve, reject) => {
-        const onStdinError = (error: Error): void => {
-          child.stdin.off('error', onStdinError)
-          reject(error)
-        }
-        child.stdin.once('error', onStdinError)
-        operation(() => {
-          child.stdin.off('error', onStdinError)
-          resolve()
-        })
-      })
 
     return {
       onStdout(cb) {
@@ -375,34 +371,23 @@ export class LocalHost implements ProjectHost {
         }
       },
       write(data) {
-        try {
-          writableStdin(data)
-        } catch (error) {
-          return Promise.reject(asError(error))
-        }
-        return performStdinWrite((done) => child.stdin.write(data, done))
+        return stdin.write(child.stdin, data)
       },
       end(data) {
-        try {
-          writableStdin(data)
-        } catch (error) {
-          return Promise.reject(asError(error))
-        }
-        stdinOpen = false
-        return performStdinWrite((done) => child.stdin.end(data, done))
+        return stdin.end(child.stdin, data)
       },
       kill(signal) {
         child.kill(signal as NodeJS.Signals | undefined)
       },
       dispose() {
         disposed = true
-        stdinOpen = false
+        stdin.dispose(new Error('Exec stream is disposed'))
         errorListeners.clear()
         stdoutListeners.clear()
         stderrListeners.clear()
-        child.stdout.removeAllListeners()
-        child.stderr.removeAllListeners()
-        child.removeAllListeners()
+        child.stdout.removeAllListeners('data')
+        child.stderr.removeAllListeners('data')
+        child.removeAllListeners('close')
         if (child.exitCode === null) child.kill()
       },
     }

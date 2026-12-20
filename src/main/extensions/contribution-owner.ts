@@ -27,6 +27,7 @@ export class ExtensionContributionOwner {
   >()
   private pending?: Promise<void>
   private dirty = false
+  private disposed = false
   private readonly errors = new Map<string, string>()
   private readonly leases = new Map<
     string,
@@ -55,6 +56,7 @@ export class ExtensionContributionOwner {
   }
 
   demand(owner: RendererOwner, values: readonly ExtensionDemand[]): Promise<void> {
+    if (this.disposed) return Promise.resolve()
     this.scopes.assertCurrent(owner)
     if (
       !Array.isArray(values) ||
@@ -108,7 +110,17 @@ export class ExtensionContributionOwner {
     this.demands.delete(key(owner))
     this.leases.get(key(owner))?.release()
     this.leases.delete(key(owner))
-    void this.reconcile().catch(() => undefined)
+    if (!this.disposed) void this.reconcile().catch(() => undefined)
+  }
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.dirty = false
+    this.demands.clear()
+    for (const lease of this.leases.values()) lease.release()
+    this.leases.clear()
+    this.updaters.clear()
+    this.errors.clear()
   }
   failed(view: ExtensionView): void {
     const current = this.updaters.get(view.installationId)
@@ -129,6 +141,7 @@ export class ExtensionContributionOwner {
     this.presentation.revoke(id)
   }
   contextChanged(): void {
+    if (this.disposed) return
     for (const [owner, demand] of this.demands)
       this.demands.set(owner, {
         ...demand,
@@ -215,12 +228,14 @@ export class ExtensionContributionOwner {
   }
 
   private reconcile(): Promise<void> {
+    if (this.disposed) return Promise.resolve()
     this.dirty = true
     if (this.pending) return this.pending
     const task = Promise.resolve().then(async () => {
-      while (this.dirty) {
+      while (this.dirty && !this.disposed) {
         this.dirty = false
         for (const activation of this.activations.active.values()) {
+          if (this.disposed) return
           if (!activation.revision.manifest.updater) continue
           try {
             const demand = this.currentDemands().find(
@@ -241,13 +256,14 @@ export class ExtensionContributionOwner {
                 existing = undefined
               }
             }
-            if (!existing && demand) {
+            if (!existing && demand && !this.disposed) {
               const view = await this.guests.open(
                 demand.owner,
                 activation.installationId,
                 'updater',
                 () => {
                   if (
+                    this.disposed ||
                     this.activations.active.get(activation.installationId) !==
                       activation ||
                     !this.currentDemands().some(
@@ -262,14 +278,20 @@ export class ExtensionContributionOwner {
                 },
                 { updater: true },
               )
+              if (this.disposed) {
+                await this.guests.close(demand.owner, view.id).catch(() => undefined)
+                return
+              }
               existing = { owner: demand.owner, view }
               this.updaters.set(activation.installationId, existing)
             }
+            if (this.disposed) return
             if (existing)
               this.guests.updaterDemand(existing.owner, existing.view.id, !!demand)
             if (!demand) this.presentation.stale(activation.installationId)
             this.errors.delete(activation.installationId)
           } catch (reason) {
+            if (this.disposed) return
             this.errors.set(
               activation.installationId,
               reason instanceof Error
@@ -278,12 +300,12 @@ export class ExtensionContributionOwner {
             )
           }
         }
-        this.changed()
+        if (!this.disposed) this.changed()
       }
     })
     const completion = task.finally(() => {
       if (this.pending === completion) this.pending = undefined
-      if (this.dirty) return this.reconcile()
+      if (this.dirty && !this.disposed) return this.reconcile()
     })
     this.pending = completion
     return completion

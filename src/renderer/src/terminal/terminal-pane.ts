@@ -1,4 +1,8 @@
-import type { Disposer, HostPath } from '../../../shared'
+import type {
+  Disposer,
+  HostPath,
+  TerminalClipboardImagePasteResult,
+} from '../../../shared'
 import type { TerminalRetainedQueryCapability } from './terminal-retained-query'
 export type {
   TerminalRetainedQueryCapability,
@@ -177,6 +181,7 @@ export interface TerminalPane {
   readonly retained?: TerminalRetainedQueryCapability
   readonly selection: TerminalSelectionCapability
   paste(data: string): void
+  pasteClipboardImage?(signal?: AbortSignal): Promise<TerminalClipboardImagePasteResult>
   mount(container: HTMLElement): void
   reparent(container: HTMLElement): void
   setPresentation(presentation: TerminalPresentation): void

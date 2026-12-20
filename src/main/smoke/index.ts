@@ -40,6 +40,7 @@ import {
 } from '../harness/harness-provider'
 import { sendRendererEvent } from '../renderer-event-delivery'
 import { registerIpcHandlers } from '../ipc'
+import type { IpcAuthorityRouter } from '../ipc/authority-router'
 import { PtySupervisor } from '../pty/pty-supervisor'
 import { SessionsObservationPort } from '../sessions/sessions-observation-port'
 import { createWorkerClient, workerPath } from '../worker-host'
@@ -100,22 +101,20 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
   } = dependencies
   let smokeWindow: BrowserWindow | undefined
   let smokeSupervisor: PtySupervisor | undefined
+  let ipcRouter: IpcAuthorityRouter | undefined
   let cleanupFailureResource: ReturnType<typeof smokeCleanupResource> = null
   let stopSmokeWatch: Disposer | undefined
+  const currentOwners = () =>
+    smokeOwnedResourceEvidence(
+      smokeWindow,
+      smokeSupervisor,
+      stopSmokeWatch !== undefined,
+      rendererResources,
+    )
   const cleanup = new SmokeCleanup((name) => interruptionCheckpoint.disposed(name), {
     onFailure: (name) => {
       cleanupFailureResource = smokeCleanupResource(name)
-      reportSmokeFailureEvidence(
-        'cleanup',
-        smokeOwnedResourceEvidence(
-          smokeWindow,
-          smokeSupervisor,
-          stopSmokeWatch !== undefined,
-          rendererResources,
-        ),
-        null,
-        cleanupFailureResource,
-      )
+      reportSmokeFailureEvidence('cleanup', currentOwners(), null, cleanupFailureResource)
     },
   })
   let scenarioFailed = false
@@ -124,28 +123,11 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
   const recordSmokePhase = (phase: SmokeFailurePhase): void => {
     failurePhase = phase
     failureCheckpoint = null
-    reportSmokeFailureEvidence(
-      phase,
-      smokeOwnedResourceEvidence(
-        smokeWindow,
-        smokeSupervisor,
-        stopSmokeWatch !== undefined,
-        rendererResources,
-      ),
-    )
+    reportSmokeFailureEvidence(phase, currentOwners())
   }
   const recordSmokeCheckpoint = (checkpoint: SmokeFailureCheckpoint): void => {
     failureCheckpoint = checkpoint
-    reportSmokeFailureEvidence(
-      failurePhase,
-      smokeOwnedResourceEvidence(
-        smokeWindow,
-        smokeSupervisor,
-        stopSmokeWatch !== undefined,
-        rendererResources,
-      ),
-      checkpoint,
-    )
+    reportSmokeFailureEvidence(failurePhase, currentOwners(), checkpoint)
   }
   recordSmokePhase(failurePhase)
   try {
@@ -373,7 +355,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       rendererResources,
     )
     const readiness = new SmokeRendererReadiness()
-    const ipcRouter = registerIpcHandlers({
+    ipcRouter = registerIpcHandlers({
       ...dependencies,
       ...native.ipc,
       echoWorker: worker,
@@ -422,7 +404,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
       openExternal,
       emit,
     })
-    cleanup.defer('IPC authority router', () => ipcRouter.dispose())
+    cleanup.defer('IPC authority router', () => ipcRouter?.dispose())
     stopSmokeWatch = watchSmokeProject(host, smokeRoot, emit)
     cleanup.defer('project watch', async () => {
       await stopSmokeWatch?.()
@@ -578,7 +560,7 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
         checkpoint: recordSmokeCheckpoint,
       })
       console.log(`[smoke] renderer authority lifecycle OK (${result})`)
-      console.log('HVIR_SMOKE_OK')
+      if (!dependencies.startProductionWorkbench) console.log('HVIR_SMOKE_OK')
       return 0
     }
     if (mode === 'document-review') {
@@ -727,38 +709,28 @@ export async function runSmoke(dependencies: ElectronSmokeDependencies): Promise
     throw new Error('Selected smoke scenario has no implementation')
   } catch (err) {
     scenarioFailed = true
-    reportSmokeFailureEvidence(
-      failurePhase,
-      smokeOwnedResourceEvidence(
-        smokeWindow,
-        smokeSupervisor,
-        stopSmokeWatch !== undefined,
-        rendererResources,
-      ),
-      failureCheckpoint,
-    )
+    reportSmokeFailureEvidence(failurePhase, currentOwners(), failureCheckpoint)
     console.error('HVIR_SMOKE_FAIL', err)
     return 1
   } finally {
+    ipcRouter?.beginShutdown()
     try {
       await cleanup.run()
     } catch (cleanupError) {
-      reportSmokeFailureEvidence(
-        'cleanup',
-        smokeOwnedResourceEvidence(
-          smokeWindow,
-          smokeSupervisor,
-          stopSmokeWatch !== undefined,
-          rendererResources,
-        ),
-        null,
-        cleanupFailureResource,
-      )
+      reportSmokeFailureEvidence('cleanup', currentOwners(), null, cleanupFailureResource)
       console.error('HVIR_SMOKE_CLEANUP_FAIL', cleanupError)
       // A successful scenario must still fail when cleanup does not complete.
       if (!scenarioFailed) {
         // eslint-disable-next-line no-unsafe-finally
         throw cleanupError
+      }
+    } finally {
+      if (
+        mode === 'renderer-authority' &&
+        !scenarioFailed &&
+        dependencies.startProductionWorkbench
+      ) {
+        ipcRouter?.releaseShutdownHandlers()
       }
     }
   }

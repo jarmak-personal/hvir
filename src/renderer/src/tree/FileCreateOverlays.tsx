@@ -11,11 +11,13 @@ import { createPortal } from 'react-dom'
 import { useViewportContextMenuPosition } from '../context-menu/viewport-context-menu'
 import { displayHostPath } from '../../../shared'
 import { PATH_COPY_LABELS, type PathCopyKind } from '../path-copy/path-copy'
+import { FileConflictDialog } from './FileConflictDialog'
 import { FileOrganizationDialog } from './FileOrganizationDialog'
 import { FileDeletionDialog } from './FileDeletionDialog'
 import { FileExternalMoveDialog } from './FileExternalMoveDialog'
 import { projectFileEntryNameError } from './project-file-entry-name'
 import { fileManagerRevealLabel } from './file-manager-reveal'
+import { shouldAutoDismissFileFeedback } from './file-operation-feedback'
 import type { FileCreateActionsController } from './use-file-create-actions'
 
 export function FileCreateOverlays({
@@ -272,6 +274,11 @@ export function FileCreateOverlays({
       <FileOrganizationDialog controller={controller.organization} />
       <FileDeletionDialog controller={controller.deletion} />
       <FileExternalMoveDialog controller={controller.externalMove} />
+      <FileConflictDialog
+        progress={copyProgress}
+        resolving={controller.resolvingConflict}
+        onResolve={(decision) => controller.resolveConflict(decision)}
+      />
       {feedback ? (
         <div
           className={`file-operation-feedback ${feedback.kind}`}
@@ -285,7 +292,9 @@ export function FileCreateOverlays({
               ))}
             </ul>
           ) : null}
-          {feedback.kind === 'error' || feedback.details?.length ? (
+          {feedback.kind === 'error' ||
+          feedback.details?.length ||
+          !shouldAutoDismissFileFeedback(feedback) ? (
             <button
               type="button"
               onClick={() => controller.dismissFeedback()}
@@ -302,6 +311,7 @@ export function FileCreateOverlays({
             {progressLabel(copyProgress.phase)} {copyProgress.completedItems} of{' '}
             {copyProgress.totalItems}
             {copyProgress.currentName ? ` · ${copyProgress.currentName}` : ''}
+            {transferProgressSuffix(copyProgress)}
           </span>
           <button
             type="button"
@@ -316,6 +326,27 @@ export function FileCreateOverlays({
     </>,
     document.body,
   )
+}
+
+function transferProgressSuffix(
+  progress: NonNullable<FileCreateActionsController['copyProgress']>,
+): string {
+  const stage = progress.transferStage
+  const completed = progress.completedEntries ?? 0
+  const total = progress.totalEntries
+  if (stage && total && total > 1) {
+    return ` (${stage} · ${completed.toLocaleString()} / ${total.toLocaleString()} entries)`
+  }
+  if (stage === 'scanning' && completed > 1) {
+    return ` (scanning · ${completed.toLocaleString()} entries)`
+  }
+  if (stage === 'verifying' || stage === 'finalizing') {
+    return ` (${stage})`
+  }
+  if (total && total > 1) {
+    return ` (${completed.toLocaleString()} / ${total.toLocaleString()} entries)`
+  }
+  return ''
 }
 
 function progressLabel(
@@ -338,6 +369,8 @@ function progressLabel(
       return 'Duplicating'
     case 'deleting':
       return 'Deleting'
+    case 'awaiting-conflict':
+      return 'Waiting for decision'
     default:
       return 'Copying'
   }

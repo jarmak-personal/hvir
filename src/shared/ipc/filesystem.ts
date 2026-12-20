@@ -1,6 +1,7 @@
 import { invoke, preloadInvoke, payload, type IpcFeatureContract } from '../ipc-contract'
 import { type DirEntry, type FileType } from '../fs-types'
 import {
+  type FilenameSearchConsumer,
   type FilenameSearchRequest,
   type FilenameSearchResponse,
 } from '../filename-search'
@@ -19,6 +20,7 @@ import {
   type ProjectFileDeletionDisclosure,
   type ProjectFileDeletionDisclosureRequest,
   type ProjectFileCancelRequest,
+  type ProjectFileConflictResolutionRequest,
   type ProjectFileExternalCopyRequest,
   type ProjectFileOrganizationRequest,
   type ProjectFileOperationProgress,
@@ -137,9 +139,16 @@ export const filesystemIpc = {
       ProjectFileCancelRequest,
       OperationResult<boolean>
     >(),
+    'fs:resolve-file-conflict': invoke<
+      ProjectFileConflictResolutionRequest,
+      OperationResult<boolean>
+    >(),
   },
   send: {
-    'fs:filename-search-cancel': payload<{ readonly requestId: number }>(),
+    'fs:filename-search-cancel': payload<{
+      readonly requestId: number
+      readonly consumer?: FilenameSearchConsumer
+    }>(),
   },
   event: {
     'fs:project-file-operation': payload<ProjectFileOperationProgress>(),

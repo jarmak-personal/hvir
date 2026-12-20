@@ -571,6 +571,88 @@ describe('LocalHost', () => {
     duplex.dispose()
   })
 
+  it('rejects streaming stdin writes without crashing when a live child closes fd 0', async () => {
+    const script = [
+      "const fs = require('node:fs')",
+      'fs.closeSync(0)',
+      "process.stdout.write('ready\\n')",
+      'setInterval(() => {}, 1000)',
+    ].join(';')
+    const stream = host.execStream(process.execPath, ['-e', script], {
+      keepStdinOpen: true,
+    })
+    const errors: Error[] = []
+    stream.onError((error) => errors.push(error))
+    let stdout = ''
+    stream.onStdout((chunk) => {
+      stdout += chunk
+    })
+    try {
+      await waitFor(() => stdout.includes('ready'))
+      await expect(stream.write('hello')).rejects.toMatchObject({ code: 'EPIPE' })
+      await delay(50)
+      await expect(stream.write('after')).rejects.toThrow('stdin is not open')
+      expect(errors).toEqual([])
+    } finally {
+      stream.dispose()
+    }
+  })
+
+  it('rejects streaming stdin end without crashing when a live child closes fd 0', async () => {
+    const script = [
+      "const fs = require('node:fs')",
+      'fs.closeSync(0)',
+      "process.stdout.write('ready\\n')",
+      'setInterval(() => {}, 1000)',
+    ].join(';')
+    const stream = host.execStream(process.execPath, ['-e', script], {
+      keepStdinOpen: true,
+    })
+    let stdout = ''
+    stream.onStdout((chunk) => {
+      stdout += chunk
+    })
+    try {
+      await waitFor(() => stdout.includes('ready'))
+      await expect(stream.end('hello')).rejects.toMatchObject({ code: 'EPIPE' })
+      await delay(50)
+    } finally {
+      stream.dispose()
+    }
+  })
+
+  it('completes buffered exec through child exit when git exits before consuming stdin', async () => {
+    const nonRepo = join(dir, 'non-repo')
+    await mkdir(nonRepo)
+    const entry = `${'a'.repeat(215)}.txt`
+    const paths = Array.from(
+      { length: 512 },
+      (_, index) => `${String(index).padStart(4, '0')}/${entry}`,
+    )
+    const input = `${paths.join('\0')}\0`
+    expect(Buffer.byteLength(input, 'utf8')).toBe(115_200)
+
+    const result = await host.exec(
+      'git',
+      ['-C', nonRepo, 'check-ignore', '-z', '--stdin'],
+      {
+        input,
+        env: { GIT_CEILING_DIRECTORIES: dir },
+      },
+    )
+    await delay(50)
+
+    expect(result.code).toBe(128)
+    expect(result.stderr).toMatch(/not a git repository/i)
+  })
+
+  it('delivers large buffered stdin completely when the child reads until EOF', async () => {
+    const payload = 'x'.repeat(115_200)
+    const result = await host.exec('cat', [], { input: payload })
+    expect(result.code).toBe(0)
+    expect(result.stdout).toBe(payload)
+  })
+
   it('reports streaming spawn errors instead of emitting an unhandled error', async () => {
     const stream = host.execStream('/definitely/not/a/real/hvir-command', [])
     const error = await new Promise<Error>((resolve) => stream.onError(resolve))

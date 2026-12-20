@@ -42,14 +42,17 @@ describe('ExternalFileGrantRegistry', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
-  it('grants exact outside roots and rejects links, projects, and project containers', async () => {
+  it('grants user-selected copy sources including registered projects while rejecting links', async () => {
     const outside = join(directory, 'outside.txt')
+    const insideProject = join(project, 'index.html')
     const linked = join(directory, 'linked.txt')
     await writeFile(outside, 'outside')
+    await writeFile(insideProject, '<h1>hello</h1>')
     await symlink(outside, linked)
 
     const result = await registry.acquire(owner, [
       outside,
+      insideProject,
       linked,
       project,
       join(directory, 'registered'),
@@ -60,13 +63,40 @@ describe('ExternalFileGrantRegistry', () => {
       grant: {
         items: [
           { name: 'outside.txt', type: 'file' },
+          { name: 'index.html', type: 'file' },
           { name: 'linked.txt', type: 'unsupported' },
+          { name: 'project', type: 'directory' },
+          { name: 'registered', type: 'directory' },
+        ],
+      },
+    })
+    expect(JSON.stringify(result)).not.toContain(outside)
+    expect(JSON.stringify(result)).not.toContain(insideProject)
+  })
+
+  it('allows moving files inside a registered project while refusing project roots and containers', async () => {
+    const insideProject = join(project, 'move-me.html')
+    const linked = join(project, 'linked.html')
+    await writeFile(insideProject, '<p>move</p>')
+    await symlink(insideProject, linked)
+
+    const result = await registry.acquire(
+      owner,
+      [insideProject, linked, project, join(directory, 'registered')],
+      'move',
+    )
+
+    expect(result).toMatchObject({
+      outcome: 'available',
+      grant: {
+        items: [
+          { name: 'move-me.html', type: 'file' },
+          { name: 'linked.html', type: 'unsupported' },
           { name: 'project', type: 'unsupported' },
           { name: 'registered', type: 'unsupported' },
         ],
       },
     })
-    expect(JSON.stringify(result)).not.toContain(outside)
   })
 
   it('marks invalid or overlong basenames unsupported before granting authority', async () => {

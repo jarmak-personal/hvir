@@ -1,6 +1,7 @@
 import {
   joinHostPath,
   type HostPath,
+  type ProjectFileConflictDecision,
   type ProjectFileItemResult,
   type ProjectFileOperationResult,
 } from '../../shared'
@@ -11,9 +12,11 @@ import type {
 } from './external-file-grants'
 import {
   copyVerifiedProjectEntry,
-  PROJECT_FILE_COPY_LIMITS,
+  UNBOUNDED_PROJECT_FILE_COPY_LIMITS,
   type ProjectFileCopyLimits,
+  type VerifiedProjectCopyConflict,
   type VerifiedProjectCopyOutcome,
+  type VerifiedProjectCopyProgress,
   type VerifiedProjectCopySource,
 } from './verified-project-copy'
 
@@ -30,10 +33,15 @@ export interface ExternalFileGrantCopyOptions {
   readonly limits?: ProjectFileCopyLimits
   readonly createStagingId?: () => string
   readonly cleanupStaging: (host: ProjectHost, path: HostPath) => Promise<void>
+  readonly scheduleBackupCleanup?: (host: ProjectHost, path: HostPath) => void
+  readonly resolveConflict?: (
+    conflict: VerifiedProjectCopyConflict,
+  ) => Promise<ProjectFileConflictDecision>
   readonly onProgress: (
     completedItems: number,
     totalItems: number,
     currentName?: string,
+    transferProgress?: VerifiedProjectCopyProgress,
   ) => void
 }
 
@@ -66,7 +74,7 @@ export async function copyExternalFileGrant(
     ) => ProjectFileItemResult
   },
 ): Promise<ProjectFileOperationResult> {
-  const limits = options.limits ?? PROJECT_FILE_COPY_LIMITS
+  const limits = options.limits ?? UNBOUNDED_PROJECT_FILE_COPY_LIMITS
   const results: ProjectFileItemResult[] = []
   let acceptedEntries = 0
   for (const item of options.grant.items) {
@@ -116,12 +124,29 @@ export async function copyExternalFileGrant(
         signal: options.signal,
         assertCurrent: options.assertCurrent,
         revalidateDestinationDirectory: options.revalidateDestinationDirectory,
-        limits: {
-          ...limits,
-          maxEntries: Math.max(0, limits.maxEntries - acceptedEntries),
-        },
+        limits:
+          limits.maxEntries === undefined
+            ? limits
+            : {
+                ...limits,
+                maxEntries: Math.max(0, limits.maxEntries - acceptedEntries),
+              },
         createStagingId: options.createStagingId,
         cleanupStaging: (path) => options.cleanupStaging(options.destinationHost, path),
+        ...(options.scheduleBackupCleanup
+          ? {
+              scheduleBackupCleanup: (path: HostPath) =>
+                options.scheduleBackupCleanup!(options.destinationHost, path),
+            }
+          : {}),
+        resolveConflict: options.resolveConflict,
+        onProgress: (transferProgress) =>
+          options.onProgress(
+            results.length,
+            options.grant.items.length,
+            item.name,
+            transferProgress,
+          ),
       })
       acceptedEntries += copied.entryCount
       results.push(

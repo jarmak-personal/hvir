@@ -18,6 +18,8 @@ export interface ResolvedTerminalFileTarget {
   readonly path: HostPath
   readonly line?: number
   readonly column?: number
+  /** Bare filename (no `/`, not a `file://` URI) eligible for workspace lookup if absent at root. */
+  readonly bareName?: string
 }
 
 const TOKEN = /[^\s<>"'`|]+/g
@@ -84,15 +86,24 @@ export function resolveTerminalFileTarget(
   rawTarget: string,
   workspaceRoot: HostPath,
 ): ResolvedTerminalFileTarget | undefined {
+  const trimmed = rawTarget.trim()
   const parsed = parseTerminalFileTarget(rawTarget)
   if (!parsed) return undefined
   const candidate = parsed.path.startsWith('/')
     ? hostPath(workspaceRoot.hostId, parsed.path)
     : joinHostPath(workspaceRoot, parsed.path)
+  const bareName =
+    !isFileUri(trimmed) &&
+    !parsed.path.includes('/') &&
+    parsed.path !== '.' &&
+    parsed.path !== '..'
+      ? parsed.path
+      : undefined
   const resolved = {
     path: candidate,
     ...(parsed.line === undefined ? {} : { line: parsed.line }),
     ...(parsed.column === undefined ? {} : { column: parsed.column }),
+    ...(bareName === undefined ? {} : { bareName }),
   }
   return resolved
 }

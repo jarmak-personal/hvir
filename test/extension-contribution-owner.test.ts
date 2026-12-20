@@ -554,4 +554,16 @@ describe('one shared updater from visible contribution demand', () => {
     ).toHaveLength(1)
     await data.scopes.revokeOwner(1)
   })
+  it('prevents late demand and context changes from starting updaters after disposal', async () => {
+    const data = fixture()
+    const sessionId = data.guests.contexts.sessions(data.a)[0]!.id
+    data.contributions.dispose()
+    await data.contributions.demand(data.a, data.demand(sessionId))
+    data.contributions.contextChanged()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(data.surface.prepare).not.toHaveBeenCalled()
+    expect(data.guests.snapshot(data.a)).toEqual([])
+    await data.guests.dispose()
+  })
 })

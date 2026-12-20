@@ -518,3 +518,71 @@
 .ssh-identity-picker code {
   overflow-wrap: anywhere;
 }
+
+.project-dialog.confirmation-dialog.terminal-bare-name-picker {
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(540px, calc(100dvh - 24px));
+}
+
+.terminal-bare-name-picker h2 code {
+  font-family: var(--hvir-monospace-font);
+  font-size: 0.92em;
+}
+
+.terminal-bare-name-incomplete {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface-1));
+  color: var(--text);
+  font-size: calc(11px * var(--hvir-interface-scale));
+}
+
+.terminal-bare-name-list {
+  min-height: 0;
+  max-height: min(320px, 46dvh);
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--surface-0);
+}
+
+.terminal-bare-name-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  padding: 8px 11px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background-color: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.terminal-bare-name-row:last-child {
+  border-bottom: 0;
+}
+
+.terminal-bare-name-row:hover {
+  background-color: var(--surface-hover);
+  color: var(--text-strong);
+}
+
+.terminal-bare-name-row:focus-visible {
+  outline: none;
+  background-color: var(--surface-active);
+  color: var(--text-strong);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.terminal-bare-name-row code {
+  overflow: hidden;
+  font-family: var(--hvir-monospace-font);
+  font-size: calc(11px * var(--hvir-interface-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

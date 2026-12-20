@@ -1,10 +1,19 @@
 import type { ProjectFileOperationResult } from '../../../shared'
 import type { ViewerPathRemovalResult } from '../viewer/viewer-path-removal'
 
+export const FILE_OPERATION_NOTICE_AUTO_DISMISS_MS = 8_000
+
 export interface FileActionFeedback {
   readonly kind: 'success' | 'error'
   readonly message: string
   readonly details?: readonly string[]
+  readonly autoDismiss?: boolean
+}
+
+export function shouldAutoDismissFileFeedback(
+  feedback: FileActionFeedback | undefined,
+): boolean {
+  return Boolean(feedback && feedback.kind === 'success' && feedback.autoDismiss === true)
 }
 
 export function projectFileResultHasEffect(
@@ -34,12 +43,19 @@ export function organizationFeedback(
             ? 'copied; source retained'
             : item.status
   const recovery = item.sourceDisposition?.path?.path
+  const routineDuplicate =
+    (item.effect === 'duplicated-file' || item.effect === 'duplicated-directory') &&
+    (!item.sourceDisposition || item.sourceDisposition.outcome === 'retained')
+  const routineRenameOrMove =
+    (item.effect === 'renamed-entry' || item.effect === 'moved-entry') &&
+    (!item.sourceDisposition || item.sourceDisposition.outcome === 'removed')
   return {
     kind: item.status === 'completed' ? 'success' : 'error',
     message: `Entry ${action}.`,
     details: [
       `${item.destination.path}: ${item.status}${item.reason ? ` — ${item.reason}` : ''}${recovery ? ` — source at ${recovery}` : ''}`,
     ],
+    autoDismiss: item.status === 'completed' && (routineRenameOrMove || routineDuplicate),
   }
 }
 
@@ -53,6 +69,14 @@ export function copyFeedback(
   const completed = result.items.filter((item) => item.status === 'completed').length
   const problems = result.items.length - completed
   const verb = action === 'download' ? 'downloaded' : 'copied'
+  const autoDismiss =
+    result.items.length > 0 &&
+    problems === 0 &&
+    result.items.every(
+      (item) =>
+        (item.effect === 'copied-file' || item.effect === 'copied-directory') &&
+        (!item.sourceDisposition || item.sourceDisposition.outcome === 'retained'),
+    )
   return {
     kind: problems === 0 ? 'success' : 'error',
     message:
@@ -66,6 +90,7 @@ export function copyFeedback(
           : item.destination.path.split('/').at(-1) || item.destination.path
       return `${name}: ${item.status}${item.reason ? ` — ${item.reason}` : ''}`
     }),
+    autoDismiss,
   }
 }
 
@@ -75,8 +100,11 @@ export function externalMoveFeedback(
   if (!result || result.outcome !== 'completed') {
     return { kind: 'error', message: 'The external move ended without a result.' }
   }
-  const moved = result.items.filter((item) =>
-    ['moved-external-file', 'moved-external-directory'].includes(item.effect),
+  const moved = result.items.filter(
+    (item) =>
+      item.status === 'completed' &&
+      ['moved-external-file', 'moved-external-directory'].includes(item.effect) &&
+      (!item.sourceDisposition || item.sourceDisposition.outcome === 'removed'),
   ).length
   const retained = result.items.filter(
     (item) =>
@@ -107,6 +135,7 @@ export function externalMoveFeedback(
       const source = item.sourceDisposition?.outcome
       return `${name}: ${item.status}${source ? ` — source ${source}` : ''}${item.reason ? ` — ${item.reason}` : ''}`
     }),
+    autoDismiss: result.items.length > 0 && moved === result.items.length,
   }
 }
 
@@ -139,6 +168,11 @@ export function deletionFeedback(
         ]
       : []),
   ]
+  const autoDismiss =
+    item.status === 'completed' &&
+    (item.effect === 'trashed-entry' || item.effect === 'permanently-deleted-entry') &&
+    (!partial || partial.outcome === 'removed') &&
+    retainedDirty === 0
   return {
     kind: item.status === 'completed' ? 'success' : 'error',
     message:
@@ -152,5 +186,6 @@ export function deletionFeedback(
               ? 'Deletion outcome could not be verified.'
               : 'Entry was not deleted.',
     details,
+    autoDismiss,
   }
 }

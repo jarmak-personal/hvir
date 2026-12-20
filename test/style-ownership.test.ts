@@ -3,6 +3,8 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { TREE_ROW_HEIGHT } from '../src/renderer/src/tree/directory-tree-model'
+
 const expectedOrder = [
   'base.css',
   'projects.css',
@@ -161,5 +163,21 @@ describe('renderer style ownership', () => {
     expect(sourceView).toContain('var(--hvir-interface-scale)')
     expect(diffPresentation).toContain("fontFamily: 'var(--hvir-monospace-font)'")
     expect(diffPresentation).toContain('var(--hvir-interface-scale)')
+  })
+
+  it('constrains virtualized directory tree error rows to the fixed modeled row height', () => {
+    const tree = readFileSync(
+      join(process.cwd(), 'src/renderer/src/styles/tree.css'),
+      'utf8',
+    )
+    const match = /\.tree-error-row\s*\{([^}]*)\}/.exec(tree)
+    expect(match).not.toBeNull()
+    const rule = match![1]!
+    expect(rule).toContain(`height: ${TREE_ROW_HEIGHT}px`)
+    expect(rule).toContain(`line-height: ${TREE_ROW_HEIGHT}px`)
+    expect(rule).toContain('overflow: hidden')
+    expect(rule).toContain('text-overflow: ellipsis')
+    expect(rule).toContain('white-space: nowrap')
+    expect(rule).toContain('box-sizing: border-box')
   })
 })

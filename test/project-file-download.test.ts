@@ -204,14 +204,89 @@ describe('SSH downloads through the project-file coordinator', () => {
     )
   })
 
-  it('leaves existing entries unchanged and reports a conflict', async () => {
+  it.each(['skip', 'cancel', 'replace'] as const)(
+    'asks before replacing an existing downloaded file and honors %s',
+    async (decision) => {
+      const f = fixture()
+      await writeFile(join(directory, 'destination', 'file.txt'), 'existing')
+      await f.start()
+      const conflictEvent = await waitForConflict(f.events)
+      expect(conflictEvent.conflict).toMatchObject({
+        name: 'file.txt',
+        sourceType: 'file',
+        existingType: 'file',
+      })
+      // Existing entry remains untouched until the user responds.
+      expect(await readFile(join(directory, 'destination', 'file.txt'), 'utf8')).toBe(
+        'existing',
+      )
+      expect(
+        coordinator!.resolveConflict(
+          owner,
+          conflictEvent.operationId,
+          conflictEvent.generation,
+          conflictEvent.conflict!.conflictId,
+          decision,
+        ),
+      ).toBe(true)
+
+      const settled = await item(f)
+      if (decision === 'replace') {
+        expect(settled).toMatchObject({ status: 'completed', effect: 'copied-file' })
+        expect(await readFile(join(directory, 'destination', 'file.txt'), 'utf8')).toBe(
+          'remote bytes',
+        )
+        await vi.waitFor(async () => {
+          expect(await readdir(join(directory, 'destination'))).toEqual(['file.txt'])
+        })
+      } else if (decision === 'skip') {
+        expect(settled).toMatchObject({ status: 'skipped', effect: 'none' })
+        expect(await readFile(join(directory, 'destination', 'file.txt'), 'utf8')).toBe(
+          'existing',
+        )
+      } else {
+        expect(settled).toMatchObject({ status: 'cancelled', effect: 'none' })
+        expect(await readFile(join(directory, 'destination', 'file.txt'), 'utf8')).toBe(
+          'existing',
+        )
+      }
+    },
+  )
+
+  it('replaces an existing downloaded directory cleanly without merging stale files', async () => {
     const f = fixture()
-    await writeFile(join(directory, 'destination', 'file.txt'), 'existing')
-    await f.start()
-    expect(await item(f)).toMatchObject({ status: 'conflicted', effect: 'none' })
-    expect(await readFile(join(directory, 'destination', 'file.txt'), 'utf8')).toBe(
-      'existing',
+    await mkdir(join(directory, 'remote', 'tree'), { recursive: true })
+    await writeFile(join(directory, 'remote', 'tree', 'fresh.txt'), 'fresh')
+    await mkdir(join(directory, 'destination', 'tree', 'old-nested'), { recursive: true })
+    await writeFile(
+      join(directory, 'destination', 'tree', 'old-nested', 'stale.txt'),
+      'stale',
     )
+    await f.start('tree')
+    const conflictEvent = await waitForConflict(f.events)
+    expect(conflictEvent.conflict).toMatchObject({
+      name: 'tree',
+      sourceType: 'directory',
+      existingType: 'dir',
+    })
+    coordinator!.resolveConflict(
+      owner,
+      conflictEvent.operationId,
+      conflictEvent.generation,
+      conflictEvent.conflict!.conflictId,
+      'replace',
+    )
+    expect(await item(f)).toMatchObject({
+      status: 'completed',
+      effect: 'copied-directory',
+    })
+    expect(await readdir(join(directory, 'destination', 'tree'))).toEqual(['fresh.txt'])
+    expect(
+      await readFile(join(directory, 'destination', 'tree', 'fresh.txt'), 'utf8'),
+    ).toBe('fresh')
+    await vi.waitFor(async () => {
+      expect(await readdir(join(directory, 'destination'))).toEqual(['tree'])
+    })
   })
 
   it('does nothing when the native picker is cancelled and releases capacity', async () => {
@@ -390,7 +465,31 @@ describe('operation-scoped destination authority', () => {
     ).rejects.toThrow()
     expect(await readdir(join(directory, 'remote'))).toEqual(['file.txt'])
   })
+
+  it('rejects replace backup moves until replacement is explicitly approved', async () => {
+    const g = await grant()
+    const published = localPath(join(g.directory.path, 'file.txt'))
+    await writeFile(published.path, 'existing')
+    await expect(
+      g.destination.fileTransfer!.renameNoReplace(published, g.replaceBackupPath),
+    ).rejects.toThrow('escaped its grant')
+    g.approveReplace()
+    await g.destination.fileTransfer!.renameNoReplace(published, g.replaceBackupPath)
+    await g.destination.fileTransfer!.renameNoReplace(g.replaceBackupPath, published)
+    expect(await readFile(published.path, 'utf8')).toBe('existing')
+  })
 })
+
+async function waitForConflict(
+  events: readonly ProjectFileOperationProgress[],
+): Promise<ProjectFileOperationProgress> {
+  await vi.waitFor(() => {
+    expect(
+      events.some((event) => event.phase === 'awaiting-conflict' && event.conflict),
+    ).toBe(true)
+  })
+  return events.find((event) => event.phase === 'awaiting-conflict' && event.conflict)!
+}
 
 describe('native download picker adapter', () => {
   it('asks for exactly one directory and treats that selection as approval', async () => {

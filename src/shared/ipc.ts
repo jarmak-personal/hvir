@@ -102,6 +102,7 @@ export {
   type MoveTerminalRequest,
   type MoveTerminalResponse,
   type RebindTerminalProfileRequest,
+  type TerminalClipboardImagePasteResult,
   MAX_CLIPBOARD_WRITE_BYTES,
 } from './ipc/terminal'
 export {

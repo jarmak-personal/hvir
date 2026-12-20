@@ -78,6 +78,7 @@ export interface IpcDeps extends IpcRouterAuthorityPort {
     | 'discloseDeletion'
     | 'delete'
     | 'cancel'
+    | 'resolveConflict'
   >
   readonly projectFolderPicker: Pick<
     ProjectFolderPickerCoordinator,
@@ -181,7 +182,7 @@ export interface IpcDeps extends IpcRouterAuthorityPort {
   readonly terminalMoves: Pick<TerminalWorkspaceMoveCoordinator, 'plan' | 'move'>
   readonly harnessProfiles: HarnessProfileStoreContract
   readonly harnessProbes: HarnessProbeManager
-  readonly remoteImagePaste: Pick<RemoteImagePasteCoordinator, 'pasteOrForward'>
+  readonly remoteImagePaste: Pick<RemoteImagePasteCoordinator, 'paste' | 'pasteOrForward'>
   /** Defaults to the Electron clipboard; scenarios override it to stay inert. */
   readonly systemClipboard?: SystemClipboardPort
   readonly updateAttention: (owner: RendererOwner, count: number) => void

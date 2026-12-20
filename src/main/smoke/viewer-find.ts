@@ -1,6 +1,7 @@
 import type { BrowserWindow } from 'electron'
 
 import type { HostPath } from '../../shared'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 
 export function verifyViewerFind(
   win: BrowserWindow,
@@ -18,7 +19,7 @@ export function verifyViewerFind(
       }));
       const waitFor = async (test, message) => {
         for (;;) {
-          const value = test();
+          const value = await test();
           if (value) return value;
           await new Promise((resolve) => setTimeout(resolve, 25));
         }
@@ -31,10 +32,13 @@ export function verifyViewerFind(
       const activePath = (root = document) => root.querySelector(
         '.viewer-tab.active .tab-main'
       )?.getAttribute('title');
+      ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
       const openFile = async (path) => {
         const row = await waitFor(
-          () => [...document.querySelectorAll('.file-row')]
-            .find((node) => node.getAttribute('title') === path),
+          () => findVirtualTreeRow(
+            '.file-row',
+            (node) => node.getAttribute('title') === path,
+          ),
           'find fixture missing from tree: ' + path
         );
         row.click();
@@ -43,8 +47,10 @@ export function verifyViewerFind(
       const revealRenderedFixture = async () => {
         for (const suffix of ['/test', '/test/fixtures']) {
           const row = await waitFor(
-            () => [...document.querySelectorAll('.directory-row')]
-              .find((node) => node.getAttribute('title')?.endsWith(suffix)),
+            () => findVirtualTreeRow(
+              '.directory-row',
+              (node) => node.getAttribute('title')?.endsWith(suffix),
+            ),
             'rendered find directory missing: ' + suffix
           );
           if (row.getAttribute('aria-expanded') !== 'true') row.click();
@@ -213,8 +219,10 @@ export function verifyViewerFind(
       );
       secondary.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
       const focusRow = await waitFor(
-        () => [...document.querySelectorAll('.file-row')]
-          .find((node) => node.getAttribute('title') === ${JSON.stringify(focusPath.path)}),
+        () => findVirtualTreeRow(
+          '.file-row',
+          (node) => node.getAttribute('title') === ${JSON.stringify(focusPath.path)},
+        ),
         'fresh file row missing before split find routing'
       );
       focusRow.click();

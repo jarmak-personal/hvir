@@ -23,7 +23,7 @@ export function useFileManagerReveal(
   pending: boolean,
   setPending: Dispatch<SetStateAction<boolean>>,
   setMenu: Dispatch<SetStateAction<FileActionMenuRequest | undefined>>,
-  setFeedback: Dispatch<SetStateAction<FileActionFeedback | undefined>>,
+  setFeedback: (feedback: FileActionFeedback | undefined) => void,
 ): FileManagerRevealController {
   const alive = useRef(true)
   const ownerKey = projectFileOwnerKey(root)

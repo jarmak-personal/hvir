@@ -1,6 +1,7 @@
 import type { BrowserWindow } from 'electron'
 import { joinHostPath, type HostPath } from '../../shared'
 import { runViewerPositionOperation } from './viewer-position-operation'
+import { FIND_VIRTUAL_TREE_ROW_SCRIPT } from './tree-smoke'
 import type { SmokeFailureCheckpoint } from './failure-evidence.mts'
 
 /** Local timing evidence, never a controlled-capacity verdict or runtime diagnostic. */
@@ -31,8 +32,9 @@ export async function verifyViewerWorkload(
         }
       };
       const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      ${FIND_VIRTUAL_TREE_ROW_SCRIPT}
       const open = async path => {
-        const row = [...document.querySelectorAll('.file-row')].find(node => node.title === path);
+        const row = await findVirtualTreeRow('.file-row', node => node.title === path);
         if (!row) throw new Error('dense viewer fixture missing');
         row.click();
         await waitFor(() => document.querySelector('.viewer-tab.active .tab-main')?.title === path, 'active path');

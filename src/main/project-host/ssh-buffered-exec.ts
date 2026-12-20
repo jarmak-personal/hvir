@@ -112,6 +112,7 @@ function collectBufferedSshExec(
     })
     if (opts.signal) {
       const abort = (): void => {
+        if (settled) return
         terminalError = new DOMException('The operation was aborted', 'AbortError')
         if (!drain) {
           reject(terminalError)
@@ -119,12 +120,12 @@ function collectBufferedSshExec(
         }
         stream.close()
       }
-      stream.once('close', () => opts.signal?.removeEventListener('abort', abort))
-      opts.signal.addEventListener('abort', abort, { once: true })
       if (opts.signal.aborted) {
         abort()
         return
       }
+      stream.once('close', () => opts.signal?.removeEventListener('abort', abort))
+      opts.signal.addEventListener('abort', abort, { once: true })
     }
     stream.end(opts.input)
   })

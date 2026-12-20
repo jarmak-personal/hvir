@@ -1,6 +1,7 @@
 # ADR-085: Picker-scoped local destinations for SSH downloads
 
-> Lifecycle: Active
+> Lifecycle: Partially superseded
+> Superseded by: [ADR-101](ADR-101-user-selected-file-transfer-policy.md) | partial | Non-replacing collision rule and inherited ADR-030 entry, depth, and wall-clock limits for SSH downloads.
 
 ## Context
 
