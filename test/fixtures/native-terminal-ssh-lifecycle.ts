@@ -18,6 +18,7 @@ import {
 } from '../../src/shared'
 import { createRemoteProjectFileSmokeHost } from '../../src/main/smoke/project-file-operations'
 import { focusSmokeWindow } from '../../src/main/smoke/window-focus'
+import { serializeSmokeJsValue } from '../../src/main/smoke/smoke-js-literal'
 
 interface ProjectFixture {
   get(): ProjectState
@@ -295,7 +296,7 @@ export async function createNativeTerminalSshLifecycleFixture(
           )
         const clickProject = (name: string) =>
           evaluate(
-            `const action=[...document.querySelectorAll('.project-tab-main')].find(button=>button.querySelector('strong')?.textContent?.trim()===${JSON.stringify(name)});if(!(action instanceof HTMLButtonElement)||action.disabled)throw new Error('native-ssh-project-action');action.click();return true;`,
+            `const action=[...document.querySelectorAll('.project-tab-main')].find(button=>button.querySelector('strong')?.textContent?.trim()===${serializeSmokeJsValue(name)});if(!(action instanceof HTMLButtonElement)||action.disabled)throw new Error('native-ssh-project-action');action.click();return true;`,
           )
         let remote: ManagedPty | undefined
         let viewId: string | undefined
@@ -308,11 +309,11 @@ export async function createNativeTerminalSshLifecycleFixture(
           const previous=Object.getOwnPropertyDescriptor(window,key);
           const values=[];
           const failures=[];
-          const stages=${JSON.stringify(FAILURE_STAGES)};
-          const flagNames=${JSON.stringify(FAILURE_FLAGS)};
+          const stages=${serializeSmokeJsValue(FAILURE_STAGES)};
+          const flagNames=${serializeSmokeJsValue(FAILURE_FLAGS)};
           const consume=entries=>{
             for(const entry of entries){
-              if(entry.name!==${JSON.stringify(FAILURE_MARK)})continue;
+              if(entry.name!==${serializeSmokeJsValue(FAILURE_MARK)})continue;
               const detail=entry.detail;
               if(!detail||typeof detail!=='object'||!stages.includes(detail.stage))continue;
               const flags={};

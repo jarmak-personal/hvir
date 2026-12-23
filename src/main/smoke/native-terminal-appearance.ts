@@ -4,6 +4,7 @@ import type { NativeTerminalGeometry } from '../../shared/native-terminal'
 import type { ManagedPty, PtySupervisor } from '../pty/pty-supervisor'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
 import { terminalProbeSourceDelivery } from './terminal-probe-source'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 import {
   clipboardInstall,
   nativeSelectionBrowser,
@@ -66,7 +67,7 @@ export async function verifyNativeTerminalAppearance(
   }
   const click = (selector: string) =>
     evaluate(
-      `const button=document.querySelector(${JSON.stringify(selector)});if(!(button instanceof HTMLElement))throw new Error('native-appearance-control');button.click();`,
+      `const button=document.querySelector(${serializeSmokeJsValue(selector)});if(!(button instanceof HTMLElement))throw new Error('native-appearance-control');button.click();`,
     )
   const openSettings = async (section: 'Appearance' | 'Terminal') => {
     await click('.settings-toggle')
@@ -75,18 +76,18 @@ export async function verifyNativeTerminalAppearance(
       'appearance-settings-open',
     )
     await evaluate(
-      `const button=[...document.querySelectorAll('.settings-section-index button')].find(n=>n.textContent?.trim()===${JSON.stringify(section)});if(!(button instanceof HTMLButtonElement))throw new Error('native-appearance-section');button.click();`,
+      `const button=[...document.querySelectorAll('.settings-section-index button')].find(n=>n.textContent?.trim()===${serializeSmokeJsValue(section)});if(!(button instanceof HTMLButtonElement))throw new Error('native-appearance-section');button.click();`,
     )
   }
   const set = (selector: string, value: string | number | boolean) =>
     evaluate(`
-    const control=document.querySelector(${JSON.stringify(selector)}),value=${JSON.stringify(value)};
+    const control=document.querySelector(${serializeSmokeJsValue(selector)}),value=${serializeSmokeJsValue(value)};
     if(control instanceof HTMLSelectElement){Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(control,String(value));control.dispatchEvent(new Event('change',{bubbles:true}));}
     else if(control instanceof HTMLInputElement){if(control.type==='checkbox'){if(control.checked!==value)control.click();}else{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(control,String(value));control.dispatchEvent(new Event('input',{bubbles:true}));}}
     else throw new Error('native-appearance-settings-field');`)
   const closeSettings = async (save: boolean) => {
     await evaluate(
-      `const button=[...document.querySelectorAll('.settings-dialog button')].find(n=>n.textContent?.trim()===${JSON.stringify(save ? 'Save app settings' : 'Close settings')});if(!(button instanceof HTMLButtonElement)||button.disabled)throw new Error('native-appearance-save');button.click();`,
+      `const button=[...document.querySelectorAll('.settings-dialog button')].find(n=>n.textContent?.trim()===${serializeSmokeJsValue(save ? 'Save app settings' : 'Close settings')});if(!(button instanceof HTMLButtonElement)||button.disabled)throw new Error('native-appearance-save');button.click();`,
     )
     await browser.wait(
       () => evaluate(`return !document.querySelector('.settings-dialog');`),
@@ -102,7 +103,10 @@ export async function verifyNativeTerminalAppearance(
     await openSettings(section)
     for (const [id, value] of Object.entries(fields)) {
       await browser.wait(
-        () => evaluate(`return !!document.querySelector(${JSON.stringify('#' + id)});`),
+        () =>
+          evaluate(
+            `return !!document.querySelector(${serializeSmokeJsValue('#' + id)});`,
+          ),
         'appearance-field',
       )
       await set('#' + id, value)
@@ -151,12 +155,12 @@ export async function verifyNativeTerminalAppearance(
       await browser.wait(
         () =>
           evaluate(
-            `return [...document.querySelectorAll('.terminal-theme-results > button')].some(n=>n.querySelector('strong')?.textContent?.trim()===${JSON.stringify(name)});`,
+            `return [...document.querySelectorAll('.terminal-theme-results > button')].some(n=>n.querySelector('strong')?.textContent?.trim()===${serializeSmokeJsValue(name)});`,
           ),
         'appearance-theme-result',
       )
       palettes[target] = await evaluate<Palette>(
-        `const button=[...document.querySelectorAll('.terminal-theme-results > button')].find(n=>n.querySelector('strong')?.textContent?.trim()===${JSON.stringify(name)}),screen=button?.querySelector('.terminal-theme-preview-screen');if(!(button instanceof HTMLButtonElement)||!(screen instanceof HTMLElement))throw new Error('native-appearance-theme-preview');const keys={background:'background',foreground:'foreground',cursor:'cursor',cursorText:'cursor-text',selection:'selection',selectionText:'selection-text',green:'green',blue:'blue'},result={};for(const[key,suffix]of Object.entries(keys)){const color=screen.style.getPropertyValue('--theme-'+suffix).trim();if(!/^#[0-9a-f]{6}$/i.test(color))throw new Error('native-appearance-preview-color');result[key]=color;}button.click();return result;`,
+        `const button=[...document.querySelectorAll('.terminal-theme-results > button')].find(n=>n.querySelector('strong')?.textContent?.trim()===${serializeSmokeJsValue(name)}),screen=button?.querySelector('.terminal-theme-preview-screen');if(!(button instanceof HTMLButtonElement)||!(screen instanceof HTMLElement))throw new Error('native-appearance-theme-preview');const keys={background:'background',foreground:'foreground',cursor:'cursor',cursorText:'cursor-text',selection:'selection',selectionText:'selection-text',green:'green',blue:'blue'},result={};for(const[key,suffix]of Object.entries(keys)){const color=screen.style.getPropertyValue('--theme-'+suffix).trim();if(!/^#[0-9a-f]{6}$/i.test(color))throw new Error('native-appearance-preview-color');result[key]=color;}button.click();return result;`,
       )
     }
     await closeSettings(save)
@@ -342,7 +346,7 @@ export async function verifyNativeTerminalAppearance(
   }
   const domPresentation = () =>
     evaluate(`
-    const panel=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===${JSON.stringify(managed.id)}),pane=panel?.querySelector('.native-terminal-pane'),canvas=pane?.querySelector('canvas'),container=panel?.querySelector('.terminal-container'),surface=canvas?.parentElement;
+    const panel=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===${serializeSmokeJsValue(managed.id)}),pane=panel?.querySelector('.native-terminal-pane'),canvas=pane?.querySelector('canvas'),container=panel?.querySelector('.terminal-container'),surface=canvas?.parentElement;
     const rect=node=>{if(!(node instanceof HTMLElement))return null;const r=node.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
     const css=canvas instanceof HTMLElement?getComputedStyle(canvas):undefined,input=pane?.querySelector('textarea');
     return {pane:rect(pane),canvas:rect(canvas),container:rect(container),surface:rect(surface),dpr:devicePixelRatio,input:input instanceof HTMLTextAreaElement?{focused:document.activeElement===input,disabled:input.disabled,readOnly:input.readOnly}:null,canvasBacking:canvas instanceof HTMLCanvasElement?{width:canvas.width,height:canvas.height}:null,canvasCss:css?{transform:css.transform.slice(0,256),imageRendering:css.imageRendering.slice(0,32),filter:css.filter.slice(0,128),opacity:css.opacity.slice(0,16)}:null};
@@ -979,7 +983,7 @@ function assertGeometry(
 /** Bounded same-PTY fixture reports only named success/failure markers. */
 function appearanceRecorderSource(): string {
   return String.raw`
-const prefix=${JSON.stringify(PREFIX)},shaping=${JSON.stringify(SHAPING)},unicode=${JSON.stringify(UNICODE)};
+const prefix=${serializeSmokeJsValue(PREFIX)},shaping=${serializeSmokeJsValue(SHAPING)},unicode=${serializeSmokeJsValue(UNICODE)};
 let command=null,active=null,received=Buffer.alloc(0),closed=false;
 const paint=()=>process.stdout.write('\x1b[0m\x1b[1;1H\x1b[42m   \x1b[0m \x1b[104m   \x1b[0m\x1b[3;1HMMMM\x1b[5;1H'+shaping+'\x1b[6;1H'+unicode+'\x1b[8;5H');
 const marker=name=>{process.stdout.write('\x1b[12;1H\x1b[2K'+prefix+name+'__');paint();};

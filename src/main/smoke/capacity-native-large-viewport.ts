@@ -4,6 +4,7 @@ import type { LocalHost } from '../project-host'
 import type { PtySupervisor } from '../pty/pty-supervisor'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
 import { createCapacityTerminalFixture } from './capacity-terminal-fixture'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 import {
   CapacityTerminalLayoutPending,
   readCapacityTerminalLayout,
@@ -234,7 +235,7 @@ export async function qualifyCapacityNativeLargeViewport(
     throw new Error('capacity-large-viewport-timeout:' + stage)
   }
   const click = (selector: string) =>
-    evaluate(`const button=document.querySelector(${JSON.stringify(selector)});
+    evaluate(`const button=document.querySelector(${serializeSmokeJsValue(selector)});
     if(!(button instanceof HTMLButtonElement)||button.disabled)throw new Error('capacity-large-viewport-control');button.click();`)
   try {
     if (win.webContents.getZoomFactor() !== 1)
@@ -331,7 +332,7 @@ export async function qualifyCapacityNativeLargeViewport(
           innerWidth: number
           innerHeight: number
         }>(`
-        const surface=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===${JSON.stringify(managed.id)});
+        const surface=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===${serializeSmokeJsValue(managed.id)});
         const mount=surface?.querySelector('[id^="native-terminal-"]');if(!(mount instanceof HTMLElement))throw new Error('capacity-large-viewport-mount');
         const b=mount.getBoundingClientRect();return {width:b.width,height:b.height,dpr:devicePixelRatio,innerWidth,innerHeight};`)
         const content = win.getContentBounds()
@@ -348,7 +349,7 @@ export async function qualifyCapacityNativeLargeViewport(
           continue
         }
         const mode = await evaluate<string | undefined>(
-          `return globalThis.__hvirLargeViewport.modes.get(${JSON.stringify(viewId)});`,
+          `return globalThis.__hvirLargeViewport.modes.get(${serializeSmokeJsValue(viewId)});`,
         )
         if (mode === undefined) {
           await new Promise((resolve) => setTimeout(resolve, 25))
@@ -377,7 +378,7 @@ export async function qualifyCapacityNativeLargeViewport(
         checkDeadline()
         identity()
         const mount = await evaluate<{ width: number; height: number; dpr: number }>(`
-          const surface=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===${JSON.stringify(managed.id)});
+          const surface=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===${serializeSmokeJsValue(managed.id)});
           const mount=surface?.querySelector('[id^="native-terminal-"]');if(!(mount instanceof HTMLElement))throw new Error('capacity-large-viewport-mount');
           const b=mount.getBoundingClientRect();return {width:b.width,height:b.height,dpr:devicePixelRatio};`)
         const content = win.getContentBounds()

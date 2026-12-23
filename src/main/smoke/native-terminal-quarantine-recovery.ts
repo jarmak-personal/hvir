@@ -7,6 +7,7 @@ import type { NativeTerminalViewGrant } from '../../shared/native-terminal-prese
 import { NATIVE_TERMINAL_LIMITS } from '../../shared/native-terminal'
 import { hostPathEquals } from '../../shared/host-path'
 import { NativeTerminalImportQuarantined } from '../terminal/native-terminal-import'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 import {
   NATIVE_TERMINAL_SEND_TIMEOUT_MESSAGE,
   observeNativeSendTimeout,
@@ -106,7 +107,7 @@ export async function verifyNativeTerminalQuarantineRecovery({
   win.webContents.on('console-message', consoleMessage)
   try {
     stall = win.webContents.executeJavaScript(`(() => {
-      console.info(${JSON.stringify(BLOCK_ENTER)});
+      console.info(${serializeSmokeJsValue(BLOCK_ENTER)});
       const deadline = performance.now() + 1800;
       while (performance.now() < deadline) {}
       return true;
@@ -169,12 +170,12 @@ export async function verifyNativeTerminalQuarantineRecovery({
         drawn.attachment === current.attachment
       )
     }
-    const scope = `const surface=document.querySelector('.terminal-surface[data-terminal-session="'+CSS.escape(${JSON.stringify(managed.id)})+'"]');const pane=surface?.querySelector('.native-terminal-pane');const target=pane?.querySelector('[id^="native-terminal-"]');const input=pane?.querySelector('textarea');`
+    const scope = `const surface=document.querySelector('.terminal-surface[data-terminal-session="'+CSS.escape(${serializeSmokeJsValue(managed.id)})+'"]');const pane=surface?.querySelector('.native-terminal-pane');const target=pane?.querySelector('[id^="native-terminal-"]');const input=pane?.querySelector('textarea');`
     const visible = (): Promise<boolean> =>
       win.webContents.executeJavaScript(`(() => {${scope}
         const appearance=pane?.__hvirNativeTerminalAppearance,canvas=target?.querySelector('canvas');
         return !!surface?.classList.contains('visible')&&!!pane?.isConnected&&
-          target?.id===${JSON.stringify('native-terminal-' + viewId)}&&
+          target?.id===${serializeSmokeJsValue('native-terminal-' + viewId)}&&
           canvas instanceof HTMLCanvasElement&&canvas.width>0&&canvas.height>0&&
           target.querySelector('[role="status"]')?.textContent!=='Terminal unavailable'&&
           pane.getAttribute('aria-readonly')!=='true'&&appearance?.applied===true&&
@@ -184,7 +185,7 @@ export async function verifyNativeTerminalQuarantineRecovery({
     stage = 'post-recovery-selection-authority'
     await win.webContents
       .executeJavaScript(`window.hvir.invoke('native-terminal:selection',
-      {viewId:${JSON.stringify(viewId)},action:'state'})`)
+      {viewId:${serializeSmokeJsValue(viewId)},action:'state'})`)
     stage = 'keyboard-input'
     await focusSmokeWindow(win, 'window')
     const focused: unknown = await win.webContents.executeJavaScript(`(() => {${scope}

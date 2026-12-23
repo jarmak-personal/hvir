@@ -1,6 +1,7 @@
 import { app, type BrowserWindow } from 'electron'
 import type { ManagedPty, PtySupervisor } from '../pty/pty-supervisor'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 
 /** Combined browser/PTY/native lifetimes in the ordinary workbench, rather than
  * another renderer or an imitation terminal. Fixture output contains no user data. */
@@ -58,11 +59,11 @@ export async function verifyNativeTerminalLifetimes(
   }
   const click = (selector: string) =>
     evaluate(
-      `const node=document.querySelector(${JSON.stringify(selector)});if(!(node instanceof HTMLElement))throw new Error('native-lifecycle-control');node.click();return true;`,
+      `const node=document.querySelector(${serializeSmokeJsValue(selector)});if(!(node instanceof HTMLElement))throw new Error('native-lifecycle-control');node.click();return true;`,
     )
   const button = (label: string, root = 'document') =>
     evaluate(
-      `const node=[...${root}.querySelectorAll('button')].find(value=>value.textContent?.trim()===${JSON.stringify(label)}&&!value.disabled);if(!(node instanceof HTMLButtonElement))throw new Error('native-lifecycle-button');node.click();return true;`,
+      `const node=[...${root}.querySelectorAll('button')].find(value=>value.textContent?.trim()===${serializeSmokeJsValue(label)}&&!value.disabled);if(!(node instanceof HTMLButtonElement))throw new Error('native-lifecycle-button');node.click();return true;`,
     )
   const canvasCount = () =>
     evaluate<number>(

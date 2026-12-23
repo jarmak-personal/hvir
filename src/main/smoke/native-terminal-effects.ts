@@ -3,6 +3,7 @@ import type { BrowserWindow } from 'electron'
 import type { PtySupervisor, ManagedPty } from '../pty/pty-supervisor'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
 import { UI_RESPONSIVENESS_BUDGET } from '../../shared/ui-responsiveness-budget'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 import {
   nativeWorkbenchPerformanceEvidence,
   enforceNativeWorkbenchPerformance,
@@ -86,7 +87,7 @@ export function nativeEffectsFixtureCases() {
 /** Tiny same-PTY raw recorder; full payloads are generated only inside its child. */
 export function nativeEffectsRecorderSource(): string {
   return `
-const phases=${JSON.stringify(nativeEffectsFixtureCases())},prefix=${JSON.stringify(PREFIX)};
+const phases=${serializeSmokeJsValue(nativeEffectsFixtureCases())},prefix=${serializeSmokeJsValue(PREFIX)};
 let active,received=Buffer.alloc(0),command=null,closed=false;
 const marker=value=>process.stdout.write(prefix+value+'__\\r\\n');
 const finish=code=>{if(closed)return;closed=true;clearTimeout(timer);process.stdin.setRawMode(false);process.stdin.pause();process.exitCode=code;process.stdout.write('',()=>process.exit(code));};
@@ -199,7 +200,7 @@ export async function verifyNativeTerminalEffects(
   }, 5)
   try {
     await win.webContents.executeJavaScript(
-      `(() => {window.nativeEffectsProduct={titles:0,bells:0};const beat={samples:0,last:performance.now(),maxMs:0,active:true};window.nativeEffectsResponsiveness=beat;const tick=now=>{if(!beat.active)return;beat.samples++;beat.maxMs=Math.max(beat.maxMs,now-beat.last);beat.last=now;requestAnimationFrame(tick)};requestAnimationFrame(tick);window.nativeEffectsStop=window.hvir.on('native-terminal:effect',value=>{if(value.id!==${JSON.stringify(managed.id)}||value.instanceId!==${JSON.stringify(managed.instanceId)})return;if(value.effect.kind==='title')window.nativeEffectsProduct.titles++;if(value.effect.kind==='bell')window.nativeEffectsProduct.bells++;});return true;})()`,
+      `(() => {window.nativeEffectsProduct={titles:0,bells:0};const beat={samples:0,last:performance.now(),maxMs:0,active:true};window.nativeEffectsResponsiveness=beat;const tick=now=>{if(!beat.active)return;beat.samples++;beat.maxMs=Math.max(beat.maxMs,now-beat.last);beat.last=now;requestAnimationFrame(tick)};requestAnimationFrame(tick);window.nativeEffectsStop=window.hvir.on('native-terminal:effect',value=>{if(value.id!==${serializeSmokeJsValue(managed.id)}||value.instanceId!==${serializeSmokeJsValue(managed.instanceId)})return;if(value.effect.kind==='title')window.nativeEffectsProduct.titles++;if(value.effect.kind==='bell')window.nativeEffectsProduct.bells++;});return true;})()`,
     )
     const productCounts = () =>
       win.webContents.executeJavaScript('({...window.nativeEffectsProduct})') as Promise<{

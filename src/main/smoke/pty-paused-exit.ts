@@ -195,10 +195,10 @@ async function verifyCase(
         file: process.execPath,
         args: [
           '-e',
-          `process.stdin.setRawMode(true);process.stdin.resume();` +
-            (mode === 'admitted'
-              ? `process.stdout.write(${JSON.stringify(BODY)},()=>process.exit(0))`
-              : `process.stdin.once('data',()=>process.stdout.write(${JSON.stringify(TAIL)},()=>process.exit(0)));process.stdout.write(${JSON.stringify(PREFIX)})`),
+          mode === 'admitted'
+            ? 'process.stdin.setRawMode(true);process.stdin.resume();process.stdout.write(process.argv[1]??"",()=>process.exit(0))'
+            : 'process.stdin.setRawMode(true);process.stdin.resume();process.stdin.once("data",()=>process.stdout.write(process.argv[2]??"",()=>process.exit(0)));process.stdout.write(process.argv[1]??"")',
+          ...(mode === 'admitted' ? [BODY] : [PREFIX, TAIL]),
         ],
         env: { ELECTRON_RUN_AS_NODE: '1' },
       },

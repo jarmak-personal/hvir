@@ -8,6 +8,7 @@ import type { ManagedPty } from '../pty/pty-supervisor'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
 import { NativeTerminalAdmissionError } from '../../shared/native-terminal'
 import { UI_RESPONSIVENESS_BUDGET } from '../../shared/ui-responsiveness-budget'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 
@@ -38,14 +39,14 @@ export function nativeSelectionHitCensusScript(
   x: number,
   y: number,
 ): string {
-  return `(()=>{const panel=[...document.querySelectorAll('.terminal-surface')].find(n=>n.getAttribute('data-terminal-session')===${JSON.stringify(session)}),pane=panel?.querySelector('.native-terminal-pane');
+  return `(()=>{const panel=[...document.querySelectorAll('.terminal-surface')].find(n=>n.getAttribute('data-terminal-session')===${serializeSmokeJsValue(session)}),pane=panel?.querySelector('.native-terminal-pane');
 const describe=n=>({tag:n?.tagName??null,role:n?.getAttribute('role')?.slice(0,32)??null,classes:typeof n?.className==='string'?n.className.slice(0,128):null});
 const bounds=n=>{if(!n)return null;const r=n.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height};};
 const menus=[...document.querySelectorAll('.terminal-context-menu')],canvas=pane?.querySelector('canvas');return{viewport:{width:globalThis.innerWidth??null,height:globalThis.innerHeight??null,dpr:globalThis.devicePixelRatio??null},paneBounds:bounds(pane),canvasBounds:bounds(canvas),canvasBacking:canvas?{width:canvas.width,height:canvas.height}:null,point:{x:${x},y:${y}},menus:menus.length,menuBounds:menus.slice(0,4).map(bounds),hits:document.elementsFromPoint(${x},${y}).slice(0,8).map(describe),active:describe(document.activeElement),pane:!!pane,readonly:pane?.getAttribute('aria-readonly')==='true',canvas:!!pane?.querySelector('canvas'),nativeHit:!!pane&&pane.contains(document.elementsFromPoint(${x},${y})[0]),statusCount:pane?.querySelectorAll('[role="status"]').length??0,hidden:panel?.hidden??null};})()`
 }
 
 export function paneScript(session: string, readiness = false): string {
-  return `const panel=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===${JSON.stringify(session)}),pane=panel?.querySelector('.native-terminal-pane'),surface=pane?.querySelector('[id^="native-terminal-"]'),canvas=surface?.querySelector('canvas'),input=pane?.querySelector('textarea');${readiness ? 'if(!pane?.isConnected||!surface?.isConnected||!canvas?.isConnected||!input?.isConnected)return undefined;' : "if(!pane||!surface||!canvas||!input)throw new Error('native-selection-elements');"}const viewId=surface.id.slice('native-terminal-'.length);`
+  return `const panel=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===${serializeSmokeJsValue(session)}),pane=panel?.querySelector('.native-terminal-pane'),surface=pane?.querySelector('[id^="native-terminal-"]'),canvas=surface?.querySelector('canvas'),input=pane?.querySelector('textarea');${readiness ? 'if(!pane?.isConnected||!surface?.isConnected||!canvas?.isConnected||!input?.isConnected)return undefined;' : "if(!pane||!surface||!canvas||!input)throw new Error('native-selection-elements');"}const viewId=surface.id.slice('native-terminal-'.length);`
 }
 export function nativeSelectionReadinessScript(session: string): string {
   return `(async()=>{${paneScript(session, true)}try{await window.hvir.invoke('native-terminal:selection',{viewId,action:'state'});return true;}catch(error){if(/native-selection-(source-stale|stale|unavailable|not-drawn)|Error: cancelled$/.test(String(error)))return false;throw error;}})()`
@@ -560,7 +561,7 @@ export function nativeSelectionBrowser(
     let bounds: { x: number; y: number } | undefined
     await wait(async () => {
       bounds = (await win.webContents.executeJavaScript(
-        `(()=>{const button=[...document.querySelectorAll('.terminal-context-menu [role="menuitem"]')].find(node=>node.textContent?.startsWith(${JSON.stringify(label)}));if(!button||button.disabled)return;const r=button.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`,
+        `(()=>{const button=[...document.querySelectorAll('.terminal-context-menu [role="menuitem"]')].find(node=>node.textContent?.startsWith(${serializeSmokeJsValue(label)}));if(!button||button.disabled)return;const r=button.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`,
       )) as { x: number; y: number } | undefined
       return !!bounds
     }, 'menu-' + label)
