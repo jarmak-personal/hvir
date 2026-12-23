@@ -3,6 +3,7 @@ import type { ManagedPty, PtySupervisor } from '../pty/pty-supervisor'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
 import { UI_RESPONSIVENESS_BUDGET } from '../../shared/ui-responsiveness-budget'
 import { CAPACITY_PERFORMANCE_BUDGETS } from './capacity-performance'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 import {
   nativeWorkbenchPerformanceEvidence,
   enforceNativeWorkbenchPerformance,
@@ -41,7 +42,7 @@ export async function verifyNativeTerminalQuery(
     win.webContents.executeJavaScript(`(async()=>{${scope}${body}})()`) as Promise<T>
   const click = (label: string) =>
     evaluate(
-      `const button=panel.querySelector('button[aria-label='+JSON.stringify(${JSON.stringify(label)})+']');if(!(button instanceof HTMLButtonElement)||button.disabled)throw new Error('native-query-action-unavailable');button.click();`,
+      `const button=panel.querySelector('button[aria-label='+JSON.stringify(${serializeSmokeJsValue(label)})+']');if(!(button instanceof HTMLButtonElement)||button.disabled)throw new Error('native-query-action-unavailable');button.click();`,
     )
   const status = () =>
     evaluate<string>(
@@ -49,7 +50,7 @@ export async function verifyNativeTerminalQuery(
     )
   const query = (text: string) =>
     evaluate(
-      `const query=panel.querySelector('[aria-label="Find in terminal"]');if(!(query instanceof HTMLInputElement))throw new Error('native-query-input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(query,${JSON.stringify(text)});query.dispatchEvent(new Event('input',{bubbles:true}));`,
+      `const query=panel.querySelector('[aria-label="Find in terminal"]');if(!(query instanceof HTMLInputElement))throw new Error('native-query-input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(query,${serializeSmokeJsValue(text)});query.dispatchEvent(new Event('input',{bubbles:true}));`,
     )
   await browser.ready()
   if (diagnostics) {
@@ -722,7 +723,7 @@ export async function verifyNativeReadonlyQuery(
   await win.webContents.executeJavaScript(clipboardInstall(false))
   try {
     await evaluate(
-      `const query=panel.querySelector('[aria-label="Find in terminal"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(query,${JSON.stringify(NATIVE_READONLY_SELECTION)});query.dispatchEvent(new Event('input',{bubbles:true}));`,
+      `const query=panel.querySelector('[aria-label="Find in terminal"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(query,${serializeSmokeJsValue(NATIVE_READONLY_SELECTION)});query.dispatchEvent(new Event('input',{bubbles:true}));`,
     )
     let count = 0
     await browser.wait(async () => {

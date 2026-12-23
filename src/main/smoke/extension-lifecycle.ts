@@ -3,6 +3,7 @@ import type { ExtensionApplicationRuntime } from '../extensions/extension-applic
 import { EXTENSION_LIMITS } from '../../shared/extensions/contract'
 import { DEFAULT_EXTENSION_PRESENTATION } from '../extensions/guest-owner'
 import type { RendererResourceScopes } from '../renderer-resource-scopes'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 
 const pause = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
@@ -460,7 +461,7 @@ async function verifyExtensionPlacementRenderResume(
     const display = async (visible: boolean): Promise<void> => {
       const layout: unknown = await fixture.webContents
         .executeJavaScript(`new Promise((resolve,reject)=>{
-        const target=document.getElementById(${JSON.stringify(view.id)}),shown=${JSON.stringify(visible)};
+        const target=document.getElementById(${serializeSmokeJsValue(view.id)}),shown=${serializeSmokeJsValue(visible)};
         let observer,timer;
         const finish=(error,value)=>{observer?.disconnect();clearTimeout(timer);if(error)reject(error);else resolve(value);};
         try {
@@ -672,7 +673,7 @@ async function verifyExtensionPlacementRenderResume(
           let parent: unknown = { available: false }
           try {
             parent = await fixture.webContents.executeJavaScript(
-              `(()=>{const view=document.getElementById(${JSON.stringify(view.id)}),style=view&&getComputedStyle(view),bounds=view?.getBoundingClientRect();return{available:true,nativeVisibility:Object.getOwnPropertyDescriptor(Document.prototype,'visibilityState').get.call(document),publicVisibility:document.visibilityState,focused:document.hasFocus(),webviewConnected:view?.isConnected??false,display:style?.display??null,visibility:style?.visibility??null,width:bounds?.width??null,height:bounds?.height??null};})()`,
+              `(()=>{const view=document.getElementById(${serializeSmokeJsValue(view.id)}),style=view&&getComputedStyle(view),bounds=view?.getBoundingClientRect();return{available:true,nativeVisibility:Object.getOwnPropertyDescriptor(Document.prototype,'visibilityState').get.call(document),publicVisibility:document.visibilityState,focused:document.hasFocus(),webviewConnected:view?.isConnected??false,display:style?.display??null,visibility:style?.visibility??null,width:bounds?.width??null,height:bounds?.height??null};})()`,
             )
           } catch {
             // A diagnostic failure must not replace the original rendering failure.

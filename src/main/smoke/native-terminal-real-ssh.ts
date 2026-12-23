@@ -6,6 +6,7 @@ import { ProjectHostCatalog } from '../project-host/project-host-catalog'
 import type { ProjectHost } from '../project-host/project-host'
 import type { ManagedPty, PtySupervisor } from '../pty/pty-supervisor'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 import {
   hostPath,
   hostPathEquals,
@@ -260,10 +261,10 @@ export async function createNativeTerminalRealSshFixture(localHost: ProjectHost)
           const button=[...document.querySelectorAll('button[aria-label="Collapse terminal rail"],button[aria-label="Restore terminal rail"]')]
             .find(button=>!button.closest('[hidden]')&&button.getBoundingClientRect().width>0);
           if(!(button instanceof HTMLButtonElement)||button.disabled)throw new Error('native-real-ssh-width-control');
-          const label=button.getAttribute('aria-label');if(${JSON.stringify(click)})button.click();return label;`)
+          const label=button.getAttribute('aria-label');if(${serializeSmokeJsValue(click)})button.click();return label;`)
         const clickProject = (name: string) =>
           evaluate(
-            `const action=[...document.querySelectorAll('.project-tab-main')].find(button=>button.querySelector('strong')?.textContent?.trim()===${JSON.stringify(name)});if(!(action instanceof HTMLButtonElement)||action.disabled)throw new Error('native-real-ssh-project-control');action.click();return true;`,
+            `const action=[...document.querySelectorAll('.project-tab-main')].find(button=>button.querySelector('strong')?.textContent?.trim()===${serializeSmokeJsValue(name)});if(!(action instanceof HTMLButtonElement)||action.disabled)throw new Error('native-real-ssh-project-control');action.click();return true;`,
           )
         try {
           const selectedProject = project.remote()
@@ -526,7 +527,7 @@ export async function createNativeTerminalRealSshFixture(localHost: ProjectHost)
           const closeSession = async (sessionId: string) => {
             stage = 'remote-explicit-close-control'
             await evaluate(
-              `const session=[...document.querySelectorAll('.terminal-list-main')].find(button=>button.getAttribute('data-terminal-session')===${JSON.stringify(sessionId)});const button=session?.closest('.terminal-list-row')?.querySelector('.terminal-close-button');if(!(button instanceof HTMLButtonElement)||button.disabled)throw new Error('native-real-ssh-close-control');button.click();return true;`,
+              `const session=[...document.querySelectorAll('.terminal-list-main')].find(button=>button.getAttribute('data-terminal-session')===${serializeSmokeJsValue(sessionId)});const button=session?.closest('.terminal-list-row')?.querySelector('.terminal-close-button');if(!(button instanceof HTMLButtonElement)||button.disabled)throw new Error('native-real-ssh-close-control');button.click();return true;`,
             )
             await wait(
               () => !ptys.get(sessionId) && !native.sessions.get(sessionId),

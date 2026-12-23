@@ -3,6 +3,7 @@ import type { ManagedPty, PtySupervisor } from '../pty/pty-supervisor'
 import type { NativeTerminalApplication } from '../terminal/native-terminal-application'
 import type { RendererResourceScopes, RendererOwner } from '../renderer-resource-scopes'
 import { verifyTerminalSplit } from './terminal-split'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 import type {
   NativeTerminalViewGrant,
   NativeTerminalPresentationStatus,
@@ -149,7 +150,7 @@ export async function verifyNativeTerminalFailureLifetimes(
   await wait(async () => {
     if (ptys.list().length !== 1) return false
     const id = await evaluate<string | null>(
-      `const panes=[...document.querySelectorAll('.terminal-deck:not([hidden]) .terminal-surface.visible.active .native-terminal-pane')].filter(pane=>pane.closest('[data-terminal-session]')?.getAttribute('data-terminal-session')===${JSON.stringify(managed.id)});if(panes.length!==1)return null;const pane=panes[0],input=pane.querySelector('textarea'),surface=pane.querySelector('[id^="native-terminal-"]');return pane.isConnected&&surface?.isConnected&&pane.getAttribute('aria-readonly')!=='true'&&input instanceof HTMLTextAreaElement&&!input.readOnly&&!input.disabled?surface.id.slice('native-terminal-'.length):null;`,
+      `const panes=[...document.querySelectorAll('.terminal-deck:not([hidden]) .terminal-surface.visible.active .native-terminal-pane')].filter(pane=>pane.closest('[data-terminal-session]')?.getAttribute('data-terminal-session')===${serializeSmokeJsValue(managed.id)});if(panes.length!==1)return null;const pane=panes[0],input=pane.querySelector('textarea'),surface=pane.querySelector('[id^="native-terminal-"]');return pane.isConnected&&surface?.isConnected&&pane.getAttribute('aria-readonly')!=='true'&&input instanceof HTMLTextAreaElement&&!input.readOnly&&!input.disabled?surface.id.slice('native-terminal-'.length):null;`,
     )
     if (!id) return false
     splitView.id = id
@@ -634,7 +635,7 @@ export async function verifyNativeTerminalFailureLifetimes(
       const recoveryView: { id?: string } = {}
       await wait(async () => {
         const id = await evaluate<string | null>(
-          `const pane=document.querySelector('.terminal-surface.active .native-terminal-pane');if(pane?.closest('[data-terminal-session]')?.getAttribute('data-terminal-session')!==${JSON.stringify(managed.id)})return null;return pane.querySelector('[id^="native-terminal-"]')?.id.slice('native-terminal-'.length)??null;`,
+          `const pane=document.querySelector('.terminal-surface.active .native-terminal-pane');if(pane?.closest('[data-terminal-session]')?.getAttribute('data-terminal-session')!==${serializeSmokeJsValue(managed.id)})return null;return pane.querySelector('[id^="native-terminal-"]')?.id.slice('native-terminal-'.length)??null;`,
         )
         const drawn = id && native.targets.drawn(id, win.webContents.mainFrame)
         const grant = currentGrant()
@@ -914,7 +915,7 @@ export async function verifyNativeTerminalFailureLifetimes(
     await parserProgress(fresh, owner, 'HVIR_RECOVERED_PARSER', 'host-recovery-parser')
     await wait(async () => {
       const id = await evaluate<string | undefined>(
-        `const pane=document.querySelector('.terminal-surface.active .native-terminal-pane');return pane?.closest('[data-terminal-session]')?.getAttribute('data-terminal-session')===${JSON.stringify(fresh.id)}?pane.querySelector('[id^="native-terminal-"]')?.id.slice('native-terminal-'.length):undefined;`,
+        `const pane=document.querySelector('.terminal-surface.active .native-terminal-pane');return pane?.closest('[data-terminal-session]')?.getAttribute('data-terminal-session')===${serializeSmokeJsValue(fresh.id)}?pane.querySelector('[id^="native-terminal-"]')?.id.slice('native-terminal-'.length):undefined;`,
       )
       return !!id && !!native.targets.drawn(id, win.webContents.mainFrame)
     }, 'host-recovery-drawn')

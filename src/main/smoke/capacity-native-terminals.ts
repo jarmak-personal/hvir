@@ -8,6 +8,7 @@ import { verifyNativeTerminalAppearance } from './native-terminal-appearance'
 import { verifyNativeTerminalQuery } from './native-terminal-query'
 import { nativeSelectionBrowser } from './native-terminal-selection-browser'
 import { matchesCapacityFrameColor } from './capacity-frame-observation'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 import type { CapacityPerformanceMode } from './capacity-performance'
 import {
   CAPACITY_RETAINED_HISTORY_ROWS,
@@ -435,7 +436,7 @@ export function createNativeCapacityTerminals(
       )
       await evaluate(
         `const cards = [...document.querySelectorAll('.session-card')];
-        const card = cards.find(node=>node.dataset.hvirSmokeSession===${JSON.stringify(sessionId)});
+        const card = cards.find(node=>node.dataset.hvirSmokeSession===${serializeSmokeJsValue(sessionId)});
         const button = [...(card?.querySelectorAll('button')??[])].find(node=>node.textContent?.trim()==='Interact');
         if(!(button instanceof HTMLButtonElement))throw new Error('capacity-native-interact');
         button.click();`,
@@ -443,7 +444,7 @@ export function createNativeCapacityTerminals(
       await wait(
         () =>
           evaluate(
-            `const mount = document.getElementById(${JSON.stringify(`native-terminal-${expected.viewId}`)});
+            `const mount = document.getElementById(${serializeSmokeJsValue(`native-terminal-${expected.viewId}`)});
             return !!mount?.closest('.sessions-detail-terminal-container') &&
               mount.querySelectorAll('canvas').length===1 &&
               document.querySelectorAll('.native-terminal-pane canvas').length===1;`,
@@ -633,12 +634,12 @@ export function createNativeCapacityTerminals(
         const query = async (text: string, expected: string) => {
           await evaluate(`const input=document.querySelector('.terminal-surface.active [aria-label="Find in terminal"]');
             if(!(input instanceof HTMLInputElement))throw new Error('capacity-native-history-query');
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(text)});
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${serializeSmokeJsValue(text)});
             input.dispatchEvent(new Event('input',{bubbles:true}));`)
           await wait(
             () =>
               evaluate(
-                `return document.querySelector('.terminal-surface.active .terminal-search-status')?.textContent?.trim()===${JSON.stringify(expected)};`,
+                `return document.querySelector('.terminal-surface.active .terminal-search-status')?.textContent?.trim()===${serializeSmokeJsValue(expected)};`,
               ),
             'history-search-result',
             deadline,

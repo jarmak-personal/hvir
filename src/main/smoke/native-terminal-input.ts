@@ -5,6 +5,7 @@ import type { NativeTerminalApplication } from '../terminal/native-terminal-appl
 import type { NativeTerminalGeometry } from '../../shared/native-terminal'
 import type { NativeTerminalInputCompletion } from '../../shared/native-terminal-input'
 import { terminalProbeSourceDelivery } from './terminal-probe-source'
+import { serializeSmokeJsValue } from './smoke-js-literal'
 
 const PREFIX = '__HVIR_NATIVE_INPUT_'
 const PASTE_TEXT = 'é🙂\r\n日本\x00\x03\x1b\x7f\tZ'
@@ -49,7 +50,7 @@ export function nativeTerminalInputProbeSource(): string {
   )
   return `
 const {createHash}=require('node:crypto');
-const phases=${JSON.stringify(config)}, reset=${JSON.stringify(RESET)}, prefix=${JSON.stringify(PREFIX)};
+const phases=${serializeSmokeJsValue(config)}, reset=${serializeSmokeJsValue(RESET)}, prefix=${serializeSmokeJsValue(PREFIX)};
 let phase, name, hash, count=0, control=null, handshake=Buffer.alloc(0), waiting=false, closed=false, producing=false, produced=0, producerTimer, producerDeadline, producerTriggered=false, warmupBody=0;
 const marker=value=>process.stdout.write(prefix+value+'__\\r\\n');
 const stopProducer=()=>{producing=false;clearTimeout(producerTimer);clearTimeout(producerDeadline);process.stdout.off('drain',produce);};
@@ -371,7 +372,7 @@ export async function verifyNativeTerminalInput(
           break
         case 'paste':
           await win.webContents.executeJavaScript(
-            `(() => {const text=document.querySelector('.native-terminal-pane textarea');if(!(text instanceof HTMLTextAreaElement))throw new Error('native textarea missing');const data=new DataTransfer();data.setData('text/plain',${JSON.stringify(PASTE_TEXT)});text.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));return true;})()`,
+            `(() => {const text=document.querySelector('.native-terminal-pane textarea');if(!(text instanceof HTMLTextAreaElement))throw new Error('native textarea missing');const data=new DataTransfer();data.setData('text/plain',${serializeSmokeJsValue(PASTE_TEXT)});text.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));return true;})()`,
           )
           break
         case 'composition':
@@ -658,7 +659,7 @@ export function nativeReadonlyProbeScript(
 ): string {
   if (!Number.isFinite(deltaY)) throw new Error('native-readonly-wheel-delta')
   return String.raw`(() => {
-    const phase=${JSON.stringify(phase)}, session=${JSON.stringify(sessionId ?? null)}, selector='[id^="native-terminal-"] canvas';
+    const phase=${serializeSmokeJsValue(phase)}, session=${serializeSmokeJsValue(sessionId ?? null)}, selector='[id^="native-terminal-"] canvas';
     const lookup=()=>{if(session===null)return{panel:null,pane:document.querySelector('.native-terminal-pane'),surface:document.querySelector('[id^="native-terminal-"]'),canvas:document.querySelector(selector)};const panel=[...document.querySelectorAll('.terminal-surface')].find(node=>node.getAttribute('data-terminal-session')===session),pane=panel?.querySelector('.native-terminal-pane'),surface=pane?.querySelector('[id^="native-terminal-"]');return{panel,pane,surface,canvas:surface?.querySelector('canvas')};};
     const finite=r=>[r.x,r.y,r.width,r.height].every(Number.isFinite)?{x:Math.ceil(r.x),y:Math.ceil(r.y),width:Math.floor(r.width),height:Math.floor(r.height)}:null;
     const census=()=>{const {panel,pane,surface,canvas}=lookup();let bounds=null;try{if(canvas)bounds=finite(canvas.getBoundingClientRect());}catch{}return{panelMatched:!!panel,panelExited:/^Exited \(-?\d+\)$/.test(panel?.getAttribute('data-terminal-status')??''),canvasCount:document.querySelectorAll(selector).length,paneCount:document.querySelectorAll('.native-terminal-pane').length,surfaceCount:document.querySelectorAll('[id^="native-terminal-"]').length,canvasConnected:canvas?.isConnected??false,paneConnected:pane?.isConnected??false,surfaceConnected:surface?.isConnected??false,paneReadonly:pane?.getAttribute('aria-readonly')==='true',panelHidden:panel?.getAttribute('aria-hidden')==='true',paneHidden:pane?.hidden??false,canvasHidden:canvas?.hidden??false,bounds,statusModes:(Array.isArray(window.nativeQualificationModes)?window.nativeQualificationModes:[]).filter(mode=>['native-gpu','native-pixels','unavailable'].includes(mode)).slice(-8)};};
