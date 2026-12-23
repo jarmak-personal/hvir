@@ -140,7 +140,7 @@
     "eslint-plugin-react-refresh": "^0.5.8",
     "happy-dom": "^21.0.4",
     "jsdom": "^31.3.0",
-    "node-gyp": "^13.0.1",
+    "node-gyp": "^13.2.0",
     "prettier": "^3.10.3",
     "proper-lockfile": "^4.1.2",
     "react": "^19.3.1",
@@ -152,8 +152,21 @@
     "yazl": "^3.3.1"
   },
   "overrides": {
+    "@electron/universal": {
+      "minimatch": "^11.0.10"
+    },
+    "@stryker-mutator/core": {
+      "minimatch": "^11.0.10"
+    },
+    "app-builder-lib": {
+      "minimatch": "^11.0.10",
+      "tar": "^8.0.2"
+    },
+    "node-gyp": {
+      "tar": "^8.0.2"
+    },
     "typed-rest-client": {
-      "qs": "6.15.3"
+      "qs": "^6.16.1"
     }
   },
   "optionalDependencies": {
