@@ -2,8 +2,8 @@
   "schema": 1,
   "napiVersion": 8,
   "electron": {
-    "version": "45.7.0",
-    "url": "https://www.electronjs.org/headers/v45.7.0/node-v45.7.0-headers.tar.gz",
-    "sha256": "3d6e985f75983d473fc1f027c03ceb37b00be5b24bacd8449a502683933459d9"
+    "version": "45.8.2",
+    "url": "https://www.electronjs.org/headers/v45.8.2/node-v45.8.2-headers.tar.gz",
+    "sha256": "c2f923ef8ed68cf6345506b54d85018267ab9510976f4f98e73a21b8acb3e393"
   }
 }
