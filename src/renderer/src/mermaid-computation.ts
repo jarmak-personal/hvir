@@ -2,6 +2,7 @@ import mermaid from 'mermaid'
 import {
   assertMermaidRequest,
   assertMermaidOutput,
+  MERMAID_LIMITS,
   type MermaidRenderRequest,
 } from '../../shared/presentation/mermaid-contract'
 import {
@@ -9,24 +10,46 @@ import {
   inlineMermaidAppearance,
 } from '../../shared/presentation/mermaid-svg'
 
+const SECURE_MERMAID_KEYS = [
+  'secure',
+  'securityLevel',
+  'startOnLoad',
+  'maxTextSize',
+  'maxEdges',
+  'suppressErrorRendering',
+  'theme',
+  'themeVariables',
+  'darkMode',
+  'fontFamily',
+  'altFontFamily',
+  'fontSize',
+  'layout',
+  'arrowMarkerAbsolute',
+  'legacyMathML',
+  'forceLegacyMathML',
+  'logLevel',
+  'imageLabels',
+  'linkSchemes',
+]
+
 // Main drives this one content-only function; there is no preload or outbound IPC bridge.
 Object.assign(window, {
   renderDiagram: async (request: MermaidRenderRequest): Promise<string> => {
     assertMermaidRequest(request)
-    const defaults = mermaid.mermaidAPI.getConfig()
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
       suppressErrorRendering: true,
       theme: request.theme === 'light' ? 'default' : 'dark',
-      secure: [
-        ...Object.keys(defaults),
-        'secure',
-        'themeCSS',
-        'themeVariables',
-        'htmlLabels',
-      ],
-      maxTextSize: 64 * 1024,
+      imageLabels: false,
+      linkSchemes: [],
+      output: { cssVariables: false },
+      secure: SECURE_MERMAID_KEYS,
+      maxTextSize: MERMAID_LIMITS.sourceCharacters,
+      limits: {
+        maxSourceLength: MERMAID_LIMITS.sourceCharacters,
+        maxOutputLength: MERMAID_LIMITS.outputCharacters,
+      },
     })
     const { svg } = await mermaid.render(`diagram-${request.id}`, request.source)
     assertMermaidOutput(svg)
